@@ -401,9 +401,9 @@
       "rag_available": "PDF/RAG inclus",
       "rag_unavailable": "Knowledge Base indisponible avec l’abonnement ou le statut actuel",
       "rag_status_unknown": "La disponibilité de la Knowledge Base n’a pas pu être vérifiée ; rechargez les limites et réessayez.",
-      "file_quota_not_configured": "PDF/RAG inclus ; quota de fichiers à définir",
+      "file_quota_not_configured": "Quota commercial de fichiers non configuré",
       "file_quota_historical_unknown": "L’usage historique des fichiers doit être vérifié",
-      "file_quota_available": "Quota de fichiers : {{occupied}} Mo utilisés sur {{limit}} Mo ({{committed}} Mo confirmés, {{reserved}} Mo réservés ; {{remaining}} Mo disponibles)",
+      "file_quota_available": "Quota de fichiers : {{occupied}} Mo utilisés sur {{limit}} Mo",
       "file_quota_full": "Quota de fichiers atteint : {{occupied}} Mo utilisés sur {{limit}} Mo",
       "file_quota_over_limit": "Usage des fichiers supérieur au quota : {{occupied}} Mo sur {{limit}} Mo",
       "file_quota_unknown": "Quota de fichiers indisponible",
@@ -430,7 +430,10 @@
       "document_availability_unknown": "Disponibilité non vérifiée",
       "file_index_status_unknown": "L’état de l’indexation n’est pas confirmé. Vous pouvez réessayer sans risque.",
       "file_too_large": "Le fichier dépasse la limite technique de {{max}}.",
-      "file_limit_unknown": "La limite technique des fichiers est indisponible ; réessayez plus tard."
+      "file_limit_unknown": "La limite technique des fichiers est indisponible ; réessayez plus tard.",
+      "file_quota_breakdown": "Volume d’origine connu : {{committed}} Mo comptabilisés, {{reserved}} Mo réservés",
+      "file_quota_remaining": "Restant : {{remaining}} Mo",
+      "file_quota_per_file": "Limite commerciale par fichier : {{perFile}} Mo"
     }
   },
   "modals": {

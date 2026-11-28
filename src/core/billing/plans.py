@@ -5,6 +5,7 @@ TRIAL_DAYS = 7
 TRIAL_MESSAGES_LIMIT = 150
 # Commercial file budgets await explicit founder approval. None is not unlimited.
 TRIAL_RAG_FILE_BYTES_LIMIT: int | None = None
+TRIAL_RAG_PER_FILE_BYTES_LIMIT: int | None = None
 
 
 @dataclass
@@ -19,6 +20,7 @@ class Plan:
     price_monthly_eur: int
     stripe_price_id_yearly: str = ""
     rag_file_bytes_limit: int | None = None
+    rag_per_file_bytes_limit: int | None = None
 
 
 PLANS: dict[str, Plan] = {

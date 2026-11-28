@@ -58,7 +58,8 @@ async def rispondi(
     quota_operation=None,
     quota_ticket=None,
 ) -> dict:
-    from src.core.documenti.rag_context import recupera_contesto_documenti
+    from src.core.billing.suspension import AIGenerationBlocked
+    from src.core.documenti.rag_context import recupera_contesto_documenti, require_current_context
     from src.core.documenti.sources import authorized_sources
     # Use the same bounded, entitled retrieval as inbound/simulator. The
     # provider cannot supply or authorize its own source identities.
@@ -147,6 +148,7 @@ async def rispondi(
                 remaining_budget_ratio=budget_ratio_from_billing(provider_context.billing_snapshot),
             )
         )
+        await require_current_context(context, repo, organization_id)
         risposta_raw = None
         llm = crea_llm(
             model=route.model, temperature=0.15,
@@ -170,6 +172,10 @@ async def rispondi(
 
     if not provider_completed:
         return {"risposta": risposta, "fonti": []}
+    try:
+        await require_current_context(context, repo, organization_id)
+    except AIGenerationBlocked:
+        return {"risposta": "Le fonti sono cambiate durante la richiesta. Riprova.", "fonti": []}
     if not await authorized_sources(repo, organization_id, fonti):
         return {"risposta": "Le fonti sono cambiate durante la richiesta. Riprova.", "fonti": []}
     output = {"risposta": risposta, "fonti": fonti}

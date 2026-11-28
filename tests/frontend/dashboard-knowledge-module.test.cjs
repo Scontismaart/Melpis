@@ -335,9 +335,10 @@ test("document limits render backend values and keep missing values unavailable"
       rag_enabled: true, plan: "starter",
       technical_limits: { upload_bytes: 8 * 1024 * 1024, pages_per_document: 42, chunks_per_document: 90 },
       usage: { documents: 2, pages: 9, chunks: 12 },
-      file_quota: { status: "available", limit_bytes: 12_500_000, committed_bytes: 2_000_000, reserved_bytes: 500_000,
-        occupied_bytes: 2_500_000, remaining_bytes: 10_000_000, unknown_documents: 0, scope: "paid",
-        originals_retained: false, new_uploads_allowed: true, replacements_allowed: true },
+      file_quota: { status: "full", limit_bytes: 12_500_000, per_file_limit_bytes: 5_000_000,
+        committed_bytes: 12_000_000, reserved_bytes: 500_000,
+        occupied_bytes: 12_500_000, remaining_bytes: 0, unknown_documents: 0, scope: "paid",
+        originals_retained: false, new_uploads_allowed: false, replacements_allowed: true },
     });
     return response(200, { documenti: [] });
   });
@@ -347,17 +348,22 @@ test("document limits render backend values and keep missing values unavailable"
   const limits = h.document.getElementById("kb-doc-limits");
   assert.match(limits.textContent, /8 MiB, 42 pagine, 90 segmenti/);
   assert.match(limits.textContent, /2 documenti, 9 pagine, 12 segmenti/);
-  assert.match(limits.textContent, /2,5 MB occupati su 12,5 MB/);
+  assert.match(limits.textContent, /12,5 MB occupati su 12,5 MB/);
+  assert.match(limits.textContent, /12 MB acquisiti, 0,5 MB riservati/);
+  assert.match(limits.textContent, /Residuo: 0 MB/);
+  assert.match(limits.textContent, /Limite commerciale per file: 5 MB/);
   assert.equal(limits.textContent.includes("100 documenti"), false);
 
   const unknown = fixture(async (url) => url.endsWith("/limiti")
-    ? response(200, { rag_enabled: true, plan: "starter", technical_limits: {}, usage: {}, file_quota: { status: "not_configured", new_uploads_allowed: false, replacements_allowed: false } })
+    ? response(200, { rag_enabled: true, plan: "starter", technical_limits: {}, usage: {}, file_quota: { status: "not_configured", unknown_documents: 1, new_uploads_allowed: false, replacements_allowed: false } })
     : response(200, url.endsWith("/summary") ? emptySummary : { documenti: [] }));
   t.after(() => unknown.dom.window.close());
   unknown.document.querySelector('[data-kb-tab="documenti"]').click();
   await settle();
   assert.match(unknown.document.getElementById("kb-doc-limits").textContent, /Limiti tecnici non disponibili/);
   assert.match(unknown.document.getElementById("kb-doc-limits").textContent, /Utilizzo non disponibile/);
+  assert.match(unknown.document.getElementById("kb-doc-limits").textContent, /Quota commerciale dei file non configurata/);
+  assert.match(unknown.document.getElementById("kb-doc-limits").textContent, /Uso storico dei file da verificare/);
 });
 
 test("limits refresh immediately disables uploads and ignores out-of-order permission responses", async (t) => {

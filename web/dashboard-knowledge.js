@@ -607,20 +607,16 @@
         }
         const occupied = formatQuotaMegabytes(quota.occupied_bytes);
         const limit = formatQuotaMegabytes(quota.limit_bytes);
-        const committed = formatQuotaMegabytes(quota.committed_bytes);
-        const reserved = formatQuotaMegabytes(quota.reserved_bytes);
-        const remaining = formatQuotaMegabytes(quota.remaining_bytes);
         if (quota.status === "not_configured") {
-          return _tDash("knowledge.runtime.file_quota_not_configured", "PDF/RAG incluso; quota file da definire");
+          return _tDash("knowledge.runtime.file_quota_not_configured", "Quota commerciale dei file non configurata");
         }
         if (quota.status === "historical_usage_unknown") {
           return _tDash("knowledge.runtime.file_quota_historical_unknown", "Uso storico dei file da verificare");
         }
-        if (quota.status === "available" && occupied !== null && limit !== null
-          && committed !== null && reserved !== null && remaining !== null) {
+        if (quota.status === "available" && occupied !== null && limit !== null) {
           return _tDash("knowledge.runtime.file_quota_available",
-            "Quota file: {{occupied}} MB occupati su {{limit}} MB ({{committed}} MB acquisiti, {{reserved}} MB riservati; {{remaining}} MB disponibili)",
-            { occupied, limit, committed, reserved, remaining });
+            "Quota file: {{occupied}} MB occupati su {{limit}} MB",
+            { occupied, limit });
         }
         if (quota.status === "full" && occupied !== null && limit !== null) {
           return _tDash("knowledge.runtime.file_quota_full", "Quota file piena: {{occupied}} MB occupati su {{limit}} MB", { occupied, limit });
@@ -656,7 +652,25 @@
         else parts.push("Limiti tecnici non disponibili");
         if (usageKnown) parts.push(`Utilizzo: ${usageValues[0]} documenti, ${usageValues[1]} pagine, ${usageValues[2]} segmenti`);
         else parts.push("Utilizzo non disponibile");
-        parts.push(fileQuotaText(data?.file_quota));
+        const quota = data?.file_quota;
+        parts.push(fileQuotaText(quota));
+        if (quota?.status === "not_configured" && quota.unknown_documents > 0) {
+          parts.push(_tDash("knowledge.runtime.file_quota_historical_unknown", "Uso storico dei file da verificare"));
+        }
+        const committed = formatQuotaMegabytes(quota?.committed_bytes);
+        const reserved = formatQuotaMegabytes(quota?.reserved_bytes);
+        const remaining = formatQuotaMegabytes(quota?.remaining_bytes);
+        if (committed !== null && reserved !== null) {
+          parts.push(_tDash("knowledge.runtime.file_quota_breakdown",
+            "Byte originali noti: {{committed}} MB acquisiti, {{reserved}} MB riservati", { committed, reserved }));
+        }
+        if (remaining !== null) {
+          parts.push(_tDash("knowledge.runtime.file_quota_remaining", "Residuo: {{remaining}} MB", { remaining }));
+        }
+        const perFile = formatQuotaMegabytes(quota?.per_file_limit_bytes);
+        if (perFile !== null) {
+          parts.push(_tDash("knowledge.runtime.file_quota_per_file", "Limite commerciale per file: {{perFile}} MB", { perFile }));
+        }
         docLimits.textContent = parts.join(" · ");
         ragEnabled = data?.rag_enabled === true ? true : data?.rag_enabled === false ? false : null;
         newFileUploadsAllowed = data?.file_quota?.new_uploads_allowed === true;

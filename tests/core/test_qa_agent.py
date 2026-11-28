@@ -1,4 +1,5 @@
 import uuid
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -59,3 +60,29 @@ async def test_rispondi_senza_risultati_non_chiama_llm():
         out = await rispondi("org-1", "quanto costa?", repo)
     mock_llm.assert_not_called()
     assert out["fonti"] == []
+
+
+@pytest.mark.parametrize("epochs,provider_calls", [([8], 0), ([7, 8], 1)])
+async def test_qa_does_not_use_stale_epoch_with_unchanged_source_revision(epochs, provider_calls):
+    from src.core.documenti.qa_agent import rispondi
+    from src.core.documenti.rag_context import ContestoDocumenti
+
+    org_id = str(uuid.uuid4())
+    chunk = {"content": "Orario fino alle 20", "distance": 0.1, "document_id": uuid.uuid4(), "revision": 3}
+    context = ContestoDocumenti(chunks=[chunk], knowledge_epoch=7)
+    repo = SimpleNamespace(
+        pool=object(), knowledge_version=AsyncMock(side_effect=epochs),
+        get_org_business_profile=AsyncMock(return_value={}),
+    )
+    account = SimpleNamespace(billing_snapshot={}, close=AsyncMock())
+    llm = SimpleNamespace(acall=AsyncMock(return_value="Fino alle 20."))
+    with patch("src.core.documenti.rag_context.recupera_contesto_documenti", AsyncMock(return_value=context)), \
+         patch("src.core.documenti.rag_context.rag_access", AsyncMock(return_value=True)), \
+         patch("src.core.documenti.sources.authorized_sources", AsyncMock(return_value=True)), \
+         patch("src.core.documenti.qa_agent.ProviderAccountingContext.open", AsyncMock(return_value=account)), \
+         patch("src.core.documenti.qa_agent.route_llm", return_value=SimpleNamespace(model="synthetic", reason="qa")), \
+         patch("src.core.documenti.qa_agent.crea_llm", return_value=llm):
+        result = await rispondi(org_id, "A che ora chiudete?", repo)
+    assert llm.acall.await_count == provider_calls
+    assert result["fonti"] == [] and result["risposta"] != "Fino alle 20."
+    account.close.assert_awaited_once()

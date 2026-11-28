@@ -84,6 +84,37 @@ async def _assert_current_retrieval(repo, org_id, document_id):
     await require_current_context(context, repo, org_id)
 
 
+async def test_per_file_limit_is_enforced_on_reservation_and_publication(
+    pg_pool, repo, paid_file_budget, monkeypatch,
+):
+    org_id = paid_file_budget
+    monkeypatch.setattr(plans.PLANS["business"], "rag_per_file_bytes_limit", 70)
+    monkeypatch.setattr(plans.PLANS["starter"], "rag_per_file_bytes_limit", 20)
+    with pytest.raises(FileQuotaError, match="file_quota_per_file_exceeded"):
+        await _claim(repo, org_id, file_bytes=71)
+    assert (await _snapshot(pg_pool, org_id))["reserved_bytes"] == 0
+
+    claim = await _claim(repo, org_id, payload="deadline", file_bytes=70)
+    await pg_pool.execute("UPDATE organizations SET plan='starter' WHERE id=$1", org_id)
+    with pytest.raises(FileQuotaError, match="file_quota_per_file_exceeded"):
+        await _publish(repo, org_id, claim)
+    assert (await _snapshot(pg_pool, org_id))["committed_bytes"] == 0
+    await repo.doc_repo.fail_index(
+        org_id, claim["document"]["id"], claim["token"], claim["fence"], "file_quota_per_file_exceeded",
+    )
+    assert (await _snapshot(pg_pool, org_id))["reserved_bytes"] == 0
+
+    await pg_pool.execute("UPDATE organizations SET plan='business' WHERE id=$1", org_id)
+    original = await _publish(repo, org_id, await _claim(repo, org_id, payload="original", file_bytes=30))
+    await pg_pool.execute("UPDATE organizations SET plan='starter' WHERE id=$1", org_id)
+    with pytest.raises(FileQuotaError, match="file_quota_per_file_exceeded"):
+        await _claim(repo, org_id, payload="still too large", file_bytes=21, document_id=original["id"])
+    claim = await _claim(repo, org_id, payload="reduced", file_bytes=20, document_id=original["id"])
+    await _publish(repo, org_id, claim)
+    state = await _snapshot(pg_pool, org_id)
+    assert state["committed_bytes"] == state["per_file_limit_bytes"] == 20
+
+
 async def test_concurrent_new_uploads_reserve_under_same_org_lock(
     pg_pool, paid_file_budget,
 ):
