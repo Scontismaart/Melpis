@@ -28,6 +28,7 @@ from src.api.routes.common import (
 )
 from src.core.documenti.chunking import chunk_testo
 from src.core.documenti.indexing import index_content, knowledge_limits
+from src.core.documenti.limits import UPLOAD_BYTES
 from src.core.documenti.priorita import rileva_conflitti_prezzo
 from src.core.documenti.qa_agent import rispondi
 from src.core.billing.quota_reservations import QuotaConflict, QuotaLease, QuotaOperation, QuotaReservations
@@ -556,12 +557,12 @@ async def carica_file_documento(
     if blocco:
         raise HTTPException(status_code=403, detail=blocco)
     await enforce_org_rate_limit(org_id, "knowledge-index", 20, 600)
-    max_file_size = 20 * 1024 * 1024
+    max_file_size = UPLOAD_BYTES
     contenuto = await file.read(max_file_size + 1)
     if not contenuto:
         raise HTTPException(status_code=400, detail="Il file è vuoto.")
     if len(contenuto) > max_file_size:
-        raise HTTPException(status_code=413, detail="Il file supera il limite di 20 MB.")
+        raise HTTPException(status_code=413, detail="Il file supera il limite tecnico di 20 MiB.")
 
     try:
         result = await index_content(
@@ -604,17 +605,18 @@ async def reindicizza_file_documento(
     if not existing or existing.get("tipo") not in {"documento", "upload"}:
         raise HTTPException(status_code=404, detail="Documento non trovato.")
 
-    max_file_size = 20 * 1024 * 1024
+    max_file_size = UPLOAD_BYTES
     contenuto = await file.read(max_file_size + 1)
     if not contenuto:
         raise HTTPException(status_code=400, detail="Il file è vuoto.")
     if len(contenuto) > max_file_size:
-        raise HTTPException(status_code=413, detail="Il file supera il limite di 20 MB.")
+        raise HTTPException(status_code=413, detail="Il file supera il limite tecnico di 20 MiB.")
     nome = existing.get("nome") or file.filename or "documento"
     try:
         result = await index_content(
             repo, org_id, nome,
             request_key=idempotency_key, file_content=contenuto,
+            file_name=file.filename or nome,
             content_type=file.content_type or "", tipo=existing["tipo"],
             fonte=existing.get("fonte") or nome, document_id=documento_id,
             metadata=existing.get("metadata") or None, embedding_fn=resolve_vettorizza(),

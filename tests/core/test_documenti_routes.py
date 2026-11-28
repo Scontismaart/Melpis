@@ -70,6 +70,42 @@ class _FakeLLM:
         return self.call(prompt)
 
 
+async def test_replacement_uses_selected_format_and_enforces_file_limit(async_client, sample_org, repo, monkeypatch):
+    import fitz
+    from src.core.billing import plans
+
+    with fitz.open() as pdf:
+        pdf.new_page().insert_text((40, 60), "Orari della sede: dalle nove alle diciotto.")
+        content = pdf.tobytes()
+    org_id = sample_org["id"]
+    headers = _headers(org_id)
+    with patch("src.api.main.vettorizza", side_effect=lambda texts, tipo="passage": [[0.1] * 384 for _ in texts]):
+        old = await async_client.post("/api/documenti/carica-file",
+            files={"file": ("source.txt", b"Original opening hours are unchanged.", "text/plain")},
+            headers=headers)
+        assert old.status_code == 200, old.text
+        document_id = old.json()["id"]
+        path = f"/api/documenti/{document_id}/reindicizza"
+        headers = {**headers, "Idempotency-Key": str(uuid.uuid4())}
+        upload = {"file": ("replacement.pdf", content, "application/pdf")}
+        monkeypatch.setattr(plans, "TRIAL_RAG_PER_FILE_BYTES_LIMIT", len(content) - 1)
+        rejected = await async_client.post(path, files=upload, headers=headers)
+        assert rejected.status_code == 413, rejected.text
+        before = await repo.doc_repo.get_document(org_id, document_id)
+        assert before["revision"] == 1 and before["index_verified"] is True
+        assert before["index_token"] is None
+        monkeypatch.setattr(plans, "TRIAL_RAG_PER_FILE_BYTES_LIMIT", len(content))
+        replaced = await async_client.post(path, files=upload, headers=headers)
+        assert replaced.status_code == 200, replaced.text
+        replay = await async_client.post(path, files=upload, headers=headers)
+        assert replay.status_code == 200, replay.text
+    document = await repo.doc_repo.get_document(org_id, document_id)
+    assert document["nome"] == "source.txt"
+    assert document["revision"] == 2
+    assert document["index_verified"] is True
+    assert document["file_bytes"] == len(content)
+
+
 async def test_chiedi_no_auth(async_client):
     resp = await async_client.post("/api/documenti/chiedi", json={"domanda": "quanto costa?"})
     assert resp.status_code == 401

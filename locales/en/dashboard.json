@@ -382,7 +382,7 @@
     "empty_faq": "No FAQs configured.",
     "upload_title": "New document",
     "dropzone_title": "Drag your documents here or click to browse",
-    "dropzone_hint": "PDF/RAG included; file quota to be defined. PDF, DOCX, CSV, TXT, MD, and images; technical limit 20 MiB per file.",
+    "dropzone_hint": "PDF, DOCX, CSV, TXT, MD, and images. Scanned files and images require local OCR.",
     "paste_text": "Or paste unformatted text",
     "text_placeholder": "Paste text, menus, notes, or additional descriptions here...",
     "text_name_placeholder": "Text name (e.g. holiday_hours.txt)",
@@ -401,9 +401,9 @@
       "rag_available": "PDF/RAG included",
       "rag_unavailable": "Knowledge Base unavailable for the current subscription or account status",
       "rag_status_unknown": "Knowledge Base availability could not be verified; reload the limits and try again.",
-      "file_quota_not_configured": "PDF/RAG included; file quota to be defined",
+      "file_quota_not_configured": "Commercial file quota is not configured",
       "file_quota_historical_unknown": "Historical file usage needs review",
-      "file_quota_available": "File quota: {{occupied}} MB used of {{limit}} MB ({{committed}} MB committed, {{reserved}} MB reserved; {{remaining}} MB remaining)",
+      "file_quota_available": "File quota: {{occupied}} MB used of {{limit}} MB",
       "file_quota_full": "File quota full: {{occupied}} MB used of {{limit}} MB",
       "file_quota_over_limit": "File usage exceeds quota: {{occupied}} MB of {{limit}} MB",
       "file_quota_unknown": "File quota unavailable",
@@ -430,7 +430,10 @@
       "file_index_published": "File indexed successfully.",
       "file_index_status_unknown": "Indexing status is unconfirmed. You can safely retry.",
       "file_too_large": "The file exceeds the technical limit of {{max}}.",
-      "file_limit_unknown": "The technical file limit is unavailable; try again later."
+      "file_limit_unknown": "The technical file limit is unavailable; try again later.",
+      "file_quota_breakdown": "Known original bytes: {{committed}} MB committed, {{reserved}} MB reserved",
+      "file_quota_remaining": "Remaining: {{remaining}} MB",
+      "file_quota_per_file": "Commercial per-file limit: {{perFile}} MB"
     }
   },
   "modals": {

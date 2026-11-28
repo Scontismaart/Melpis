@@ -13,6 +13,7 @@ from src.core.documenti.file_quota import (
     snapshot,
     validate_file_evidence,
 )
+from src.core.documenti.limits import UPLOAD_BYTES
 
 
 class QuotaConnection:
@@ -42,7 +43,7 @@ def test_all_current_plans_include_rag_without_approved_file_budget(slug, monkey
 def test_trial_rag_file_budget_is_unconfigured_by_default(monkeypatch):
     monkeypatch.setattr(plans, "TRIAL_RAG_FILE_BYTES_LIMIT", None)
     assert plans.TRIAL_RAG_FILE_BYTES_LIMIT is None
-    assert policy_limit({"plan": "business", "subscription_status": "trialing"}) == (None, "trial")
+    assert policy_limit({"plan": "business", "subscription_status": "trialing"}) == (None, None, "trial")
 
 
 def test_fresh_interpreter_sees_unconfigured_product_defaults():
@@ -50,10 +51,12 @@ def test_fresh_interpreter_sees_unconfigured_product_defaults():
 from src.core.billing import plans
 from src.core.documenti.file_quota import policy_limit
 assert plans.TRIAL_RAG_FILE_BYTES_LIMIT is None
+assert plans.TRIAL_RAG_PER_FILE_BYTES_LIMIT is None
 assert all(plan.rag_file_bytes_limit is None for plan in plans.PLANS.values())
+assert all(plan.rag_per_file_bytes_limit is None for plan in plans.PLANS.values())
 assert all(plan.has_rag for plan in plans.PLANS.values())
-assert policy_limit({'plan': 'starter', 'subscription_status': 'active'}) == (None, 'paid')
-assert policy_limit({'plan': None, 'subscription_status': 'trialing'}) == (None, 'trial')
+assert policy_limit({'plan': 'starter', 'subscription_status': 'active'}) == (None, None, 'paid')
+assert policy_limit({'plan': None, 'subscription_status': 'trialing'}) == (None, None, 'trial')
 print('default policy verified')
 """
     result = subprocess.run(
@@ -65,10 +68,12 @@ print('default policy verified')
 def test_policy_selects_paid_or_trial_budget_without_crossing_scopes(monkeypatch):
     # Small numbers here are synthetic test inputs, not proposed commercial limits.
     monkeypatch.setattr(plans.PLANS["starter"], "rag_file_bytes_limit", 17)
+    monkeypatch.setattr(plans.PLANS["starter"], "rag_per_file_bytes_limit", 11)
     monkeypatch.setattr(plans, "TRIAL_RAG_FILE_BYTES_LIMIT", 9)
+    monkeypatch.setattr(plans, "TRIAL_RAG_PER_FILE_BYTES_LIMIT", 4)
 
-    assert policy_limit({"plan": "starter", "subscription_status": "active"}) == (17, "paid")
-    assert policy_limit({"plan": "starter", "subscription_status": "trialing"}) == (9, "trial")
+    assert policy_limit({"plan": "starter", "subscription_status": "active"}) == (17, 11, "paid")
+    assert policy_limit({"plan": "starter", "subscription_status": "trialing"}) == (9, 4, "trial")
 
 
 def test_file_evidence_requires_server_style_size_and_digest_pair():
@@ -90,6 +95,7 @@ async def test_snapshot_reports_unknown_documents_and_separate_reservations(monk
     assert result == {
         "status": "not_configured",
         "limit_bytes": None,
+        "per_file_limit_bytes": None,
         "scope": "paid",
         "committed_bytes": 8,
         "reserved_bytes": 4,
@@ -128,3 +134,27 @@ async def test_trial_admission_uses_its_separate_synthetic_budget(monkeypatch):
 
     with pytest.raises(FileQuotaError, match="file_quota_exceeded"):
         await admit(connection, "00000000-0000-0000-0000-000000000001", None, 7)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("plan", "total", "per_file"), [
+    ("starter", 100_000_000, 10_000_000),
+    ("pro", 1_000_000_000, 25_000_000),
+    ("business", 5_000_000_000, 50_000_000),
+])
+async def test_decimal_matrix_configuration_does_not_raise_technical_ceiling(plan, total, per_file, monkeypatch):
+    monkeypatch.setattr(plans.PLANS[plan], "rag_file_bytes_limit", total)
+    monkeypatch.setattr(plans.PLANS[plan], "rag_per_file_bytes_limit", per_file)
+    connection = QuotaConnection(plan=plan)
+    org = "00000000-0000-0000-0000-000000000001"
+    limits = await snapshot(connection, org)
+    assert (limits["limit_bytes"], limits["per_file_limit_bytes"]) == (total, per_file)
+    effective = min(per_file, UPLOAD_BYTES)
+    validate_file_evidence(effective, "a" * 64)
+    await admit(connection, org, None, effective)
+    if per_file > UPLOAD_BYTES:
+        with pytest.raises(ValueError, match="invalid_original_file_bytes"):
+            validate_file_evidence(per_file, "a" * 64)
+    else:
+        with pytest.raises(FileQuotaError, match="file_quota_per_file_exceeded"):
+            await admit(connection, org, None, effective + 1)

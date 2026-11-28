@@ -382,7 +382,7 @@
     "empty_faq": "No hay FAQ configuradas.",
     "upload_title": "Nuevo documento",
     "dropzone_title": "Arrastra tus documentos aquí o haz clic para buscarlos",
-    "dropzone_hint": "PDF/RAG incluido; cuota de archivos por definir. PDF, DOCX, CSV, TXT, MD e imágenes; límite técnico de 20 MiB por archivo.",
+    "dropzone_hint": "PDF, DOCX, CSV, TXT, MD e imágenes. Los archivos escaneados y las imágenes requieren OCR local.",
     "paste_text": "O pega texto sin formato",
     "text_placeholder": "Pega aquí textos, menús, notas o descripciones adicionales...",
     "text_name_placeholder": "Nombre del texto (p. ej., horario_festivo.txt)",
@@ -401,9 +401,9 @@
       "rag_available": "PDF/RAG incluido",
       "rag_unavailable": "Knowledge Base no disponible con la suscripción o el estado actual",
       "rag_status_unknown": "No se pudo verificar la disponibilidad de la Knowledge Base; vuelve a cargar los límites e inténtalo de nuevo.",
-      "file_quota_not_configured": "PDF/RAG incluido; cuota de archivos por definir",
+      "file_quota_not_configured": "Cuota comercial de archivos sin configurar",
       "file_quota_historical_unknown": "Hay que revisar el uso histórico de archivos",
-      "file_quota_available": "Cuota de archivos: {{occupied}} MB ocupados de {{limit}} MB ({{committed}} MB confirmados, {{reserved}} MB reservados; {{remaining}} MB disponibles)",
+      "file_quota_available": "Cuota de archivos: {{occupied}} MB ocupados de {{limit}} MB",
       "file_quota_full": "Cuota de archivos completa: {{occupied}} MB ocupados de {{limit}} MB",
       "file_quota_over_limit": "Uso de archivos por encima de la cuota: {{occupied}} MB de {{limit}} MB",
       "file_quota_unknown": "Cuota de archivos no disponible",
@@ -430,7 +430,10 @@
       "document_availability_unknown": "Disponibilidad no verificada",
       "file_index_status_unknown": "No se ha confirmado el estado de indexación. Puedes volver a intentarlo de forma segura.",
       "file_too_large": "El archivo supera el límite técnico de {{max}}.",
-      "file_limit_unknown": "El límite técnico del archivo no está disponible; inténtalo más tarde."
+      "file_limit_unknown": "El límite técnico del archivo no está disponible; inténtalo más tarde.",
+      "file_quota_breakdown": "Bytes originales conocidos: {{committed}} MB contabilizados, {{reserved}} MB reservados",
+      "file_quota_remaining": "Restante: {{remaining}} MB",
+      "file_quota_per_file": "Límite comercial por archivo: {{perFile}} MB"
     }
   },
   "modals": {

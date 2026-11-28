@@ -180,7 +180,9 @@ class DocumentPublication:
             row = await conn.fetchrow("SELECT *,clock_timestamp() AS verified_now FROM organizations WHERE id=$1", org)
             status = await snapshot(conn, org)
             enabled = snapshot_allows_rag(dict(row), org)
-            status["new_uploads_allowed"] = enabled and status["status"] == "available"
+            status["new_uploads_allowed"] = (enabled and status["status"] == "available"
+                                              and status["per_file_limit_bytes"] != 0)
             # The server must still admit each replacement using its exact size.
-            status["replacements_allowed"] = enabled and not status["unknown_documents"]
+            status["replacements_allowed"] = (enabled and not status["unknown_documents"]
+                                               and status["per_file_limit_bytes"] != 0)
             return {"rag_enabled": enabled, "plan": row["plan"], "file_quota": status}

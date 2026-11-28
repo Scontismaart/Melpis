@@ -2,6 +2,7 @@
 import asyncio
 import hashlib
 import json
+from pathlib import Path
 from uuid import UUID, uuid5
 import weakref
 
@@ -37,7 +38,7 @@ async def index_content(repo, org_id, name, **kwargs):
 
 
 async def _index_content(repo, org_id, name, *, request_key=None, text=None, file_content=None,
-                        content_type="", tipo="upload", fonte="", document_id=None,
+                        file_name=None, content_type="", tipo="upload", fonte="", document_id=None,
                         metadata=None, embedding_fn=None, expected_profile=None):
     if not await rag_access(repo, org_id):
         raise HTTPException(403, "Knowledge Base AI non disponibile per il piano o lo stato corrente.")
@@ -58,6 +59,9 @@ async def _index_content(repo, org_id, name, *, request_key=None, text=None, fil
             "content_type": content_type, "metadata": metadata or {}, "pipeline": 2,
             "original_file_bytes": original_bytes, "original_file_sha256": original_hash,
             "expected_profile": expected_profile}
+    extraction_name = file_name or name
+    if file_content is not None and Path(extraction_name).suffix.lower() != Path(name).suffix.lower():
+        spec["extraction_suffix"] = Path(extraction_name).suffix.lower()
     payload_hash = hashlib.sha256(json.dumps(spec, sort_keys=True, ensure_ascii=True).encode()).hexdigest()
     try:
         key = UUID(str(request_key)) if request_key else uuid5(UUID(str(org_id)), payload_hash)
@@ -78,7 +82,7 @@ async def _index_content(repo, org_id, name, *, request_key=None, text=None, fil
         return {"status": status, "document": document, "indexed": (document.get("metadata") or {}).get("chunks", 0)}
     try:
         async with asyncio.timeout(limits.INDEX_SECONDS):
-            extracted = await extract_local(file_content, name, content_type) if file_content is not None else {
+            extracted = await extract_local(file_content, extraction_name, content_type) if file_content is not None else {
                 "page_texts": [text], "pages": 0, "ocr_pages": 0,
             }
             pages = extracted["page_texts"]
@@ -144,5 +148,6 @@ async def knowledge_limits(repo, org_id):
                  unknown_file_sources=quota["unknown_documents"])
     return {**current,
             "technical_limits": limits.technical_limits(), "usage": usage,
-            "commercial_limits": {"file_bytes": quota["limit_bytes"], "status": quota["status"]},
+            "commercial_limits": {"file_bytes": quota["limit_bytes"],
+                                  "per_file_bytes": quota["per_file_limit_bytes"], "status": quota["status"]},
             "remaining": {"file_bytes": quota["remaining_bytes"]}}
