@@ -10,7 +10,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from src.core.billing.quota_reservations import QuotaConflict, QuotaLease
-from src.core.ai_safety import BOOKING_RECEIVED_REPLY
+from src.core.ai_safety import BOOKING_FAILURE_REPLY, BOOKING_RECEIVED_REPLY
 from src.core.guardrails.validator import FALLBACK_STAFF_TEXT
 from src.core.inbound.legacy_pipeline import LegacyExecutionResult
 from src.core.inbound.service import (
@@ -77,7 +77,7 @@ async def test_booking_notice_depends_on_persisted_result_not_ai_text(
         "nome_cliente": "Test", "data": "2030-06-20", "ora": "20:00", "coperti": 2,
     }
     out = OrchestrationOutput(response_text=canonical["risposta"])
-    out._quota_final = SimpleNamespace(serialized=json.dumps(canonical))
+    out._quota_final = SimpleNamespace(serialized=json.dumps(canonical), knowledge_epoch=2)
     orchestrator = AsyncMock()
     orchestrator.orchestrate.return_value = out
     service = InboundProcessingService(
@@ -92,8 +92,8 @@ async def test_booking_notice_depends_on_persisted_result_not_ai_text(
          patch("src.core.inbound.service._booking_action_is_fresh", return_value=True), \
          patch.object(service, "_booking_context", new=AsyncMock(return_value={})), \
          patch("src.core.billing.quota_reservations.validate_final_response", side_effect=(
-             lambda _operation, _ticket, response: SimpleNamespace(
-                 serialized=json.dumps(response.model_dump(mode="json"))
+             lambda _operation, _ticket, response, *, knowledge_epoch: SimpleNamespace(
+                 serialized=json.dumps(response.model_dump(mode="json")), knowledge_epoch=knowledge_epoch,
              )
          )), \
          patch.object(service, "_apply_committed_booking", new=AsyncMock(return_value=(
@@ -107,6 +107,59 @@ async def test_booking_notice_depends_on_persisted_result_not_ai_text(
     mock_deps["quota"].commit.assert_awaited_once()
     committed = json.loads(mock_deps["quota"].commit.await_args.args[2].serialized)
     assert committed["risposta"] == BOOKING_RECEIVED_REPLY
+    assert mock_deps["quota"].commit.await_args.args[2].knowledge_epoch == 2
+
+
+@pytest.mark.parametrize(("orchestrated", "handled"), [(False, False), (False, True), (True, False)])
+@pytest.mark.parametrize("needs_staff", [False, True])
+@pytest.mark.parametrize(("category", "intent"), [("prenotazione", "faq"), ("generico", "booking")])
+@pytest.mark.asyncio
+async def test_incomplete_booking_reply_uses_staff_notice(
+    base_config, mock_deps, orchestrated, handled, needs_staff, category, intent,
+):
+    base_config.use_conversation_orchestrator = orchestrated
+    model_text = "Prenotazione confermata." if intent == "faq" else "Ti aspetto per il servizio."
+    canonical = _canonical(model_text, human=needs_staff)
+    canonical["categoria"] = category
+    out = OrchestrationOutput(response_text=canonical["risposta"], richiede_umano=needs_staff, intent=intent)
+    out._quota_final = SimpleNamespace(serialized=json.dumps(canonical))
+    orchestrator = AsyncMock()
+    orchestrator.orchestrate.return_value = out
+    service = InboundProcessingService(
+        base_config, mock_deps["repo"], mock_deps["service"],
+        mock_deps["booking_service"], orchestrator=orchestrator,
+    )
+    service.legacy_pipeline.execute = AsyncMock(return_value=LegacyExecutionResult(
+        handled=handled, response_text=out.response_text, richiede_umano=needs_staff,
+        quota_final=out._quota_final, intent_result=SimpleNamespace(intent=intent),
+    ))
+    with patch("src.core.inbound.service.load_tenant_config", new=AsyncMock()), \
+         patch("src.core.inbound.service.enqueue_escalation"), \
+         patch.object(service, "_send_reply", new=AsyncMock(return_value={"wam_id": "staff"})) as send:
+        result = await service.process_message(_message())
+    assert result.richiede_umano is True
+    assert send.await_args.args[4].endswith(BOOKING_FAILURE_REPLY)
+    mock_deps["repo"].escalate_to_human.assert_awaited_once()
+    mock_deps["quota"].release.assert_awaited_once()
+    mock_deps["quota"].commit.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_replayed_incomplete_booking_reply_uses_staff_notice(base_config, mock_deps):
+    canonical = _canonical("Prenotazione confermata.")
+    canonical["categoria"] = "generico"
+    mock_deps["quota"].reserve.return_value = {"status": "replay", "response": canonical}
+    service = InboundProcessingService(
+        base_config, mock_deps["repo"], mock_deps["service"], mock_deps["booking_service"],
+    )
+    with patch("src.core.inbound.service.load_tenant_config", new=AsyncMock()), \
+         patch("src.core.inbound.service.enqueue_escalation"), \
+         patch.object(service, "_send_reply", new=AsyncMock(return_value={"wam_id": "staff"})) as send:
+        result = await service.process_message({**_message(), "content_text": "Mi serve un appuntamento."})
+    assert result.richiede_umano is True
+    assert send.await_args.args[4].endswith(BOOKING_FAILURE_REPLY)
+    mock_deps["quota"].commit.assert_not_awaited()
+    mock_deps["quota"].release.assert_not_awaited()
 
 
 @pytest.mark.parametrize("orchestrated", [False, True])

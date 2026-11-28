@@ -92,6 +92,17 @@ def _explicit_booking_intent(newest_first: list[str]) -> bool:
     return _booking_request_index(newest_first) is not None
 
 
+def _claims_booking_completion(text: str) -> bool:
+    """Recognize explicit completion claims in otherwise untyped or historical replies."""
+    return re.search(
+        r"\b(?:prenotazione|appuntamento)\s+(?:(?:è|risulta|[èe] stat[ao])\s+)?"
+        r"(?:confermat[ao]|annullat[ao]|cancellat[ao]|fissat[ao]|spostat[ao])\b"
+        r"|\b(?:your\s+)?(?:booking|appointment)\s+(?:(?:is|was|has been)\s+)?"
+        r"(?:confirmed|cancelled|canceled|rescheduled)\b",
+        text, flags=re.IGNORECASE,
+    ) is not None
+
+
 def _booking_request_index(newest_first: list[str]) -> int | None:
     for index, text in enumerate(newest_first):
         normalized = (text or "").strip().lower()
@@ -935,16 +946,40 @@ class InboundProcessingService:
             quota_ticket = None
             await lease.stop()
 
-        def apply_canonical(payload):
+        structured_booking_fields = {"booking_state_proposal", "booking_catalog_revision"}
+
+        def booking_notice(candidate, *, structured, source_intent=None):
+            proposal = candidate.prenotazione
+            if not (structured or proposal is not None
+                    or source_intent == "booking"
+                    or _claims_booking_completion(candidate.risposta)
+                    or _explicit_booking_intent([text])):
+                return None
+            if not candidate.richiede_umano and (
+                structured or (proposal and proposal.data and proposal.ora and proposal.coperti)
+            ):
+                return BOOKING_RECEIVED_REPLY
+            return BOOKING_FAILURE_REPLY
+
+        def apply_canonical(payload, *, replay=False):
             nonlocal canonical_response, risposta_text, richiede_umano, pren
             from src.models.schemas import RispostaOutput
-            parsed = RispostaOutput.model_validate(json.loads(payload) if isinstance(payload, str) else payload)
+            payload = json.loads(payload) if isinstance(payload, str) else payload
+            parsed = RispostaOutput.model_validate(payload)
             canonical_response = parsed.model_dump(mode="json")
             risposta_text = parsed.risposta
             richiede_umano = parsed.richiede_umano
             pren = parsed.prenotazione
+            if replay and _claims_booking_completion(parsed.risposta):
+                # Keep safe historical replies byte-for-byte for outbound dedup.
+                notice = booking_notice(
+                    parsed, structured=structured_booking_fields.issubset(payload),
+                )
+                if notice:
+                    risposta_text = notice
+                    richiede_umano = richiede_umano or notice == BOOKING_FAILURE_REPLY
 
-        async def commit_quota_if_valid(final_response, *, allow_nonbillable=False):
+        async def commit_quota_if_valid(final_response, *, allow_nonbillable=False, source_intent=None):
             nonlocal quota_ticket, risposta_text, richiede_umano
             if quota_ticket is None or quota_reservations is None:
                 return
@@ -956,13 +991,11 @@ class InboundProcessingService:
             # A pure escalation is not a customer-facing commercial final.
             # A guardrail-approved substantive answer remains billable even
             # when it also asks staff to follow up.
-            from src.core.ai_safety import BOOKING_FAILURE_REPLY
             from src.core.guardrails.validator import FALLBACK_STAFF_TEXT
             from src.models.schemas import RispostaOutput
             payload = json.loads(final_response.serialized)
-            if isinstance(payload, dict) and {
-                "booking_state_proposal", "booking_catalog_revision",
-            }.issubset(payload):
+            structured = isinstance(payload, dict) and structured_booking_fields.issubset(payload)
+            if structured:
                 # Preserve the sealed, catalog-bound C2.4 proposal across the
                 # A04 commit. Revalidate it against the current published
                 # tenant catalog before guardrails or canonical wording edits.
@@ -989,13 +1022,15 @@ class InboundProcessingService:
                 )
             else:
                 candidate = RispostaOutput.model_validate(payload)
+            notice = booking_notice(candidate, structured=structured, source_intent=source_intent)
             handoff_only = (
                 candidate.categoria.strip().casefold() == "escalation"
                 or candidate.risposta.strip() in {FALLBACK_STAFF_TEXT, BOOKING_FAILURE_REPLY}
             )
-            if candidate.richiede_umano and handoff_only:
+            if ((candidate.richiede_umano and handoff_only)
+                    or (notice == BOOKING_FAILURE_REPLY and not structured)):
                 await release_quota_if_safe()
-                risposta_text = candidate.risposta
+                risposta_text = notice or candidate.risposta
                 richiede_umano = True
                 return
             proposal = candidate.prenotazione
@@ -1008,13 +1043,14 @@ class InboundProcessingService:
                     risposta_text = BOOKING_FAILURE_REPLY
                     richiede_umano = True
                     return
-                # Booking persistence happens after A04 commits. Persist a
-                # server-owned, truthful receipt now so outbound text and the
-                # canonical commercial response cannot diverge if booking
-                # creation later needs staff review.
-                candidate = candidate.model_copy(update={"risposta": BOOKING_RECEIVED_REPLY})
+            if notice and candidate.risposta != notice:
+                # Booking persistence happens after A04 commits. Use the
+                # server-owned receipt for the canonical reply and delivery.
+                candidate = candidate.model_copy(update={"risposta": notice})
                 from src.core.billing.quota_reservations import validate_final_response
-                final_response = validate_final_response(quota_operation, quota_ticket, candidate)
+                final_response = validate_final_response(
+                    quota_operation, quota_ticket, candidate, knowledge_epoch=final_response.knowledge_epoch,
+                )
             await lease.checkpoint()
             persisted = await quota_reservations.commit(quota_operation, quota_ticket, final_response)
             apply_canonical(persisted)
@@ -1052,7 +1088,7 @@ class InboundProcessingService:
             return ProcessingOutcome(action="error", handling_type="quota_reconciliation_required")
 
         if reservation_status == "replay":
-            apply_canonical(reservation["response"])
+            apply_canonical(reservation["response"], replay=True)
             await apply_structured_state(reservation["response"])
         elif self.use_orchestrator:
             ai_cached = claim_result.get("ai_reply_cache")
@@ -1102,6 +1138,7 @@ class InboundProcessingService:
                     else:
                         await commit_quota_if_valid(
                             out._quota_final, allow_nonbillable=out._quota_exempt is True,
+                            source_intent=out.intent,
                         )
                 except Exception as exc:
                     await release_quota_if_safe()
@@ -1140,6 +1177,7 @@ class InboundProcessingService:
                     await commit_quota_if_valid(
                         legacy_res.quota_final,
                         allow_nonbillable=legacy_res.quota_exempt,
+                        source_intent=getattr(legacy_res.intent_result, "intent", None),
                     )
                 except Exception as exc:
                     await release_quota_if_safe()
@@ -1155,12 +1193,11 @@ class InboundProcessingService:
                             org_id, msg, content, canonical_response,
                         )
                         richiede_umano = richiede_umano or booking_result.requires_staff
-                        if richiede_umano:
-                            return await self._escalate(
-                                org_id, msg, content, tenant_config, risposta_text,
-                                ai_name=business_profile_raw.get("nome") or "Attivita",
-                            )
                 nome = business_profile_raw.get("nome") or "Attivita"
+                if richiede_umano:
+                    return await self._escalate(
+                        org_id, msg, content, tenant_config, risposta_text, ai_name=nome,
+                    )
                 response = risposta_text if canonical_response is not None else legacy_res.response_text
                 try:
                     res, _ = await self._send_automated_reply(org_id, msg, content, tenant_config, response, nome)
@@ -1187,6 +1224,7 @@ class InboundProcessingService:
                 await commit_quota_if_valid(
                     legacy_res.quota_final,
                     allow_nonbillable=legacy_res.quota_exempt,
+                    source_intent=getattr(intent_result, "intent", None),
                 )
             except Exception as exc:
                 await release_quota_if_safe()
