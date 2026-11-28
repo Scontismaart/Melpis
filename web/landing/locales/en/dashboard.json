@@ -382,7 +382,7 @@
     "empty_faq": "No FAQs configured.",
     "upload_title": "New document",
     "dropzone_title": "Drag your documents here or click to browse",
-    "dropzone_hint": "PDF/RAG included; file quota to be defined. PDF, DOCX, CSV, TXT, MD, and images; technical limit 20 MiB per file.",
+    "dropzone_hint": "PDF, DOCX, CSV, TXT, MD, and images. Scanned files and images require local OCR.",
     "paste_text": "Or paste unformatted text",
     "text_placeholder": "Paste text, menus, notes, or additional descriptions here...",
     "text_name_placeholder": "Text name (e.g. holiday_hours.txt)",

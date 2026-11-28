@@ -382,7 +382,7 @@
     "empty_faq": "No hay FAQ configuradas.",
     "upload_title": "Nuevo documento",
     "dropzone_title": "Arrastra tus documentos aquí o haz clic para buscarlos",
-    "dropzone_hint": "PDF/RAG incluido; cuota de archivos por definir. PDF, DOCX, CSV, TXT, MD e imágenes; límite técnico de 20 MiB por archivo.",
+    "dropzone_hint": "PDF, DOCX, CSV, TXT, MD e imágenes. Los archivos escaneados y las imágenes requieren OCR local.",
     "paste_text": "O pega texto sin formato",
     "text_placeholder": "Pega aquí textos, menús, notas o descripciones adicionales...",
     "text_name_placeholder": "Nombre del texto (p. ej., horario_festivo.txt)",

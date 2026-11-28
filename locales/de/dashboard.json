@@ -382,7 +382,7 @@
     "empty_faq": "Keine FAQs eingerichtet.",
     "upload_title": "Neues Dokument",
     "dropzone_title": "Dokumente hier ablegen oder zum Durchsuchen klicken",
-    "dropzone_hint": "PDF/RAG inklusive; Dateikontingent noch festzulegen. PDF, DOCX, CSV, TXT, MD und Bilder; technisches Limit 20 MiB pro Datei.",
+    "dropzone_hint": "PDF, DOCX, CSV, TXT, MD und Bilder. Gescannte Dateien und Bilder erfordern lokale Texterkennung (OCR).",
     "paste_text": "Oder unformatierten Text einfügen",
     "text_placeholder": "Hier Texte, Menüs, Notizen oder zusätzliche Beschreibungen einfügen...",
     "text_name_placeholder": "Textname (z. B. feiertagszeiten.txt)",
