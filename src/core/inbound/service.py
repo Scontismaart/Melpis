@@ -92,6 +92,17 @@ def _explicit_booking_intent(newest_first: list[str]) -> bool:
     return _booking_request_index(newest_first) is not None
 
 
+def _claims_booking_completion(text: str) -> bool:
+    """Recognize explicit completion claims in otherwise untyped or historical replies."""
+    return re.search(
+        r"\b(?:prenotazione|appuntamento)\s+(?:(?:è|risulta|[èe] stat[ao])\s+)?"
+        r"(?:confermat[ao]|annullat[ao]|cancellat[ao]|fissat[ao]|spostat[ao])\b"
+        r"|\b(?:your\s+)?(?:booking|appointment)\s+(?:(?:is|was|has been)\s+)?"
+        r"(?:confirmed|cancelled|canceled|rescheduled)\b",
+        text, flags=re.IGNORECASE,
+    ) is not None
+
+
 def _booking_request_index(newest_first: list[str]) -> int | None:
     for index, text in enumerate(newest_first):
         normalized = (text or "").strip().lower()
@@ -937,11 +948,11 @@ class InboundProcessingService:
 
         structured_booking_fields = {"booking_state_proposal", "booking_catalog_revision"}
 
-        def booking_notice(candidate, *, structured, source_intent):
+        def booking_notice(candidate, *, structured, source_intent=None):
             proposal = candidate.prenotazione
             if not (structured or proposal is not None
                     or source_intent == "booking"
-                    or candidate.categoria.strip().casefold() in {"booking", "prenotazione"}
+                    or _claims_booking_completion(candidate.risposta)
                     or _explicit_booking_intent([text])):
                 return None
             if not candidate.richiede_umano and (
@@ -950,7 +961,7 @@ class InboundProcessingService:
                 return BOOKING_RECEIVED_REPLY
             return BOOKING_FAILURE_REPLY
 
-        def apply_canonical(payload, *, replay_intent=None):
+        def apply_canonical(payload, *, replay=False):
             nonlocal canonical_response, risposta_text, richiede_umano, pren
             from src.models.schemas import RispostaOutput
             payload = json.loads(payload) if isinstance(payload, str) else payload
@@ -959,9 +970,10 @@ class InboundProcessingService:
             risposta_text = parsed.risposta
             richiede_umano = parsed.richiede_umano
             pren = parsed.prenotazione
-            if replay_intent is not None:
+            if replay and _claims_booking_completion(parsed.risposta):
+                # Keep safe historical replies byte-for-byte for outbound dedup.
                 notice = booking_notice(
-                    parsed, structured=structured_booking_fields.issubset(payload), source_intent=replay_intent,
+                    parsed, structured=structured_booking_fields.issubset(payload),
                 )
                 if notice:
                     risposta_text = notice
@@ -1076,9 +1088,7 @@ class InboundProcessingService:
             return ProcessingOutcome(action="error", handling_type="quota_reconciliation_required")
 
         if reservation_status == "replay":
-            from src.core.guardrails.intent_classifier import classifica_intent
-            replay_intent = await classifica_intent(text, allow_llm=False)
-            apply_canonical(reservation["response"], replay_intent=replay_intent.intent)
+            apply_canonical(reservation["response"], replay=True)
             await apply_structured_state(reservation["response"])
         elif self.use_orchestrator:
             ai_cached = claim_result.get("ai_reply_cache")

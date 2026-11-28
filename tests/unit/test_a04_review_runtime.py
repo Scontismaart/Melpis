@@ -118,7 +118,8 @@ async def test_incomplete_booking_reply_uses_staff_notice(
     base_config, mock_deps, orchestrated, handled, needs_staff, category, intent,
 ):
     base_config.use_conversation_orchestrator = orchestrated
-    canonical = _canonical("Prenotazione confermata.", human=needs_staff)
+    model_text = "Prenotazione confermata." if intent == "faq" else "Ti aspetto per il servizio."
+    canonical = _canonical(model_text, human=needs_staff)
     canonical["categoria"] = category
     out = OrchestrationOutput(response_text=canonical["risposta"], richiede_umano=needs_staff, intent=intent)
     out._quota_final = SimpleNamespace(serialized=json.dumps(canonical))
