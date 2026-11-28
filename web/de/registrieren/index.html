@@ -5,11 +5,9 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Konto erstellen · Kostenlos testen | Melpis</title>
 <meta name="description" content="Testen Sie Melpis bis zu 7 Tage oder 150 KI-Antworten, je nachdem, welche Grenze zuerst erreicht wird. Zum Start ist keine Kreditkarte erforderlich.">
-<meta name="theme-color" content="#08090c">
+<meta name="theme-color" content="#ffffff">
 <link rel="icon" href="/brand/melpis-symbol-dark.svg" type="image/svg+xml">
-<link rel="preload" href="/fonts/outfit-latin.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="preload" href="/fonts/inter-latin.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="/auth.css?v=dark-luxury-v1">
+<link rel="stylesheet" href="/auth-v2.css">
     <script id="auth-translations" type="application/json">{"empty_fields":"Bitte füllen Sie beide Felder aus.","google_error":"Anmeldung mit Google fehlgeschlagen oder abgebrochen. Bitte erneut versuchen oder E-Mail/Passwort nutzen.","invalid_credentials":"Ungültige E-Mail-Adresse oder Passwort.","enter_business_name":"Bitte geben Sie Ihren Unternehmensnamen ein.","invalid_email":"Bitte geben Sie eine gültige E-Mail-Adresse ein.","password_too_short":"Das Passwort muss mindestens 10 Zeichen lang sein.","password_special":"Das Passwort muss mindestens ein Sonderzeichen enthalten (z. B. ! @ # $ %).","accept_terms":"Sie müssen der Datenschutzerklärung und den AGB zustimmen.","register_failed":"Registrierung fehlgeschlagen. Bitte versuchen Sie es in Kürze erneut.","new_password_title":"Neues Passwort","new_password_help":"Legen Sie ein neues Passwort für Ihr Konto fest.","enter_new_password":"Geben Sie das neue Passwort ein.","password_updated":"Passwort aktualisiert. Sie können sich jetzt mit Ihrem neuen Passwort anmelden.","login_title":"Bei Melpis anmelden","login_help":"Verwalten Sie Assistenten, Termine und Dokumente über eine zentrale Plattform.","forgot_password_title":"Passwort wiederherstellen","forgot_password_help":"Wir senden Ihnen einen Link, um Ihr Passwort zurückzusetzen.","enter_email":"Geben Sie Ihre E-Mail-Adresse ein.","recovery_sent":"Falls die E-Mail registriert ist, erhalten Sie einen Wiederherstellungslink.","update_failed":"Aktualisierung fehlgeschlagen. Bitte versuchen Sie es erneut."}</script>
     <link rel="canonical" href="https://melpis.it/de/registrieren/">
     <link rel="alternate" hreflang="it" href="https://melpis.it/registrati/">
@@ -19,26 +17,27 @@
     <link rel="alternate" hreflang="de" href="https://melpis.it/de/registrieren/">
     <link rel="alternate" hreflang="x-default" href="https://melpis.it/en/signup/">
 </head>
-<body>
+<body class="mv2-auth-page">
 
-<main class="accedi-page">
+<div class="mv2-auth-shell mv2-auth-shell--register">
+  <aside class="mv2-auth-story">
+    <div class="mv2-auth-story-copy">
+      <p class="mv2-auth-story-title"><span>Kundenservice mit KI.</span> <span>Automatisierung für Ihr Unternehmen.</span></p>
+      <p class="mv2-auth-story-text">Melpis hilft Ihnen, Kunden zu betreuen, Buchungen zu automatisieren und Ihren Arbeitsalltag zu vereinfachen.</p>
+    </div>
+  </aside>
+
+<main class="mv2-auth-panel">
   <div class="accedi-card">
-    <div class="accedi-brand">
-      <img src="/brand/melpis-symbol-dark.svg" alt="Melpis Logo" width="28" height="28" class="is-1a7584936aed">
-      <span class="accedi-brand-name">Melpis</span>
+    <div class="mv2-auth-brand">
+      <span class="mv2-auth-brand-mark" aria-hidden="true"></span>
+      <span class="mv2-auth-brand-text">melpis</span>
     </div>
 
     <h1 id="register-title">Konto erstellen</h1>
     <p class="accesso-help" id="register-help">KI-Assistent für WhatsApp Business. Kundenanfragen beantworten, Buchungsanfragen bearbeiten und an das Team übergeben. Kostenloser Test bis zu 7 Tage oder 150 KI-Antworten, je nachdem, welche Grenze zuerst erreicht wird. Eine Kreditkarte ist nicht erforderlich. Kosten entstehen erst nach ausdrücklicher Zustimmung zu einem Abonnement.</p>
 
     <p class="accedi-error" id="accedi-error" role="alert"></p>
-
-    <a class="google-btn" id="google-btn" href="#">
-      <svg viewBox="0 0 48 48" aria-hidden="true"><path fill="#FFC107" d="M43.611 20.083H42V20H24v8h11.303c-1.649 4.657-6.08 8-11.303 8-6.627 0-12-5.373-12-12s5.373-12 12-12c3.059 0 5.842 1.154 7.961 3.039l5.657-5.657C34.046 6.053 29.268 4 24 4 12.955 4 4 12.955 4 24s8.955 20 20 20 20-8.955 20-20c0-1.341-.138-2.65-.389-3.917z"/><path fill="#FF3D00" d="M6.306 14.691l6.571 4.819C14.655 15.108 18.961 12 24 12c3.059 0 5.842 1.154 7.961 3.039l5.657-5.657C34.046 6.053 29.268 4 24 4 16.318 4 9.656 8.337 6.306 14.691z"/><path fill="#4CAF50" d="M24 44c5.166 0 9.86-1.977 13.409-5.192l-6.19-5.238A11.91 11.91 0 0 1 24 36c-5.202 0-9.619-3.317-11.283-7.946l-6.522 5.025C9.505 39.556 16.227 44 24 44z"/><path fill="#1976D2" d="M43.611 20.083H42V20H24v8h11.303a12.04 12.04 0 0 1-4.087 5.571l.003-.002 6.19 5.238C36.971 39.205 44 34 44 24c0-1.341-.138-2.65-.389-3.917z"/></svg>
-      Mit Google fortfahren
-    </a>
-
-    <div class="accedi-divider">oder mit E-Mail</div>
 
     <form id="form-register" novalidate>
       <label for="reg-nome">Name des Unternehmens</label>
@@ -67,10 +66,17 @@
       </p>
     </form>
 
+    <div class="accedi-divider">oder</div>
+    <a class="google-btn" id="google-btn" href="#">
+      <svg viewBox="0 0 48 48" aria-hidden="true"><path fill="#FFC107" d="M43.611 20.083H42V20H24v8h11.303c-1.649 4.657-6.08 8-11.303 8-6.627 0-12-5.373-12-12s5.373-12 12-12c3.059 0 5.842 1.154 7.961 3.039l5.657-5.657C34.046 6.053 29.268 4 24 4 12.955 4 4 12.955 4 24s8.955 20 20 20 20-8.955 20-20c0-1.341-.138-2.65-.389-3.917z"/><path fill="#FF3D00" d="M6.306 14.691l6.571 4.819C14.655 15.108 18.961 12 24 12c3.059 0 5.842 1.154 7.961 3.039l5.657-5.657C34.046 6.053 29.268 4 24 4 16.318 4 9.656 8.337 6.306 14.691z"/><path fill="#4CAF50" d="M24 44c5.166 0 9.86-1.977 13.409-5.192l-6.19-5.238A11.91 11.91 0 0 1 24 36c-5.202 0-9.619-3.317-11.283-7.946l-6.522 5.025C9.505 39.556 16.227 44 24 44z"/><path fill="#1976D2" d="M43.611 20.083H42V20H24v8h11.303a12.04 12.04 0 0 1-4.087 5.571l.003-.002 6.19 5.238C36.971 39.205 44 34 44 24c0-1.341-.138-2.65-.389-3.917z"/></svg>
+      Mit Google fortfahren
+    </a>
+
     <p class="accedi-foot">Sie haben bereits ein Konto? <a id="link-accedi" href="/de/anmelden/">Anmelden</a></p>
     <p class="accedi-foot"><a href="/de/">← Back to home</a></p>
   </div>
 </main>
+</div>
 
 <script src="/config.js"></script>
 <script src="/auth.js?v=2"></script>
