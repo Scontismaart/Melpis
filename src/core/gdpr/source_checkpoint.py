@@ -79,7 +79,9 @@ async def capture_due_ordinary_bookings(conn, org, *, after=None, limit=100):
     return tuple(due), UUID(str(batch[-1]["booking_id"])) if len(rows) > limit else None
 
 
-async def capture_ordinary_booking_backup_preimage(conn, org, booking, plan, *, quarantine_database):
+async def capture_ordinary_booking_backup_preimage(
+    conn, org, booking, plan, *, quarantine_database, dependency_authority=None,
+):
     """Capture the exact attributed booking fingerprint in a frozen backup clone."""
     from src.core.gdpr.restore_coordinator import _assert_quarantine
 
@@ -93,8 +95,20 @@ async def capture_ordinary_booking_backup_preimage(conn, org, booking, plan, *, 
             raise ValueError
     except (TypeError, KeyError, ValueError):
         raise RestoreBlocked("Invalid linked ordinary booking plan") from None
-    digest = await conn.fetchval("SELECT public.ordinary_linked_booking_preimage($1,$2,$3::jsonb)",
-                                 org, booking, _canonical(plan).decode())
+    if dependency_authority is None:
+        digest = await conn.fetchval("SELECT public.ordinary_linked_booking_preimage($1,$2,$3::jsonb)",
+                                     org, booking, _canonical(plan).decode())
+    else:
+        from src.core.gdpr.dependency_replay import validate_dependency_authority
+
+        try:
+            validate_dependency_authority(org, dependency_authority)
+        except (TypeError, ValueError, KeyError, OverflowError):
+            raise RestoreBlocked("Invalid booking dependency authority") from None
+        digest = await conn.fetchval(
+            "SELECT public.ordinary_linked_booking_backup_preimage($1,$2,$3::jsonb,$4::jsonb)",
+            org, booking, _canonical(plan).decode(), _canonical(dependency_authority).decode(),
+        )
     if digest is None:
         raise RestoreBlocked("Linked ordinary booking preimage could not be attributed")
     return digest
@@ -152,6 +166,7 @@ async def capture_committed_checkpoint(conn, authority, store, org, backup_id, *
         raise RestoreBlocked("Checkpoint organization unavailable")
     previous = []
     previous_ordinary = []
+    previously_authorized = set()
     previous_orphans = []
     previous_webhook_proofs = []
     prior_v4 = False
@@ -168,6 +183,7 @@ async def capture_committed_checkpoint(conn, authority, store, org, backup_id, *
                     for record in _parse_receipt_prunes(previous_items[offset:offset+_LIMIT])]
         prior_v4 = prior["version"] in ("c24-restore-v4", "c24-restore-v5")
         previous_ordinary = prior.get("ordinary_booking_purges", [])
+        previously_authorized = {item["booking_id"] for item in prior.get("dependency_authority", [])}
         previous_orphans = prior.get("orphan_proposal_prunes", [])
         previous_webhook_proofs = prior.get("webhook_replay_proofs", [])
     carried = {item[0]: item for item in previous}
@@ -295,6 +311,20 @@ async def capture_committed_checkpoint(conn, authority, store, org, backup_id, *
         if len(ordinary) != await conn.fetchval("""SELECT count(*) FROM booking_stay_purge_fences
             WHERE organization_id=$1 AND purge_kind='ordinary'""", org):
             raise RestoreBlocked("Ordinary booking purge evidence is incomplete")
+        for plan in previous_ordinary:
+            booking = UUID(plan["booking_id"])
+            if plan["booking_id"] not in previously_authorized or booking in existing:
+                continue
+            if (booking in pending_ordinary_preimages
+                    and pending_ordinary_preimages[booking] != plan["preimages"]):
+                raise RestoreBlocked("Pinned backup preimages cannot be changed when refreshing authority")
+            # Carry the exact plan forward so a newer revocation can be
+            # published even when the live planner can no longer authorize it.
+            ordinary_bytes += len(_canonical(plan)) + bool(ordinary)
+            if ordinary_bytes + stay_bytes > size_limit or len(ordinary) == collection_limit:
+                raise RestoreBlocked("Booking purge evidence exceeds format capacity")
+            ordinary.append(plan)
+            existing.add(booking)
         for booking in sorted(set(pending_ordinary_bookings)-existing):
             raw = await conn.fetchval("SELECT public.ordinary_completed_booking_retention_plan($1,$2)",org,booking)
             if raw is None:
@@ -363,6 +393,12 @@ async def capture_committed_checkpoint(conn, authority, store, org, backup_id, *
         if not paged_candidate:
             raise RestoreBlocked("Committed webhook replay proof requires a paged checkpoint")
         payload[CATEGORY] = webhook_proofs
+    if paged_candidate and any(plan.get("dependencies") for plan in payload["ordinary_booking_purges"]):
+        from src.core.gdpr.dependency_replay import capture_dependency_authority
+
+        payload["dependency_authority"] = await capture_dependency_authority(
+            conn, org, payload["ordinary_booking_purges"]
+        )
     if len(_canonical(payload))>size_limit:
         raise RestoreBlocked("Checkpoint exceeds format capacity")
     if paged_candidate:
@@ -478,6 +514,7 @@ async def _purge_inventory_covered_ordinary_bookings(
     if authority.current()!=tip:
         raise RestoreBlocked("Independent recovery evidence changed during coverage check")
     expected=None
+    current_dependency_authority = None
     pins={}
     selected=None
     requires_paged_inventory = False
@@ -497,6 +534,10 @@ async def _purge_inventory_covered_ordinary_bookings(
         if expected is not None and expected!=canonical:
             raise RestoreBlocked("Ordinary purge evidence differs across recoverable backups")
         expected=canonical
+        decisions = {item["booking_id"]: item for item in payload.get("dependency_authority", [])}
+        if current_dependency_authority is not None and current_dependency_authority != decisions:
+            raise RestoreBlocked("Booking dependency decisions differ across recoverable backups")
+        current_dependency_authority = decisions
         policy_data,_=authority.read_policy(store,policy,verification_key=trust["policy_verification_key"],
                                            encryption_key=trust["policy_encryption_key"])
         from src.core.gdpr.restore_policy_state import verify_policy_state
@@ -527,10 +568,23 @@ async def _purge_inventory_covered_ordinary_bookings(
                     "SELECT public.ordinary_verify_booking_retention_purge($1,$2,$3::jsonb)", *args[:3],
                 ):
                     raise RestoreBlocked("Linked ordinary preimages do not match the exact backup inventory")
-                if not await conn.fetchval(
-                    "SELECT public.ordinary_apply_linked_booking_retention($1,$2,$3::jsonb,$4,$5,$6,$7)",
-                    *args, quarantine_backup_id,
+                decision = current_dependency_authority.get(plan["booking_id"])
+                if decision is not None and not replay and not await conn.fetchval(
+                    "SELECT public.ordinary_booking_dependency_authority($1,$2)=$3::jsonb",
+                    org, booking, _canonical(decision).decode(),
                 ):
+                    raise RestoreBlocked("Published booking dependency authority differs from the source")
+                if not replay or decision is None:
+                    applied = await conn.fetchval(
+                        "SELECT public.ordinary_apply_linked_booking_retention($1,$2,$3::jsonb,$4,$5,$6,$7)",
+                        *args, quarantine_backup_id,
+                    )
+                else:
+                    applied = await conn.fetchval(
+                        "SELECT public.ordinary_apply_linked_booking_backup_retention($1,$2,$3::jsonb,$4,$5,$6,$7,$8::jsonb)",
+                        *args, quarantine_backup_id, _canonical(decision).decode(),
+                    )
+                if not applied:
                     raise RestoreBlocked("Linked ordinary retention rejected current evidence or backup preimage")
                 continue
             if not await conn.fetchval("SELECT public.ordinary_bind_booking_retention_checkpoint($1,$2,$3::jsonb,$4,$5,$6)",*args):

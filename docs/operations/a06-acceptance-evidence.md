@@ -95,11 +95,25 @@ verified Calendar absence, the new disposition references the original
 observation and retains the terminal queue state. The renewal schedules no
 provider call, including after credentials are disconnected. An unsent
 operation can follow the existing authorization and retry path. An uncertain
-dispatch remains blocked for reconciliation. The candidate does not import a
-later private approval into a backup taken before that approval. A previously
-verified receipt with an expired approval still blocks restore if no current
-approval can be verified there. This limit is distinct from real-provider
-commissioning.
+dispatch remains blocked for reconciliation.
+
+SQL121 projects the latest private Calendar and Stripe decisions into a
+scoped, encrypted, authenticated v5 checkpoint collection. The restore path
+requires the same pinned decisions for every relevant recoverable backup
+and verifies current validity, revocation and applicable holds. The
+restored original provider fact, booking, target, revision, epoch and
+Stripe event ledger must match the signed plan and decision. The recovery
+preserves original receipts and accounting facts. A new pin can carry the
+exact old plan forward with a revocation and block another purge. The
+independent authority must receive decision changes before recovery.
+
+After source purge, the lifecycle owner can explicitly reauthorize
+recovery for the same exact committed plan and original facts while an
+older image remains recoverable. SQL121 checks the binding, applicable
+holds, current policy, original fact hash and previous decision hash
+before appending the scoped authorization. This does not recreate a
+booking or dispatch Calendar work. A restored image remains quarantined
+until a current decision has been independently published and verified.
 
 Real Calendar target ownership, accessible event readback and
 authorization/revocation are commissioning evidence for #98. Authentic
@@ -139,10 +153,21 @@ automatic renewal. At review, retire the proof once a verified equivalent
 barrier is enforced at ingress and proven in every affected recoverable
 restore, or explicitly reauthorize the minimum proof under the applicable
 documented basis. Keep the case blocked if neither is established.
+SQL122 implements explicit renewal against the exact prior tuple and a
+new current tenant policy. It checks scoped holds and updates the proof
+while retaining the SQL117 uniqueness key. The v5 checkpoint adds a
+bounded sequence of hashes of prior disposition tuples, so a covered
+backup with an earlier version can reconcile to the authenticated
+successor. A past review deadline leaves deduplication active, blocks
+further source transitions and is reported by the restore verifier.
+
 Final removal must also retire the corresponding independent journal
-copy through the authenticated inventory and checkpoint retirement
-process. The current candidate does not implement final digest removal
-without such evidence or authorize a production retention schedule.
+copies. Current inventory retirement authenticates removal of whole
+backups from the inventory. It does not attest removal of a particular
+proof from historical immutable journal objects. The current Meta ingress
+and receipt model offers no demonstrable substitute covering every
+affected recoverable copy. Final digest and journal removal remain
+unimplemented and unverified. No effective extension is authorized.
 Stripe accounting receipts remain on their separate path.
 
 [Meta Instagram webhook reference](https://developers.facebook.com/docs/graph-api/webhooks/reference/instagram)

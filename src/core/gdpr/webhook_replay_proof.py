@@ -5,28 +5,73 @@ exclude duplicates through the same uniqueness constraint.
 """
 
 from datetime import datetime, timedelta, timezone
+from hashlib import sha256
 import os
 from uuid import UUID
 
 from src.core.gdpr.restore_checkpoint import RestoreBlocked
 from src.core.gdpr.restore_journal import _hex
+from src.core.gdpr.journal_publication import _canonical
 
 
 CATEGORY = "webhook_replay_proofs"
 _FIELDS = {"receipt_key_sha256", "review_at", "approval_sha256"}
+_PREDECESSORS = "predecessor_sha256"
 _MAX_RECORDS = 100_000
 
 
 def parse_webhook_replay_proof(record):
-    if (type(record) is not dict or record.keys() != _FIELDS
+    if (type(record) is not dict or record.keys() not in (_FIELDS, _FIELDS | {_PREDECESSORS})
             or not _hex(record["receipt_key_sha256"], 64)
             or not _hex(record["approval_sha256"], 64)
             or type(record["review_at"]) is not str):
         raise ValueError("Invalid webhook replay proof")
+    if _PREDECESSORS in record:
+        predecessors = record[_PREDECESSORS]
+        if (type(predecessors) is not list or not 1 <= len(predecessors) <= 256
+                or any(not _hex(value, 64) for value in predecessors)
+                or len(predecessors) != len(set(predecessors)) or _fingerprint(record) in predecessors):
+            raise ValueError("Invalid webhook replay renewal lineage")
     review_at = datetime.fromisoformat(record["review_at"])
     if review_at.utcoffset() != timedelta(0) or review_at.isoformat() != record["review_at"]:
         raise ValueError("Invalid webhook replay review deadline")
     return bytes.fromhex(record["receipt_key_sha256"]), review_at, record["approval_sha256"]
+
+
+def _disposition(record):
+    return {field: record[field] for field in _FIELDS}
+
+
+def _fingerprint(record):
+    return sha256(b"melpis.webhook.replay-disposition\0" + _canonical(_disposition(record))).hexdigest()
+
+
+def _lineage(record):
+    return [*record.get(_PREDECESSORS, []), _fingerprint(record)]
+
+
+def retains_webhook_replay_proof(previous, successor):
+    if successor == previous:
+        return True
+    if successor is None:
+        return False
+    before, old_review, old_approval = parse_webhook_replay_proof(previous)
+    after, new_review, new_approval = parse_webhook_replay_proof(successor)
+    history = _lineage(previous)
+    return (before == after and new_review > old_review and new_approval != old_approval
+            and successor.get(_PREDECESSORS, [])[:len(history)] == history)
+
+
+def plan_webhook_replay_renewal(previous, *, review_at, approval_sha256):
+    """Describe an explicit renewal. Capture and application verify its authority."""
+    parse_webhook_replay_proof(previous)
+    if not isinstance(review_at, datetime) or review_at.utcoffset() is None:
+        raise ValueError("Invalid webhook replay renewal deadline")
+    successor = dict(previous, review_at=review_at.astimezone(timezone.utc).isoformat(),
+                     approval_sha256=approval_sha256, predecessor_sha256=_lineage(previous))
+    if not retains_webhook_replay_proof(previous, successor):
+        raise ValueError("Invalid webhook replay renewal")
+    return successor
 
 
 def _records(records):
@@ -73,29 +118,75 @@ async def capture_webhook_replay_proofs(conn, org, prior_records, pending_record
         return []
     for digest, record in pending.items():
         if digest in committed:
-            if committed[digest] != record:
-                raise RestoreBlocked("Webhook replay proof disposition changed")
+            previous = prior.get(digest, committed[digest])
+            if _disposition(record) == committed[digest]:
+                # A previously published lineage must come from the prior pin.
+                if record != previous:
+                    raise RestoreBlocked("Webhook replay proof disposition changed")
+                continue
+            if (_disposition(previous) != committed[digest]
+                    or record.get(_PREDECESSORS) != _lineage(previous)
+                    or not retains_webhook_replay_proof(previous, record)):
+                raise RestoreBlocked("Webhook replay proof renewal predecessor changed")
+            _, review_at, approval = parse_webhook_replay_proof(record)
+            if not await conn.fetchval(
+                """SELECT public.webhook_replay_disposition_current($1,$2,$3)
+                          AND public.webhook_replay_hold_clear($1)""", org, review_at, approval
+            ):
+                raise RestoreBlocked("Webhook replay proof renewal lacks current disposition")
             continue
+        if _PREDECESSORS in record:
+            raise RestoreBlocked("Webhook replay proof renewal requires an existing proof")
         _, review_at, approval = parse_webhook_replay_proof(record)
         if not await conn.fetchval(
             """SELECT public.webhook_replay_disposition_current($1,$3,$4)
                    AND public.webhook_receipt_replay_due($1,$2)""", org, digest, review_at, approval):
             raise RestoreBlocked("Webhook receipt lacks a verified and currently due conclusion")
-    combined = committed | pending
-    if len(combined) > limit or any(combined.get(key) != record for key, record in prior.items()):
+    combined = committed | {key: record for key, record in prior.items()
+                            if committed.get(key) == _disposition(record)} | pending
+    if len(combined) > limit or any(
+        not retains_webhook_replay_proof(record, combined.get(key)) for key, record in prior.items()
+    ):
         raise RestoreBlocked("Prior webhook replay proof is incomplete")
     return list(combined.values())
 
 
 async def verify_webhook_replay_proofs(conn, org, records):
-    expected = _records(records)
+    expected = {key: _disposition(record) for key, record in _records(records).items()}
     if (await _committed(conn, org, len(expected)) or {}) != expected:
         raise RestoreBlocked("Webhook replay proof does not match the database")
 
 
+async def overdue_webhook_replay_proofs(conn, org):
+    """An expired review deadline requires intervention while the digest still fences ingress."""
+    if not await conn.fetchval(
+        "SELECT to_regprocedure('public.apply_webhook_replay_proof(uuid,bytea,timestamp with time zone,text,boolean)') IS NOT NULL"
+    ):
+        return 0
+    return await conn.fetchval(
+        """SELECT count(*) FROM public.webhook_idempotency
+             WHERE organization_id=$1 AND created_at IS NULL AND replay_review_at<=statement_timestamp()""", org
+    )
+
+
 async def _apply(conn, org, records, *, restore):
-    for record in _records(records).values():
+    expected = _records(records)
+    committed = await _committed(conn, org, _MAX_RECORDS) or {}
+    for record in expected.values():
         digest, review_at, approval = parse_webhook_replay_proof(record)
+        previous = committed.get(digest)
+        if previous is not None and previous != _disposition(record):
+            if _fingerprint(previous) not in record.get(_PREDECESSORS, []):
+                raise RestoreBlocked("Webhook replay proof renewal predecessor changed")
+            _, previous_review, previous_approval = parse_webhook_replay_proof(previous)
+            if not await conn.fetchval(
+                "SELECT public.renew_webhook_replay_proof($1,$2,$3,$4,$5,$6,$7)",
+                org, digest, previous_review, previous_approval, review_at, approval, restore
+            ):
+                raise RestoreBlocked("Webhook replay proof renewal rejected current evidence")
+            continue
+        if not restore and previous is None and _PREDECESSORS in record:
+            raise RestoreBlocked("Webhook replay proof renewal requires an existing proof")
         if not await conn.fetchval("SELECT public.apply_webhook_replay_proof($1,$2,$3,$4,$5)",
                                    org, digest, review_at, approval, restore):
             raise RestoreBlocked("Webhook replay proof rejected current evidence")
@@ -157,11 +248,9 @@ async def expire_inventory_covered_webhook_receipts(
     if records is None:
         raise RestoreBlocked("No independently covered backup for webhook receipt transition")
     async with conn.transaction():
-        if await conn.fetchval("""SELECT EXISTS(
-            SELECT FROM public.webhook_idempotency WHERE organization_id=$1 AND created_at IS NULL
-                AND replay_review_at<=statement_timestamp())""", org):
-            raise RestoreBlocked("Existing webhook replay proof is overdue for review")
         await _apply(conn, org, records, restore=False)
+        if await overdue_webhook_replay_proofs(conn, org):
+            raise RestoreBlocked("Existing webhook replay proof is overdue for review; its protection remains active")
         if (authority.current() != tip
                 or authority.assert_paged_inventory(latest_inventory_sha256) != active_inventory
                 or any((authority.checkpoint_pin(org, backup), authority.policy_pin(org, backup)) != pair

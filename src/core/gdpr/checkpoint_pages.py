@@ -43,6 +43,8 @@ _REQUIRED_CATEGORIES = frozenset(_IDENTITIES)
 _IDENTITIES[_ORPHAN] = "source_message_id"
 _WEBHOOK_PROOFS = "webhook_replay_proofs"
 _IDENTITIES[_WEBHOOK_PROOFS] = "receipt_key_sha256"
+_DEPENDENCY_AUTHORITY = "dependency_authority"
+_IDENTITIES[_DEPENDENCY_AUTHORITY] = "booking_id"
 _SCOPE_FIELDS = {"version", "organization_id", "backup_id", "sequence", "complete"}
 _DESCRIPTOR_FIELDS = {"category", "index", "count", "first", "last", "sha256", "bytes"}
 
@@ -107,7 +109,9 @@ def _normalize(payload):
 
 
 def _valid_categories(categories):
-    return _REQUIRED_CATEGORIES <= categories <= _REQUIRED_CATEGORIES | {_ORPHAN, _WEBHOOK_PROOFS}
+    return _REQUIRED_CATEGORIES <= categories <= _REQUIRED_CATEGORIES | {
+        _ORPHAN, _WEBHOOK_PROOFS, _DEPENDENCY_AUTHORITY,
+    }
 
 
 def _assert_global_uniqueness(payload):
@@ -137,6 +141,13 @@ def _assert_global_uniqueness(payload):
                 if operation in orphan_operations or identity in receipt_sources:
                     raise ValueError
                 orphan_operations.add(operation)
+    if _DEPENDENCY_AUTHORITY in payload:
+        plans = {item["booking_id"]: set(item["dependencies"])
+                 for item in payload["ordinary_booking_purges"] if item.get("dependencies")}
+        decisions = {item["booking_id"]: item.keys() - {"organization_id", "booking_id"}
+                     for item in payload[_DEPENDENCY_AUTHORITY]}
+        if plans != decisions:
+            raise ValueError
 
 
 def _validate_orphan_plan(org, item):
@@ -158,6 +169,12 @@ def _validate_orphan_plan(org, item):
 
 
 def _check_page_records(org, scope, category, records, verification_key):
+    if category == _DEPENDENCY_AUTHORITY:
+        from src.core.gdpr.dependency_replay import validate_dependency_authority
+
+        for record in records:
+            validate_dependency_authority(org, record)
+        return
     if category == _WEBHOOK_PROOFS:
         from src.core.gdpr.webhook_replay_proof import parse_webhook_replay_proof
 
@@ -424,6 +441,20 @@ def _require_candidate_cumulative(previous, previous_pin, payload, pin):
         return
     for category, identity in _IDENTITIES.items():
         old = _normalized_records(category, previous.get(category, []))
+        if category == _WEBHOOK_PROOFS:
+            from src.core.gdpr.webhook_replay_proof import retains_webhook_replay_proof
+
+            current = {item[identity]: item for item in payload.get(category, [])}
+            if any(not retains_webhook_replay_proof(item, current.get(item[identity])) for item in old):
+                raise RestoreBlocked("Paged checkpoint omits prior webhook replay proof")
+            continue
+        if category == _DEPENDENCY_AUTHORITY:
+            from src.core.gdpr.dependency_replay import retains_dependency_authority
+
+            current = {item[identity]: item for item in payload.get(category, [])}
+            if any(not retains_dependency_authority(item, current.get(item[identity])) for item in old):
+                raise RestoreBlocked("Paged checkpoint regresses booking dependency authority")
+            continue
         current = {item[identity]: _canonical(item) for item in payload.get(category, [])}
         if any(current.get(item[identity]) != _canonical(item) for item in old):
             raise RestoreBlocked("Paged checkpoint omits prior evidence")

@@ -136,15 +136,21 @@ def _assert_current(authority, backup_id, tip, pins):
 
 async def verify_primary_published_restore(conn, authority, store, **trust):
     """Require every restored tenant and the exact current independent evidence."""
+    from src.core.gdpr.webhook_replay_proof import overdue_webhook_replay_proofs
+
     tip, pins, journal, scopes, checkpoints = await _published_restore_evidence(
         conn, authority, store, **trust)
     await _verify_published_postconditions(conn, tip, scopes, checkpoints)
+    overdue = sum([await overdue_webhook_replay_proofs(conn, org) for org in checkpoints])
     _assert_current(authority, trust["backup_id"], tip, pins)
     _assert_paged_inventory_current(authority, checkpoints, trust.get("latest_inventory_sha256"))
-    return {"verified_organizations": len(checkpoints), "verified_erasure_entries": len(journal),
-            "sequence": tip.sequence, "scope": "primary_c24_only",
-            "traffic_authorized": False, "external_copies_certified": False,
-            "current_policy_reconciliation_required": True}
+    result = {"verified_organizations": len(checkpoints), "verified_erasure_entries": len(journal),
+              "sequence": tip.sequence, "scope": "primary_c24_only",
+              "traffic_authorized": False, "external_copies_certified": False,
+              "current_policy_reconciliation_required": True}
+    if overdue:
+        result["overdue_webhook_replay_proofs"] = overdue
+    return result
 
 
 def _assert_paged_inventory_current(authority, checkpoints, digest):

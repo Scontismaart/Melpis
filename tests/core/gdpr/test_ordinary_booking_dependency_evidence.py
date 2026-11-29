@@ -34,16 +34,23 @@ async def apply_verified_plan(conn, env, booking, plan):
 async def test_a06_forward_migrations_reapply_without_relaxing_private_evidence_acl(pg_pool):
     root = Path(__file__).resolve().parents[3] / "src/core/db/migrations"
     async with pg_pool.acquire() as conn:
-        for version in (118, 119, 120):
+        for version in (118, 119, 120, 121):
             migration, = root.glob(f"{version}_*.sql")
             await conn.execute(migration.read_text(encoding="utf-8"))
         for role in ("anon", "authenticated", "service_role", "melpis_c24_retention", "melpis_c24_booking_worker"):
             for name in ("booking_calendar_dispositions", "booking_stripe_deposit_evidence",
-                         "booking_stripe_deposit_dispositions"):
+                         "booking_stripe_deposit_dispositions", "booking_dependency_replay_bindings"):
                 assert not await conn.fetchval(
                     "SELECT has_table_privilege($1,$2,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE')",
                     role, f"c24_private.{name}",
                 )
+            for signature in (
+                "ordinary_booking_dependency_authority(uuid,uuid)",
+                "ordinary_reauthorize_purged_booking_dependency(uuid,uuid,text,text,text,text,uuid,text,timestamptz)",
+                "ordinary_linked_booking_backup_preimage(uuid,uuid,jsonb,jsonb)",
+                "ordinary_apply_linked_booking_backup_retention(uuid,uuid,jsonb,text,bigint,text,text,jsonb)",
+            ):
+                assert not await conn.fetchval("SELECT has_function_privilege($1,$2,'EXECUTE')", role, signature)
 
 
 def payment_event(env, booking, *, event_id="evt_synthetic_deposit", amount=1200):
