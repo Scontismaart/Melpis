@@ -28,14 +28,18 @@ CREATE TABLE IF NOT EXISTS c24_private.booking_stripe_deposit_dispositions (
     organization_id uuid NOT NULL,
     booking_id uuid NOT NULL,
     receipt_id uuid NOT NULL,
+    approval_id uuid NOT NULL DEFAULT gen_random_uuid(),
     reference text NOT NULL CHECK (reference ~ '^[A-Za-z0-9_./:-]{1,200}$'),
     approved_at timestamptz NOT NULL DEFAULT clock_timestamp(),
     valid_until timestamptz NOT NULL CHECK (isfinite(valid_until) AND valid_until > approved_at),
     revoked_at timestamptz CHECK (revoked_at IS NULL OR revoked_at >= approved_at),
-    PRIMARY KEY (organization_id,booking_id,receipt_id),
+    PRIMARY KEY (organization_id,booking_id,receipt_id,approval_id),
     FOREIGN KEY (organization_id,booking_id,receipt_id)
         REFERENCES c24_private.booking_stripe_deposit_evidence(organization_id,booking_id,receipt_id) ON DELETE RESTRICT
 );
+CREATE INDEX IF NOT EXISTS booking_stripe_deposit_disposition_history
+    ON c24_private.booking_stripe_deposit_dispositions
+    (organization_id,booking_id,receipt_id,approved_at DESC,approval_id DESC);
 
 -- The operation is an exact, owner-authorized disposition for an already
 -- verified external copy. It shares the existing Calendar writer and fence.
@@ -51,7 +55,7 @@ CREATE TABLE IF NOT EXISTS c24_private.booking_calendar_dispositions (
     approved_at timestamptz NOT NULL DEFAULT clock_timestamp(),
     valid_until timestamptz NOT NULL CHECK (isfinite(valid_until) AND valid_until > approved_at),
     revoked_at timestamptz CHECK (revoked_at IS NULL OR revoked_at >= approved_at),
-    verified_at timestamptz CHECK (verified_at IS NULL OR verified_at >= approved_at),
+    verified_at timestamptz,
     supersedes_receipt_id uuid,
     PRIMARY KEY (organization_id,receipt_id),
     UNIQUE (organization_id,booking_id,sync_id,receipt_id),
@@ -59,7 +63,8 @@ CREATE TABLE IF NOT EXISTS c24_private.booking_calendar_dispositions (
     FOREIGN KEY (organization_id,booking_id,sync_id,supersedes_receipt_id)
         REFERENCES c24_private.booking_calendar_dispositions(organization_id,booking_id,sync_id,receipt_id)
         ON DELETE RESTRICT,
-    CHECK (supersedes_receipt_id IS DISTINCT FROM receipt_id)
+    CHECK (supersedes_receipt_id IS DISTINCT FROM receipt_id),
+    CHECK (verified_at IS NULL OR verified_at >= approved_at OR supersedes_receipt_id IS NOT NULL)
 );
 CREATE UNIQUE INDEX IF NOT EXISTS booking_calendar_initial_booking_scope
     ON c24_private.booking_calendar_dispositions(organization_id,booking_id) WHERE supersedes_receipt_id IS NULL;
@@ -82,6 +87,18 @@ BEGIN
         RETURN NEW;
     END IF;
     PERFORM pg_advisory_xact_lock(hashtextextended(NEW.organization_id::text,606));
+    IF TG_OP='INSERT' AND TG_TABLE_NAME='booking_calendar_dispositions' THEN
+        IF NEW.verified_at IS NOT NULL AND NOT EXISTS(
+            SELECT FROM c24_private.booking_calendar_dispositions prior
+            WHERE prior.organization_id=NEW.organization_id AND prior.booking_id=NEW.booking_id
+              AND prior.sync_id=NEW.sync_id AND prior.receipt_id=NEW.supersedes_receipt_id
+              AND (prior.connection_epoch,prior.revision,prior.target_sha256,prior.verified_at)
+                  =(NEW.connection_epoch,NEW.revision,NEW.target_sha256,NEW.verified_at)
+              AND prior.approved_at<=NEW.approved_at
+        ) THEN
+            RAISE EXCEPTION 'Calendar reapproval must reuse the exact prior verification' USING ERRCODE='42501';
+        END IF;
+    END IF;
     RETURN NEW;
 END $$;
 
@@ -183,7 +200,10 @@ CREATE OR REPLACE FUNCTION c24_private.booking_dependency_held(
         WHERE h.organization_id=p_org
           AND (h.scope='organization' OR (h.scope='subject' AND h.scope_id=e.subject_id)
             OR (h.scope='conversation' AND h.scope_id=e.conversation_id)
-            OR (h.scope='record' AND h.scope_id IN (p_booking,p_receipt)))
+            OR (h.scope='record' AND (h.scope_id IN (p_booking,p_receipt) OR EXISTS(
+                SELECT FROM c24_private.booking_calendar_dispositions prior
+                WHERE prior.organization_id=h.organization_id AND prior.booking_id=p_booking
+                  AND prior.receipt_id=h.scope_id))))
           AND NOT EXISTS(SELECT FROM public.gdpr_retention_hold_events released
             WHERE released.organization_id=h.organization_id AND released.hold_id=h.hold_id
               AND released.kind='released'))
@@ -193,7 +213,8 @@ CREATE OR REPLACE FUNCTION public.ordinary_authorize_calendar_retention(
     p_org uuid,p_booking uuid,p_receipt uuid,p_reference text,p_valid_until timestamptz
 ) RETURNS boolean LANGUAGE plpgsql SECURITY INVOKER SET search_path=pg_catalog,pg_temp AS $$
 DECLARE s public.external_booking_sync%ROWTYPE; b public.bookings%ROWTYPE;
-    prior c24_private.booking_calendar_dispositions%ROWTYPE; target text;
+    prior c24_private.booking_calendar_dispositions%ROWTYPE;
+    target text; reuse_verification boolean := false;
 BEGIN
     IF current_user IS DISTINCT FROM pg_get_userbyid((SELECT relowner FROM pg_class
         WHERE oid='c24_private.booking_calendar_dispositions'::regclass)) THEN
@@ -214,9 +235,6 @@ BEGIN
       WHERE q.organization_id=p_org AND q.internal_booking_id=p_booking AND q.provider='google'
         AND q.calendar_lease_token IS NULL
         AND q.calendar_applied_revision=b.calendar_revision AND q.calendar_desired_revision=b.calendar_revision
-        AND q.external_booking_id=encode(sha256(convert_to(
-            'melpis-calendar-v1:'||p_org::text||':'||p_booking::text,'UTF8')),'hex')
-        AND b.google_event_id=q.external_booking_id AND q.calendar_event_etag IS NOT NULL
       FOR UPDATE OF q;
     IF NOT FOUND THEN RETURN false; END IF;
     target:=c24_private.booking_calendar_target(p_org,p_booking,s.calendar_id,s.calendar_connection_epoch);
@@ -230,22 +248,42 @@ BEGIN
         SELECT * INTO prior FROM c24_private.booking_calendar_dispositions d
           WHERE d.organization_id=p_org AND d.booking_id=p_booking AND d.sync_id=s.id
             AND d.receipt_id=s.calendar_retention_id;
-        IF NOT FOUND OR prior.verified_at IS NOT NULL OR c24_private.booking_dependency_held(p_org,p_booking,prior.receipt_id)
+        IF NOT FOUND OR c24_private.booking_dependency_held(p_org,p_booking,prior.receipt_id)
             OR (prior.revoked_at IS NULL AND prior.valid_until>clock_timestamp())
             OR (prior.target_sha256,prior.connection_epoch,prior.revision)
                IS DISTINCT FROM (target,s.calendar_connection_epoch,s.calendar_applied_revision)
             OR s.calendar_action IS DISTINCT FROM 'delete'
-            OR s.sync_status NOT IN ('pending','pending_retry','blocked','failed')
-            OR s.calendar_dispatch_state NOT IN ('not_sent','verified')
             THEN RETURN false; END IF;
+        IF prior.verified_at IS NOT NULL THEN
+            IF s.sync_status<>'succeeded' OR s.calendar_dispatch_state<>'verified'
+                OR s.calendar_verified_at IS NULL OR s.calendar_verified_at<prior.verified_at
+                OR s.external_booking_id IS NOT NULL OR s.calendar_event_etag IS NOT NULL
+                OR b.google_event_id IS NOT NULL OR b.calendar_confirm_pending
+                THEN RETURN false; END IF;
+            reuse_verification:=true;
+        ELSIF s.sync_status NOT IN ('pending','pending_retry','blocked','failed')
+            OR s.calendar_dispatch_state NOT IN ('not_sent','verified')
+            THEN RETURN false;
+        END IF;
     END IF;
+    IF NOT reuse_verification AND (
+        s.external_booking_id IS DISTINCT FROM encode(sha256(convert_to(
+            'melpis-calendar-v1:'||p_org::text||':'||p_booking::text,'UTF8')),'hex')
+        OR b.google_event_id IS DISTINCT FROM s.external_booking_id OR s.calendar_event_etag IS NULL
+    ) THEN RETURN false; END IF;
     INSERT INTO c24_private.booking_calendar_dispositions(organization_id,booking_id,receipt_id,sync_id,
-        connection_epoch,revision,target_sha256,reference,valid_until,supersedes_receipt_id)
+        connection_epoch,revision,target_sha256,reference,valid_until,supersedes_receipt_id,verified_at)
     VALUES(p_org,p_booking,p_receipt,s.id,s.calendar_connection_epoch,s.calendar_applied_revision,
-        target,p_reference,p_valid_until,s.calendar_retention_id);
-    UPDATE public.external_booking_sync SET calendar_action='delete',calendar_retention_id=p_receipt,
-        sync_status='pending',retry_count=0,updated_at=NOW()
-      WHERE organization_id=p_org AND id=s.id;
+        target,p_reference,p_valid_until,s.calendar_retention_id,prior.verified_at);
+    IF reuse_verification THEN
+        -- Renewal changes authority only. Keep the exact verification and
+        -- terminal queue state so no provider operation can be dispatched.
+        UPDATE public.external_booking_sync SET calendar_retention_id=p_receipt WHERE organization_id=p_org AND id=s.id;
+    ELSE
+        UPDATE public.external_booking_sync SET calendar_action='delete',calendar_retention_id=p_receipt,
+            sync_status='pending',retry_count=0,updated_at=NOW()
+          WHERE organization_id=p_org AND id=s.id;
+    END IF;
     RETURN true;
 END $$;
 REVOKE ALL ON FUNCTION public.ordinary_authorize_calendar_retention(uuid,uuid,uuid,text,timestamptz)
@@ -391,14 +429,56 @@ BEGIN
             OR (b.deposit_session_id,b.deposit_amount_minor,b.deposit_currency)
                 IS DISTINCT FROM (f.session_id,f.amount_minor,f.currency)
             OR c24_private.booking_dependency_held(p_org,p_booking,f.receipt_id)
-            OR NOT EXISTS(SELECT FROM c24_private.booking_stripe_deposit_dispositions x
-               WHERE x.organization_id=p_org AND x.booking_id=p_booking AND x.receipt_id=f.receipt_id
-                 AND x.approved_at<=clock_timestamp() AND x.valid_until>clock_timestamp() AND x.revoked_at IS NULL)
+            OR EXISTS(SELECT FROM c24_private.booking_stripe_deposit_dispositions x
+                WHERE x.organization_id=p_org AND x.booking_id=p_booking AND x.receipt_id=f.receipt_id
+                  AND c24_private.booking_dependency_held(p_org,p_booking,x.approval_id))
+            OR NOT EXISTS(SELECT FROM (
+                SELECT x.valid_until,x.revoked_at FROM c24_private.booking_stripe_deposit_dispositions x
+                 WHERE x.organization_id=p_org AND x.booking_id=p_booking AND x.receipt_id=f.receipt_id
+                   AND x.approved_at<=clock_timestamp()
+                 ORDER BY x.approved_at DESC,x.approval_id DESC LIMIT 1
+            ) latest WHERE latest.valid_until>clock_timestamp() AND latest.revoked_at IS NULL)
             THEN RETURN NULL; END IF;
         plan := plan || jsonb_build_object('stripe_deposit',jsonb_build_object('receipt_id',f.receipt_id));
     END IF;
     RETURN plan;
 END $$;
+
+-- Review the same immutable deposit evidence under a new explicitly scoped
+-- approval. A revoked or expired decision remains in the private history.
+CREATE OR REPLACE FUNCTION public.ordinary_authorize_stripe_deposit_retention(
+    p_org uuid,p_booking uuid,p_receipt uuid,p_approval uuid,p_reference text,p_valid_until timestamptz
+) RETURNS boolean LANGUAGE plpgsql SECURITY INVOKER SET search_path=pg_catalog,pg_temp AS $$
+DECLARE prior c24_private.booking_stripe_deposit_dispositions%ROWTYPE; now_at timestamptz;
+BEGIN
+    IF current_user IS DISTINCT FROM pg_get_userbyid((SELECT relowner FROM pg_class
+        WHERE oid='c24_private.booking_stripe_deposit_dispositions'::regclass)) THEN
+        RAISE EXCEPTION 'Stripe deposit retention requires the lifecycle owner' USING ERRCODE='42501';
+    END IF;
+    IF current_setting('transaction_isolation') <> 'read committed'
+        OR p_approval IS NULL OR p_valid_until IS NULL OR NOT isfinite(p_valid_until) THEN RETURN false; END IF;
+    PERFORM 1 FROM public.organizations WHERE id=p_org FOR NO KEY UPDATE;
+    IF NOT FOUND THEN RETURN false; END IF;
+    PERFORM pg_advisory_xact_lock(hashtextextended(p_org::text,606));
+    now_at:=clock_timestamp();
+    IF p_valid_until<=now_at OR NOT public.ordinary_completed_booking_retention_eligible(p_org,p_booking)
+        OR public.booking_provenance_is_quarantined(p_org,p_booking)
+        OR c24_private.booking_dependency_held(p_org,p_booking,p_receipt)
+        OR c24_private.booking_dependency_held(p_org,p_booking,p_approval)
+        OR NOT EXISTS(SELECT FROM c24_private.booking_stripe_deposit_evidence f
+            WHERE f.organization_id=p_org AND f.booking_id=p_booking AND f.receipt_id=p_receipt) THEN RETURN false; END IF;
+    SELECT * INTO prior FROM c24_private.booking_stripe_deposit_dispositions x
+      WHERE x.organization_id=p_org AND x.booking_id=p_booking AND x.receipt_id=p_receipt
+      ORDER BY x.approved_at DESC,x.approval_id DESC LIMIT 1;
+    IF FOUND AND (prior.approved_at>=now_at OR (prior.revoked_at IS NULL AND prior.valid_until>now_at)
+        OR c24_private.booking_dependency_held(p_org,p_booking,prior.approval_id)) THEN RETURN false; END IF;
+    INSERT INTO c24_private.booking_stripe_deposit_dispositions(
+        organization_id,booking_id,receipt_id,approval_id,reference,approved_at,valid_until)
+    VALUES(p_org,p_booking,p_receipt,p_approval,p_reference,now_at,p_valid_until);
+    RETURN true;
+END $$;
+REVOKE ALL ON FUNCTION public.ordinary_authorize_stripe_deposit_retention(uuid,uuid,uuid,uuid,text,timestamptz)
+    FROM PUBLIC,anon,authenticated,service_role,melpis_c24_retention,melpis_c24_booking_worker;
 
 CREATE OR REPLACE FUNCTION public.ordinary_booking_dependency_preimage(p_org uuid,p_booking uuid)
 RETURNS jsonb LANGUAGE sql STABLE SECURITY INVOKER SET search_path=pg_catalog,pg_temp AS $$

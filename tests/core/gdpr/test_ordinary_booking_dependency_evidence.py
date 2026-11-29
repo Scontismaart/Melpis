@@ -71,10 +71,18 @@ async def test_verified_deposit_purge_preserves_financial_reconciliation(pg_pool
     assert not await pg_pool.fetchval("""SELECT public.ordinary_stripe_deposit_matches(
         $1,$2,'cs_test_a06','pi_test_a06',1200,'eur')""", other_org["id"], booking)
     assert await _plan(pg_pool, env.org, booking) is None
-    await pg_pool.execute("""INSERT INTO c24_private.booking_stripe_deposit_dispositions(
-        organization_id,booking_id,receipt_id,reference,valid_until)
-      VALUES($1,$2,$3,'synthetic:finance-review',clock_timestamp()+interval '1 day')""",
-                          env.org, booking, evidence["receipt_id"])
+    approve = """SELECT public.ordinary_authorize_stripe_deposit_retention(
+        $1,$2,$3,$4,'synthetic:finance-review',clock_timestamp()+interval '1 day')"""
+    first = uuid4()
+    assert not await pg_pool.fetchval(approve, other_org["id"], booking, evidence["receipt_id"], first)
+    assert await pg_pool.fetchval(approve, env.org, booking, evidence["receipt_id"], first)
+    assert not await pg_pool.fetchval(approve, env.org, booking, evidence["receipt_id"], uuid4())
+    await pg_pool.execute("""UPDATE c24_private.booking_stripe_deposit_dispositions SET revoked_at=clock_timestamp()
+        WHERE organization_id=$1 AND booking_id=$2 AND approval_id=$3""", env.org, booking, first)
+    assert await _plan(pg_pool, env.org, booking) is None
+    assert await pg_pool.fetchval(approve, env.org, booking, evidence["receipt_id"], uuid4())
+    assert await pg_pool.fetchval("""SELECT count(*) FROM c24_private.booking_stripe_deposit_dispositions
+        WHERE organization_id=$1 AND booking_id=$2""", env.org, booking) == 2
     plan = await _plan(pg_pool, env.org, booking)
     assert plan["dependencies"] == {"stripe_deposit": {"receipt_id": str(evidence["receipt_id"])}}
     async with pg_pool.acquire() as conn, conn.transaction():
@@ -200,3 +208,42 @@ async def test_calendar_reapproval_is_append_only_and_requires_certain_dispatch(
     assert replacement["calendar_retention_id"] == successor
     assert not await queue.retention_claim(claim)
     assert await queue.retention_claim(replacement)
+
+
+async def test_verified_calendar_proof_can_be_reapproved_without_redispatch(pg_pool, monkeypatch):
+    env, booking, epoch, rev, event_id, prior = await calendar_fixture(pg_pool)
+    monkeypatch.setenv("GDPR_PROVIDER_ERASURE_EXECUTION_ENABLED", "true")
+    queue = CalendarQueue(pg_pool)
+    event = {"id": event_id, "status": "confirmed", "etag": "etag",
+             "extendedProperties": {"private": {"organization_id": str(env.org), "booking_id": str(booking),
+                                                "connection_epoch": str(epoch), "revision": str(rev)}}}
+    service, provider = fake_calendar_service(pg_pool, queue, [event, None])
+    claim, = await queue.claim(organization_id=env.org, booking_id=booking)
+    await CalendarLifecycle(service).run(claim)
+
+    await pg_pool.execute("""UPDATE c24_private.booking_calendar_dispositions SET revoked_at=clock_timestamp()
+        WHERE organization_id=$1 AND booking_id=$2 AND receipt_id=$3""", env.org, booking, prior)
+    assert await _plan(pg_pool, env.org, booking) is None
+    read_disposition = """SELECT * FROM c24_private.booking_calendar_dispositions
+        WHERE organization_id=$1 AND booking_id=$2 AND receipt_id=$3"""
+    previous = await pg_pool.fetchrow(read_disposition, env.org, booking, prior)
+    assert previous["verified_at"] is not None
+    successor = uuid4()
+    assert await pg_pool.fetchval("""SELECT public.ordinary_authorize_calendar_retention(
+        $1,$2,$3,'synthetic:verified-reapproval',clock_timestamp()+interval '1 day')""", env.org, booking, successor)
+    assert previous == await pg_pool.fetchrow(read_disposition, env.org, booking, prior)
+    current = await pg_pool.fetchrow(read_disposition, env.org, booking, successor)
+    assert current["supersedes_receipt_id"] == prior
+    assert current["verified_at"] == previous["verified_at"] < current["approved_at"]
+    assert current["target_sha256"] == previous["target_sha256"]
+    assert not await queue.claim(organization_id=env.org, booking_id=booking)
+    provider.events.return_value.delete.assert_called_once()
+    service.execute.assert_awaited_once()
+    assert (await _plan(pg_pool, env.org, booking))["dependencies"]["calendar"]["receipt_id"] == str(successor)
+
+    # The original receipt still protects its lineage after renewal.
+    await pg_pool.execute("""INSERT INTO gdpr_retention_holds
+        (organization_id,hold_id,category,scope,scope_id,reason_code,authority_reference,approved_by,approved_at,review_by)
+        VALUES($1,$2,'technical_receipts','record',$3,'litigation','synthetic:hold','qa',
+        clock_timestamp(),clock_timestamp()+interval '1 day')""", env.org, uuid4(), prior)
+    assert await _plan(pg_pool, env.org, booking) is None

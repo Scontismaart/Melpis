@@ -80,12 +80,28 @@ payment handling. An independently approved disposition can permit
 booking-content removal while the immutable financial evidence and
 existing Stripe ledger remain available.
 
-The A2 candidate defers recoverable images without the dependency facts
-needed to verify the signed plan. It does not infer or reconstruct absent
-historical receipts. An expired or revoked Calendar authorization can be
-superseded for the same target when the prior dispatch is known unsent.
-An operation with an uncertain dispatch remains blocked for reconciliation.
-A2 remains open for unsupported backup history.
+The signed v5 rehearsal exercises Calendar and Stripe dependencies on the
+same synthetic booking. The encrypted restore and the subsequent source
+purge remove the booking and its exact Calendar queue row. The verified
+Calendar observation, deposit facts and Stripe ledger survive. An event
+retried after purge is still recognized as a duplicate.
+
+Recoverable images without the facts or authority needed to verify the
+signed plan remain quarantined until authoritative evidence is reconciled
+or the backup is independently retired. No historical fact is inferred.
+The lifecycle owner can append a current approval for the exact Stripe
+receipt or Calendar target while preserving earlier decisions. For a
+verified Calendar absence, the new disposition references the original
+observation and retains the terminal queue state. The renewal schedules no
+provider call. An unsent operation can follow the existing authorization
+and retry path. An uncertain dispatch remains blocked for reconciliation.
+
+Real Calendar target ownership, accessible event readback and
+authorization/revocation are commissioning evidence for #98. Authentic
+Stripe events, money movement and finance reconciliation are commissioning
+evidence for #99. The legal basis, approved periods, disposal instructions
+and authority to preserve the minimum financial records belong to #100.
+These assignments are proposed and do not change those issues' gates.
 
 #### Proposed disposition of the global webhook replay proof (#91 A3)
 
@@ -111,7 +127,10 @@ timestamp header does not establish a signed replay cutoff.
 No permanent or default extension is proposed. An owner-approved
 disposition in #100 must specify the scoped necessity, the verified
 replacement criterion and the review deadline before the transition can
-be activated. At review, retire the proof once a verified equivalent
+be activated. Review by each disposition's deadline and sooner when a
+verified replacement becomes available or the provider, integration or
+recoverable backup scope changes. There is no fixed approved cadence or
+automatic renewal. At review, retire the proof once a verified equivalent
 barrier is enforced at ingress and proven in every affected recoverable
 restore, or explicitly reauthorize the minimum proof under the applicable
 documented basis. Keep the case blocked if neither is established.
