@@ -5,14 +5,17 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
 
-import pytest
 import asyncpg
+import pytest
 
 from src.core.billing.webhook_handler import handle_stripe_webhook
 from src.core.calendar.lifecycle import CalendarLifecycle
 from src.core.calendar.repository import CalendarQueue
 from src.core.calendar.service import GoogleCalendarService, event_id_for
-from tests.core.calendar.test_calendar_lifecycle_postgres import _connect_calendar, _set_authority
+from tests.core.calendar.test_calendar_lifecycle_postgres import (
+    _connect_calendar,
+    _set_authority,
+)
 from tests.core.gdpr.test_ordinary_booking_retention_plan import _candidate, _plan
 
 pytestmark = pytest.mark.asyncio
@@ -165,3 +168,35 @@ async def test_calendar_revocation_or_tombstone_cannot_supply_receipt(pg_pool, m
     assert await _plan(pg_pool, env.org, booking) is None
     assert not await pg_pool.fetchval("""SELECT verified_at IS NOT NULL FROM c24_private.booking_calendar_dispositions
         WHERE organization_id=$1 AND booking_id=$2 AND receipt_id=$3""", env.org, booking, receipt)
+
+
+@pytest.mark.parametrize("can_renew", [True, False], ids=["not-sent", "possibly-sent"])
+async def test_calendar_reapproval_is_append_only_and_requires_certain_dispatch(pg_pool, can_renew):
+    env, booking, epoch, rev, _, prior = await calendar_fixture(pg_pool)
+    queue = CalendarQueue(pg_pool)
+    claim, = await queue.claim(organization_id=env.org, booking_id=booking)
+    if not can_renew:
+        assert await queue.dispatch(claim, "delete")
+    await queue.fail(claim, "synthetic_pause", blocked=True, uncertain=not can_renew)
+    await pg_pool.execute("""UPDATE c24_private.booking_calendar_dispositions SET revoked_at=clock_timestamp()
+        WHERE organization_id=$1 AND booking_id=$2 AND receipt_id=$3""", env.org, booking, prior)
+    previous = await pg_pool.fetchrow("""SELECT * FROM c24_private.booking_calendar_dispositions
+        WHERE organization_id=$1 AND booking_id=$2 AND receipt_id=$3""", env.org, booking, prior)
+    successor = uuid4()
+    statement = """SELECT public.ordinary_authorize_calendar_retention(
+        $1,$2,$3,'synthetic:reapproval',clock_timestamp()+interval '1 day')"""
+    assert await pg_pool.fetchval(statement, env.org, booking, successor) is can_renew
+    assert previous == await pg_pool.fetchrow("""SELECT * FROM c24_private.booking_calendar_dispositions
+        WHERE organization_id=$1 AND booking_id=$2 AND receipt_id=$3""", env.org, booking, prior)
+    following = await pg_pool.fetchrow("""SELECT * FROM c24_private.booking_calendar_dispositions
+        WHERE organization_id=$1 AND booking_id=$2 AND receipt_id=$3""", env.org, booking, successor)
+    if not can_renew:
+        assert following is None
+        return
+    assert (following["connection_epoch"], following["revision"], following["supersedes_receipt_id"]) == (epoch, rev, prior)
+    assert following["target_sha256"] == previous["target_sha256"]
+    assert not await pg_pool.fetchval(statement, env.org, booking, uuid4())
+    replacement, = await queue.claim(organization_id=env.org, booking_id=booking)
+    assert replacement["calendar_retention_id"] == successor
+    assert not await queue.retention_claim(claim)
+    assert await queue.retention_claim(replacement)

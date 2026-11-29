@@ -32,7 +32,7 @@ async def current_disposition(pool, org, digest):
     await pool.execute("""INSERT INTO gdpr_policies(organization_id,category,version,erasure_allowed,
         retention_days,legal_hold,approval_reference,approved_by,approved_at,valid_until)
         VALUES($1,'technical_receipts','v1',true,90,false,'qa:ordinary','qa',
-                  clock_timestamp(),$2),
+                  clock_timestamp()-interval '10 days',$2),
               ($1,'security_evidence','v1',false,NULL,false,$3,'qa',clock_timestamp(),$2)""",
         org, deadline, approval)
     return {"receipt_key_sha256": digest.hex(), "review_at": deadline.isoformat(),
@@ -105,3 +105,19 @@ async def test_webhook_proof_requires_ninety_days_since_conclusion_policy_and_ho
     for role in ("anon", "authenticated"):
         assert not await pg_pool.fetchval("SELECT has_table_privilege($1,'webhook_idempotency','SELECT')", role)
     assert not await pg_pool.fetchval("SELECT has_table_privilege('service_role','webhook_idempotency','DELETE')")
+    assert not await pg_pool.fetchval("""SELECT has_column_privilege(
+        'service_role','webhook_idempotency','concluded_at','INSERT')""")
+    assert not await pg_pool.fetchval("""SELECT has_column_privilege(
+        'service_role','webhook_idempotency','organization_id','SELECT')""")
+    async with pg_pool.acquire() as conn:
+        transaction = conn.transaction()
+        await transaction.start()
+        try:
+            # Supabase's service_role bypasses RLS. The disposable fixture's
+            # stand-in does not, so mirror the privilege only in this test.
+            await conn.execute("ALTER ROLE service_role BYPASSRLS")
+            await conn.execute("SET LOCAL ROLE service_role")
+            assert await dedup_check(conn, "synthetic-service-role-key", "status", "delivered")
+            assert not await dedup_check(conn, "synthetic-service-role-key", "status", "delivered")
+        finally:
+            await transaction.rollback()

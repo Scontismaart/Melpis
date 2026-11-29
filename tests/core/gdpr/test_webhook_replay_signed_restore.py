@@ -135,6 +135,23 @@ async def test_minimized_receipt_remains_idempotent_after_signed_older_backup_re
     try:
         assert (await restored.fetchval("SELECT count(*) FROM webhook_idempotency WHERE receipt_key_sha256=$1",
                                         digest)) == (0 if before_receipt else 1)
+        if not before_receipt:
+            async with restored.acquire() as conn, conn.transaction():
+                for category, expiry, hold in (("withdrawn", "7 days", True), ("expired", "-1 day", False)):
+                    mutation = conn.transaction()
+                    await mutation.start()
+                    try:
+                        await conn.execute("""INSERT INTO gdpr_policies(organization_id,category,version,erasure_allowed,
+                            retention_days,legal_hold,approval_reference,approved_by,approved_at,valid_until)
+                            VALUES($1,'technical_receipts',$2,true,90,$3,'qa:replacement','qa',
+                                statement_timestamp()-interval '2 days',statement_timestamp()+$4::text::interval)""",
+                            org, category, hold, expiry)
+                        assert not await conn.fetchval("SELECT public.apply_webhook_replay_proof($1,$2,$3,$4,true)",
+                            org, digest, datetime.fromisoformat(record["review_at"]), record["approval_sha256"])
+                        assert await conn.fetchval("SELECT created_at IS NOT NULL FROM webhook_idempotency WHERE receipt_key_sha256=$1",
+                                                   digest)
+                    finally:
+                        await mutation.rollback()
         # Turning future source transitions off cannot disable a signed
         # proof which is already required for recovery.
         monkeypatch.delenv("GDPR_WEBHOOK_REPLAY_PROOF_TRANSITION_ENABLED")

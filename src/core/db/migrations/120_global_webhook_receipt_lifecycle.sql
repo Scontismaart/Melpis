@@ -29,7 +29,9 @@ CREATE INDEX IF NOT EXISTS webhook_replay_proof_scope
     ON public.webhook_idempotency (organization_id, receipt_key_sha256)
     WHERE created_at IS NULL;
 REVOKE ALL ON public.webhook_idempotency FROM PUBLIC, anon, authenticated;
-REVOKE UPDATE, DELETE, TRUNCATE ON public.webhook_idempotency FROM service_role;
+REVOKE ALL ON public.webhook_idempotency FROM service_role;
+GRANT INSERT(receipt_key_sha256), SELECT(receipt_key_sha256)
+    ON public.webhook_idempotency TO service_role;
 
 -- The caller supplies only digests inserted by this transaction. Check the
 -- actual leased inbox completion and enforce the transaction ID at the DB
@@ -78,13 +80,9 @@ $$;
 REVOKE ALL ON FUNCTION public.webhook_replay_hold_clear(uuid)
     FROM PUBLIC, anon, authenticated, service_role;
 
-CREATE OR REPLACE FUNCTION public.webhook_receipt_replay_due(p_org uuid,p_digest bytea)
+CREATE OR REPLACE FUNCTION public.webhook_ordinary_policy_current(p_org uuid)
 RETURNS boolean LANGUAGE sql STABLE SECURITY INVOKER SET search_path=pg_catalog,public AS $$
-    SELECT EXISTS(
-        SELECT FROM public.webhook_idempotency
-         WHERE organization_id=p_org AND receipt_key_sha256=p_digest
-           AND created_at IS NOT NULL AND concluded_at <= statement_timestamp() - interval '90 days'
-    ) AND EXISTS (
+    SELECT EXISTS (
         SELECT FROM (
             SELECT erasure_allowed,legal_hold,retention_days,valid_until
               FROM public.gdpr_policies
@@ -94,6 +92,17 @@ RETURNS boolean LANGUAGE sql STABLE SECURITY INVOKER SET search_path=pg_catalog,
         WHERE policy.erasure_allowed AND NOT policy.legal_hold AND policy.retention_days=90
           AND policy.valid_until>statement_timestamp()
     ) AND public.webhook_replay_hold_clear(p_org);
+$$;
+REVOKE ALL ON FUNCTION public.webhook_ordinary_policy_current(uuid)
+    FROM PUBLIC, anon, authenticated, service_role;
+
+CREATE OR REPLACE FUNCTION public.webhook_receipt_replay_due(p_org uuid,p_digest bytea)
+RETURNS boolean LANGUAGE sql STABLE SECURITY INVOKER SET search_path=pg_catalog,public AS $$
+    SELECT EXISTS(
+        SELECT FROM public.webhook_idempotency
+         WHERE organization_id=p_org AND receipt_key_sha256=p_digest
+           AND created_at IS NOT NULL AND concluded_at <= statement_timestamp() - interval '90 days'
+    ) AND public.webhook_ordinary_policy_current(p_org);
 $$;
 REVOKE ALL ON FUNCTION public.webhook_receipt_replay_due(uuid,bytea)
     FROM PUBLIC, anon, authenticated, service_role;
@@ -158,9 +167,9 @@ BEGIN
         ) VALUES(p_digest,NULL,p_org,p_review_at,p_approval)
         ON CONFLICT (receipt_key_sha256) DO NOTHING;
         RETURN FOUND;
-    ELSIF NOT public.webhook_replay_hold_clear(p_org) THEN
-        -- Do not remove the ordinary receipt restored from before expiry if
-        -- an independently reconciled hold now applies.
+    ELSIF NOT public.webhook_ordinary_policy_current(p_org) THEN
+        -- A pinned historical disposition cannot override a currently
+        -- reconciled hold or withdrawn ordinary policy.
         RETURN false;
     END IF;
 

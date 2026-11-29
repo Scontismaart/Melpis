@@ -82,9 +82,10 @@ existing Stripe ledger remain available.
 
 The A2 candidate defers recoverable images without the dependency facts
 needed to verify the signed plan. It does not infer or reconstruct absent
-historical receipts. The Calendar path also still requires a supported
-way to reauthorize an exact target after a revoked or expired
-authorization. A2 remains open for those cases.
+historical receipts. An expired or revoked Calendar authorization can be
+superseded for the same target when the prior dispatch is known unsent.
+An operation with an uncertain dispatch remains blocked for reconciliation.
+A2 remains open for unsupported backup history.
 
 #### Proposed disposition of the global webhook replay proof (#91 A3)
 
