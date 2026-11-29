@@ -229,9 +229,7 @@ BEGIN
         OR public.booking_provenance_is_quarantined(p_org,p_booking)
         OR c24_private.booking_dependency_held(p_org,p_booking,p_receipt) THEN RETURN false; END IF;
     SELECT * INTO b FROM public.bookings WHERE organization_id=p_org AND id=p_booking FOR UPDATE;
-    SELECT q.* INTO s FROM public.external_booking_sync q JOIN public.google_calendar_credentials c
-        ON c.organization_id=q.organization_id AND c.connection_epoch=q.calendar_connection_epoch
-        AND c.calendar_id=q.calendar_id AND c.connection_status='connected' AND c.sync_enabled
+    SELECT q.* INTO s FROM public.external_booking_sync q
       WHERE q.organization_id=p_org AND q.internal_booking_id=p_booking AND q.provider='google'
         AND q.calendar_lease_token IS NULL
         AND q.calendar_applied_revision=b.calendar_revision AND q.calendar_desired_revision=b.calendar_revision
@@ -267,7 +265,10 @@ BEGIN
         END IF;
     END IF;
     IF NOT reuse_verification AND (
-        s.external_booking_id IS DISTINCT FROM encode(sha256(convert_to(
+        NOT EXISTS(SELECT FROM public.google_calendar_credentials c WHERE c.organization_id=p_org
+            AND c.connection_epoch=s.calendar_connection_epoch AND c.calendar_id=s.calendar_id
+            AND c.connection_status='connected' AND c.sync_enabled)
+        OR s.external_booking_id IS DISTINCT FROM encode(sha256(convert_to(
             'melpis-calendar-v1:'||p_org::text||':'||p_booking::text,'UTF8')),'hex')
         OR b.google_event_id IS DISTINCT FROM s.external_booking_id OR s.calendar_event_etag IS NULL
     ) THEN RETURN false; END IF;

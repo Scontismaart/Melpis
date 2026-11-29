@@ -93,8 +93,13 @@ The lifecycle owner can append a current approval for the exact Stripe
 receipt or Calendar target while preserving earlier decisions. For a
 verified Calendar absence, the new disposition references the original
 observation and retains the terminal queue state. The renewal schedules no
-provider call. An unsent operation can follow the existing authorization
-and retry path. An uncertain dispatch remains blocked for reconciliation.
+provider call, including after credentials are disconnected. An unsent
+operation can follow the existing authorization and retry path. An uncertain
+dispatch remains blocked for reconciliation. The candidate does not import a
+later private approval into a backup taken before that approval. A previously
+verified receipt with an expired approval still blocks restore if no current
+approval can be verified there. This limit is distinct from real-provider
+commissioning.
 
 Real Calendar target ownership, accessible event readback and
 authorization/revocation are commissioning evidence for #98. Authentic

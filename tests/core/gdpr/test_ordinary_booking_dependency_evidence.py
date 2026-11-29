@@ -210,7 +210,8 @@ async def test_calendar_reapproval_is_append_only_and_requires_certain_dispatch(
     assert await queue.retention_claim(replacement)
 
 
-async def test_verified_calendar_proof_can_be_reapproved_without_redispatch(pg_pool, monkeypatch):
+@pytest.mark.parametrize("disconnected", [False, True], ids=["connected", "disconnected"])
+async def test_verified_calendar_proof_can_be_reapproved_without_redispatch(pg_pool, monkeypatch, disconnected):
     env, booking, epoch, rev, event_id, prior = await calendar_fixture(pg_pool)
     monkeypatch.setenv("GDPR_PROVIDER_ERASURE_EXECUTION_ENABLED", "true")
     queue = CalendarQueue(pg_pool)
@@ -223,6 +224,9 @@ async def test_verified_calendar_proof_can_be_reapproved_without_redispatch(pg_p
 
     await pg_pool.execute("""UPDATE c24_private.booking_calendar_dispositions SET revoked_at=clock_timestamp()
         WHERE organization_id=$1 AND booking_id=$2 AND receipt_id=$3""", env.org, booking, prior)
+    if disconnected:
+        await pg_pool.execute("""UPDATE google_calendar_credentials SET connection_epoch=gen_random_uuid(),
+            connection_status='disconnected',sync_enabled=false WHERE organization_id=$1""", env.org)
     assert await _plan(pg_pool, env.org, booking) is None
     read_disposition = """SELECT * FROM c24_private.booking_calendar_dispositions
         WHERE organization_id=$1 AND booking_id=$2 AND receipt_id=$3"""
