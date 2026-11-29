@@ -23,11 +23,12 @@ def test_every_nonempty_frozen_projection_passes_runtime_validator():
     # C24 suppression metadata adds organization/contact projections, while
     # the lifecycle audit exposes only bounded tenant/contact projections.
     assert count == 93
-    assert len({category.name for category in catalog.CATEGORIES}) == 79
+    assert len({category.name for category in catalog.CATEGORIES}) == 80
 
 
 @pytest.mark.parametrize("name", [
     "booking_calendar_dispositions", "booking_stripe_deposit_evidence", "booking_stripe_deposit_dispositions",
+    "booking_dependency_replay_bindings",
 ])
 def test_booking_dependency_receipts_require_controller_review_instead_of_automatic_export(name):
     category = next(item for item in catalog.CATEGORIES if item.name == name)
