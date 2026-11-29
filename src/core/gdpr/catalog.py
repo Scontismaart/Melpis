@@ -59,6 +59,8 @@ CATEGORIES: tuple[Category, ...] = (
              "Restricted financial reconciliation facts require verified attribution and documentary review."),
     Category("booking_stripe_deposit_dispositions", "", exclusion_reason=
              "Private accounting dispositions require scoped controller review."),
+    Category("booking_dependency_replay_bindings", "", exclusion_reason=
+             "Private recovery bindings for original provider receipts require scoped controller review."),
     Category("booking_provenance_quarantine", "", exclusion_reason=
              "Restricted controller review evidence; historical subject attribution is unresolved."),
     Category("booking_provenance_quarantine_releases", "", exclusion_reason=

@@ -77,6 +77,7 @@ TABLE_SCOPE_CLASSIFICATION: dict[str, tuple[str, str]] = {
     "booking_stripe_deposit_evidence": ("direct", "Verified deposit facts are scoped to the booking's organization."),
     "booking_stripe_deposit_dispositions": ("direct", "An owner-authorized accounting disposition binds a tenant deposit receipt."),
     "booking_calendar_dispositions": ("direct", "Calendar authorization and verified absence bind a tenant booking and exact target."),
+    "booking_dependency_replay_bindings": ("direct", "Private recovery bindings attribute the original provider receipts to the exact tenant booking."),
     "booking_provenance_quarantine": ("direct", "Exact owner-reviewed historical booking containment records carry organization_id."),
     "booking_provenance_quarantine_releases": ("direct", "Exact reviewed releases refer to the original scoped quarantine record."),
     "c24_account_response_receipts": ("direct", "Account response provenance is tied to the original committed tenant."),
