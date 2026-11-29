@@ -58,6 +58,72 @@ supersede the pending commissioning statements in the historical evidence below.
 
 ### Subsequent local lifecycle extensions (not commissioned)
 
+#### Linked booking and provider candidate (#91 A1–A2)
+
+SQL118 adds an exact source binding when ordinary booking completion is
+recorded. The v5 plan binds the independently inspected preimage of each
+recoverable backup. Replay checks the selected backup identity and digest
+under quarantine and adds a fence for both the original message UUID and
+the tenant-bound digest of its provider alias. The source path still
+recomputes the current plan and requires signed rehearsal evidence. Unknown
+lineage, held copies, unclassified relationships and incomplete inventory
+block the purge. The original message and accounting remain subject to
+their respective categories.
+
+SQL119 adds restricted Calendar dispositions and durable Stripe deposit
+facts for newly verified operations. Calendar records authenticated
+absence on the exact still-accessible calendar under a current authorization
+and worker lease. A cancelled event by itself is insufficient. Stripe
+records the booking, session, payment intent when available, amount,
+currency and authenticated event in the same transaction as current
+payment handling. An independently approved disposition can permit
+booking-content removal while the immutable financial evidence and
+existing Stripe ledger remain available.
+
+The A2 candidate defers recoverable images without the dependency facts
+needed to verify the signed plan. It does not infer or reconstruct absent
+historical receipts. The Calendar path also still requires a supported
+way to reauthorize an exact target after a revoked or expired
+authorization. A2 remains open for those cases.
+
+#### Proposed disposition of the global webhook replay proof (#91 A3)
+
+The ordinary receipt remains subject to 90 days from the worker's verified,
+committed conclusion. A legacy creation timestamp does not establish that
+conclusion. At the deadline, the proposed transition removes ordinary
+receipt metadata and keeps the SQL117 digest under the same unique
+constraint. The digest is pseudonymized. The proof contains no raw provider
+ID, payload, or message text. It is accessible only in the restricted
+backend and recovery path and is covered by the existing encrypted and
+authenticated v5 checkpoint for every relevant recoverable backup.
+
+The proof is needed as long as an authenticated delivery of the same
+fragment could reach the intake path and a restored database could lack a
+stronger source barrier. Whole-envelope deduplication cannot cover a
+fragment delivered in a different batch. The ordinary delivery retry
+schedule is also insufficient as a basis for removing that protection.
+The Instagram webhook reference documents an event timestamp, while the
+current intake also accepts categories without a verified immutable event
+horizon. The request signature covers the body. The separate optional
+timestamp header does not establish a signed replay cutoff.
+
+No permanent or default extension is proposed. An owner-approved
+disposition in #100 must specify the scoped necessity, the verified
+replacement criterion and the review deadline before the transition can
+be activated. At review, retire the proof once a verified equivalent
+barrier is enforced at ingress and proven in every affected recoverable
+restore, or explicitly reauthorize the minimum proof under the applicable
+documented basis. Keep the case blocked if neither is established.
+Final removal must also retire the corresponding independent journal
+copy through the authenticated inventory and checkpoint retirement
+process. The current candidate does not implement final digest removal
+without such evidence or authorize a production retention schedule.
+Stripe accounting receipts remain on their separate path.
+
+[Meta Instagram webhook reference](https://developers.facebook.com/docs/graph-api/webhooks/reference/instagram)
+
+#### Baseline at SQL116–117
+
 - SQL116 extends the ordinary booking plan only to a Dashboard booking with
   no source message, human allocation receipts and the exact conversation
   identity captured at completion. The new typed candidate binds that

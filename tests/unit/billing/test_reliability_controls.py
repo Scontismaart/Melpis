@@ -1168,12 +1168,16 @@ async def test_paid_deposit_adopts_session_after_send_then_mark_crash():
     class Conn:
         def __init__(self):
             self.execute = AsyncMock()
+            self.retention_evidence = []
 
         async def fetchval(self, query, *args):
             if "to_regclass" in query:
                 return True
             if "booking_provenance_is_quarantined" in query:
                 return False
+            if "ordinary_record_stripe_deposit" in query:
+                self.retention_evidence.append(args)
+                return True
             raise AssertionError(f"Unexpected query: {query}")
 
         async def fetchrow(self, query, *args):
@@ -1199,6 +1203,9 @@ async def test_paid_deposit_adopts_session_after_send_then_mark_crash():
     assert "deposit_session_id = COALESCE(deposit_session_id, $1)" in update_query
     assert "payment_link =" not in update_query
     assert conn.execute.await_args.args[1] == "cs_test_deposit"
+    assert conn.retention_evidence == [
+        (str(org_id), str(booking_id), "evt_deposit", "cs_test_deposit", None)
+    ]
 
 
 @pytest.mark.asyncio

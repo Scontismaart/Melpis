@@ -71,6 +71,9 @@ _VECTOR_IMAGES = {
     "melpis-a06-pg17-20261120": "pgvector/pgvector:pg17",
 }
 _SOURCE_DB = re.compile(r"melpis_c24_restore_src_([0-9a-f]{12})\Z")
+_DISPOSABLE_PREFIX = "melpis-a06-restore-disposable-"
+_DISPOSABLE_IMAGE = "pgvector/pgvector:pg17"
+_DISPOSABLE_LABEL = "org.melpis.qa.restore"
 
 
 async def _docker(*args, input_bytes=None):
@@ -97,13 +100,29 @@ def restore_target():
                   and parsed.username in {"test", "postgres"} and parsed.password == "test")
         synthetic = (match is not None and parsed.username == "melpis_c24_src_" + match.group(1)
                      and parsed.password is not None and re.fullmatch(r"[0-9a-f]{64}", parsed.password))
-        allowed = (container in _CONTAINERS and parsed.scheme == "postgresql" and parsed.hostname == "127.0.0.1"
-                   and parsed.port == _CONTAINERS[container] and not parsed.query and not parsed.fragment
-                   and match is not None and (legacy or synthetic))
+        named_target = container in _CONTAINERS and parsed.port == _CONTAINERS[container] and (legacy or synthetic)
+        disposable_principal = (parsed.username == "postgres" and parsed.password is not None
+                                and re.fullmatch(r"[0-9a-f]{64}", parsed.password))
+        disposable_target = (match is not None and disposable_principal
+                             and container == _DISPOSABLE_PREFIX + match.group(1)
+                             and parsed.port is not None and parsed.port >= 1024)
+        allowed = (parsed.scheme == "postgresql" and parsed.hostname == "127.0.0.1"
+                   and not parsed.query and not parsed.fragment and match is not None
+                   and (named_target or disposable_target))
     except (TypeError, ValueError):
         allowed = False
     if not allowed:
         pytest.fail("restore is restricted to the dedicated synthetic database")
+    if disposable_target:
+        template = '{{.Name}} {{.Config.Image}} {{index .Config.Labels "' + _DISPOSABLE_LABEL + '"}} {{.HostConfig.AutoRemove}}'
+        for command, expected in (
+            (("inspect", "--format", template, container),
+             f"/{container} {_DISPOSABLE_IMAGE} {match.group(1)} true"),
+            (("port", container, "5432/tcp"), f"127.0.0.1:{parsed.port}"),
+        ):
+            result = subprocess.run(["docker", *command], capture_output=True, text=True, timeout=10, check=False)
+            if result.returncode or result.stdout.strip() != expected:
+                pytest.fail("disposable synthetic restore container identity does not match the source database")
     return container, dsn, parsed.username, match.group(0)
 
 

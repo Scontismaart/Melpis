@@ -41,6 +41,8 @@ _IDENTITIES = {
 _ORPHAN = "orphan_proposal_prunes"
 _REQUIRED_CATEGORIES = frozenset(_IDENTITIES)
 _IDENTITIES[_ORPHAN] = "source_message_id"
+_WEBHOOK_PROOFS = "webhook_replay_proofs"
+_IDENTITIES[_WEBHOOK_PROOFS] = "receipt_key_sha256"
 _SCOPE_FIELDS = {"version", "organization_id", "backup_id", "sequence", "complete"}
 _DESCRIPTOR_FIELDS = {"category", "index", "count", "first", "last", "sha256", "bytes"}
 
@@ -55,10 +57,18 @@ def _scope(installation, org, backup, sequence):
             "backup_id": backup, "sequence": sequence}
 
 
+def _category_identity(category, value):
+    if category == _WEBHOOK_PROOFS:
+        if not _hex(value, 64):
+            raise ValueError
+        return value
+    return str(_uuid(value))
+
+
 def _record_identity(category, item):
     if type(item) is not dict:
         raise ValueError
-    return str(_uuid(item[_IDENTITIES[category]]))
+    return _category_identity(category, item[_IDENTITIES[category]])
 
 
 def _normalized_records(category, records):
@@ -97,7 +107,7 @@ def _normalize(payload):
 
 
 def _valid_categories(categories):
-    return categories in (_REQUIRED_CATEGORIES, _REQUIRED_CATEGORIES | {_ORPHAN})
+    return _REQUIRED_CATEGORIES <= categories <= _REQUIRED_CATEGORIES | {_ORPHAN, _WEBHOOK_PROOFS}
 
 
 def _assert_global_uniqueness(payload):
@@ -148,6 +158,12 @@ def _validate_orphan_plan(org, item):
 
 
 def _check_page_records(org, scope, category, records, verification_key):
+    if category == _WEBHOOK_PROOFS:
+        from src.core.gdpr.webhook_replay_proof import parse_webhook_replay_proof
+
+        for record in records:
+            parse_webhook_replay_proof(record)
+        return
     if category == _ORPHAN:
         for record in records:
             _validate_orphan_plan(org, record)
@@ -166,6 +182,7 @@ def _check_page_records(org, scope, category, records, verification_key):
         org, {"payload": payload, "signature": hmac.new(verification_key, raw, sha256).hexdigest()},
         verification_key=verification_key, backup_id=scope["backup_id"],
         minimum_sequence=scope["sequence"], checkpoint_sha256=sha256(raw).hexdigest(),
+        allow_linked_ordinary=True,
     )
     if _normalized_records(category, records) != records:
         raise ValueError
@@ -277,7 +294,8 @@ def _manifest_descriptors(manifest, scope):
                 or type(descriptor["count"]) is not int or not 1 <= descriptor["count"] <= _MAX_PAGE_RECORDS
                 or type(descriptor["bytes"]) is not int or not 1 <= descriptor["bytes"] <= _MAX_PAGE_BYTES):
             raise ValueError
-        first, last = str(_uuid(descriptor["first"])), str(_uuid(descriptor["last"]))
+        first = _category_identity(category, descriptor["first"])
+        last = _category_identity(category, descriptor["last"])
         order = (category_index[category], descriptor["index"])
         if (first > last or (category in last_ids and first <= last_ids[category])
                 or (last_order is not None and order <= last_order)):

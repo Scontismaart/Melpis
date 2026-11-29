@@ -53,6 +53,12 @@ CATEGORIES: tuple[Category, ...] = (
              "Private replay evidence for expired proposals. No proposal text is stored in the evidence."),
     Category("ordinary_booking_purge_bindings", "", exclusion_reason=
              "Private ordinary booking recovery commitments need scoped controller review; no direct application grant."),
+    Category("booking_calendar_dispositions", "", exclusion_reason=
+             "Private Calendar authorization and exact receipt evidence require controller review."),
+    Category("booking_stripe_deposit_evidence", "", exclusion_reason=
+             "Restricted financial reconciliation facts require verified attribution and documentary review."),
+    Category("booking_stripe_deposit_dispositions", "", exclusion_reason=
+             "Private accounting dispositions require scoped controller review."),
     Category("booking_provenance_quarantine", "", exclusion_reason=
              "Restricted controller review evidence; historical subject attribution is unresolved."),
     Category("booking_provenance_quarantine_releases", "", exclusion_reason=

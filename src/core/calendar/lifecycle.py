@@ -2,6 +2,7 @@
 import asyncio
 from contextlib import suppress
 import json
+import os
 from uuid import UUID
 
 from googleapiclient.errors import HttpError
@@ -80,6 +81,12 @@ class CalendarLifecycle:
         if not await self.queue.current(claim, require_revision=not claim["recovery"]):
             await self.queue.fail(claim, "context_changed", uncertain=claim["recovery"], blocked=not claim["recovery"])
             return
+        retention = claim.get("calendar_retention_id") is not None
+        if retention and (os.getenv("GDPR_PROVIDER_ERASURE_EXECUTION_ENABLED") != "true"
+                or not await self.queue.retention_claim(claim)):
+            await self.queue.fail(claim, "retention_authorization_unavailable",
+                                  uncertain=claim["recovery"], blocked=not claim["recovery"])
+            return
         async with s.repo.pool.acquire() as conn:
             from src.core.bookings.provenance_quarantine import booking_is_quarantined
             if await booking_is_quarantined(conn, claim["organization_id"], claim["internal_booking_id"]):
@@ -114,10 +121,20 @@ class CalendarLifecycle:
         event = await s.read_event(provider, claim)
         action = claim["calendar_claimed_action"]
         if action == "delete" and _deletion_verified(event, claim):
-            await self.queue.verified(claim, None, None)
+            await self.finish_delete(claim, event)
             return
         if event is not None and not s.owned(event, claim):
             await self.queue.fail(claim, "event_ownership_conflict", uncertain=claim["recovery"], blocked=not claim["recovery"])
+            return
+        if retention and (
+            event.get("status") != "confirmed"
+            or event.get("extendedProperties", {}).get("private", {}).get("connection_epoch")
+                != str(claim["calendar_connection_epoch"])
+            or event.get("extendedProperties", {}).get("private", {}).get("revision")
+                != str(claim["calendar_claimed_revision"])
+        ):
+            await self.queue.fail(claim, "retention_target_unverified",
+                                  uncertain=claim["recovery"], blocked=not claim["recovery"])
             return
         body = await s.event_body(dict(booking), claim) if booking and action != "delete" else None
         digest = body["extendedProperties"]["private"]["payload_hash"] if body else None
@@ -146,7 +163,7 @@ class CalendarLifecycle:
                 if not _deletion_verified(observed, claim):
                     await self.queue.fail(claim, "delete_unverified", uncertain=True)
                     return
-                await self.queue.verified(claim, None, None)
+                await self.finish_delete(claim, observed)
                 return
             if not event or not body or not digest:
                 # 404 does not prove that the old request will never arrive.
@@ -203,7 +220,7 @@ class CalendarLifecycle:
             if not _deletion_verified(observed, claim):
                 await self.queue.fail(claim, "delete_unverified", uncertain=True)
                 return
-            await self.queue.verified(claim, None, None)
+            await self.finish_delete(claim, observed)
             return
         if not body or not digest:
             await self.queue.fail(claim, "booking_unavailable", blocked=True)
@@ -240,6 +257,18 @@ class CalendarLifecycle:
         if action == "authoritative" and not await self.verify_slot(provider, claim, connection, event, body, allow_superseded=True):
             return
         await self.queue.verified(claim, event["id"], event["etag"], self.finalize)
+
+    async def finish_delete(self, claim, observed):
+        if not claim.get("calendar_retention_id"):
+            await self.queue.verified(claim, None, None)
+            return
+        # Business cancellation can use a tombstone. Retention needs an exact
+        # absence verified on the still-accessible calendar (see read_event).
+        if observed is not None:
+            await self.queue.fail(claim, "retention_absence_unverified",
+                                  uncertain=claim.get("dispatched", claim["recovery"]), blocked=True)
+            return
+        await self.queue.verified(claim, None, None, retention_absence=True)
 
     async def verify_slot(self, provider, claim, connection, event, body=None, *, allow_superseded=False):
         candidate = body or event
