@@ -10,6 +10,7 @@ on:
       - "src/whatsapp/schema.sql"
       - "scripts/c01_migration_preflight.py"
       - "tests/unit/test_c01_migration_preflight.py"
+      - "tests/core/gdpr/test_ordinary_booking_completion_evidence.py"
       - ".github/workflows/migrations.yml"
   pull_request:
     paths:
@@ -19,6 +20,7 @@ on:
       - "src/whatsapp/schema.sql"
       - "scripts/c01_migration_preflight.py"
       - "tests/unit/test_c01_migration_preflight.py"
+      - "tests/core/gdpr/test_ordinary_booking_completion_evidence.py"
       - ".github/workflows/migrations.yml"
 
 jobs:
