@@ -45,7 +45,7 @@ async def verify_restore_checkpoint(conn, organization_id, checkpoint, *, verifi
 
 
 def _authenticate_checkpoint(organization_id, checkpoint, *, verification_key, backup_id, minimum_sequence,
-                             checkpoint_sha256=None):
+                             checkpoint_sha256=None, allow_linked_ordinary=False):
     try:
         org = UUID(str(organization_id))
         if (not isinstance(verification_key, bytes) or len(verification_key) < 32
@@ -118,7 +118,9 @@ def _authenticate_checkpoint(organization_id, checkpoint, *, verification_key, b
             receipt_prunes = _parse_receipt_prunes(payload['receipt_prunes'])
         ordinary_purges = None
         if 'ordinary_booking_purges' in expected:
-            ordinary_purges = _parse_ordinary_purges(org, payload['ordinary_booking_purges'])
+            ordinary_purges = _parse_ordinary_purges(
+                org, payload['ordinary_booking_purges'], allow_linked=allow_linked_ordinary,
+            )
             if ({str(p[0]) for p in purges} & {item["booking_id"] for item in ordinary_purges}
                     or {str(request) for purge in purges for request in purge[5]}
                     & {request for item in ordinary_purges for request in item["request_ids"]}):
@@ -129,8 +131,52 @@ def _authenticate_checkpoint(organization_id, checkpoint, *, verification_key, b
     return org, entries, payload['sequence'], purges, receipt_prunes, ordinary_purges
 
 
-def _parse_ordinary_purges(org, plans):
-    from src.core.gdpr.restore_journal import _uuid
+LINKED_ORDINARY_KIND = "ordinary_managed_booking_linked_candidate_v1"
+
+
+def _parse_linked_ordinary_details(plan, uuid, hex_digest):
+    conversation = plan["conversation_id"]
+    if conversation is not None:
+        uuid(conversation)
+    source = plan["source"]
+    if source is not None:
+        fields = {"message_id", "provider_sha256", "inbox_id", "outbound_ids", "outbox_ids", "capability_ids"}
+        if type(source) is not dict or source.keys() != fields or conversation is None:
+            raise ValueError
+        uuid(source["message_id"])
+        uuid(source["inbox_id"])
+        if not hex_digest(source["provider_sha256"], 64):
+            raise ValueError
+        for field in ("outbound_ids", "outbox_ids", "capability_ids"):
+            ids = source[field]
+            if type(ids) is not list or len(ids) > 1 or (ids and not uuid(ids[0])):
+                raise ValueError
+        if len(source["outbound_ids"]) != len(source["outbox_ids"]):
+            raise ValueError
+    dependencies = plan["dependencies"]
+    if (type(dependencies) is not dict or dependencies.keys() - {"calendar", "stripe_deposit"}
+            or (source is None and not dependencies)):
+        raise ValueError
+    if "calendar" in dependencies:
+        calendar = dependencies["calendar"]
+        if (type(calendar) is not dict or calendar.keys() != {"receipt_id", "target_sha256", "revision", "epoch"}
+                or not uuid(calendar["receipt_id"]) or not uuid(calendar["epoch"])
+                or not hex_digest(calendar["target_sha256"], 64)
+                or type(calendar["revision"]) is not int or not 1 <= calendar["revision"] < 2**63):
+            raise ValueError
+    if "stripe_deposit" in dependencies:
+        stripe = dependencies["stripe_deposit"]
+        if type(stripe) is not dict or stripe.keys() != {"receipt_id"} or not uuid(stripe["receipt_id"]):
+            raise ValueError
+    preimages = plan["preimages"]
+    if (type(preimages) is not dict or not 1 <= len(preimages) <= 1000
+            or any(type(key) is not str or not 1 <= len(key) <= 128 or not hex_digest(value, 64)
+                   for key, value in preimages.items())):
+        raise ValueError
+
+
+def _parse_ordinary_purges(org, plans, *, allow_linked=False):
+    from src.core.gdpr.restore_journal import _hex, _uuid
 
     fields = {"kind", "organization_id", "booking_id", "subject_id", "policy_version",
               "completed_at", "timezone", "allocation_revision", "request_ids", "deletion_authorized"}
@@ -141,7 +187,11 @@ def _parse_ordinary_purges(org, plans):
         if type(plan) is not dict:
             raise ValueError
         kind = plan.get("kind")
-        if kind == "ordinary_managed_booking_conversation_candidate_v1":
+        if kind == LINKED_ORDINARY_KIND and allow_linked:
+            if set(plan) != fields | {"conversation_id", "source", "dependencies", "preimages"}:
+                raise ValueError
+            _parse_linked_ordinary_details(plan, _uuid, _hex)
+        elif kind == "ordinary_managed_booking_conversation_candidate_v1":
             if set(plan) != fields | {"conversation_id"}:
                 raise ValueError
             _uuid(plan["conversation_id"])

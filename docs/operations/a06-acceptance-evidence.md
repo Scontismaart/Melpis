@@ -58,6 +58,122 @@ supersede the pending commissioning statements in the historical evidence below.
 
 ### Subsequent local lifecycle extensions (not commissioned)
 
+#### Linked booking and provider candidate (#91 A1–A2)
+
+SQL118 adds an exact source binding when ordinary booking completion is
+recorded. The v5 plan binds the independently inspected preimage of each
+recoverable backup. Replay checks the selected backup identity and digest
+under quarantine and adds a fence for both the original message UUID and
+the tenant-bound digest of its provider alias. The source path still
+recomputes the current plan and requires signed rehearsal evidence. Unknown
+lineage, held copies, unclassified relationships and incomplete inventory
+block the purge. The original message and accounting remain subject to
+their respective categories.
+
+SQL119 adds restricted Calendar dispositions and durable Stripe deposit
+facts for newly verified operations. Calendar records authenticated
+absence on the exact still-accessible calendar under a current authorization
+and worker lease. A cancelled event by itself is insufficient. Stripe
+records the booking, session, payment intent when available, amount,
+currency and authenticated event in the same transaction as current
+payment handling. An independently approved disposition can permit
+booking-content removal while the immutable financial evidence and
+existing Stripe ledger remain available.
+
+The signed v5 rehearsal exercises Calendar and Stripe dependencies on the
+same synthetic booking. The encrypted restore and the subsequent source
+purge remove the booking and its exact Calendar queue row. The verified
+Calendar observation, deposit facts and Stripe ledger survive. An event
+retried after purge is still recognized as a duplicate.
+
+Recoverable images without the facts or authority needed to verify the
+signed plan remain quarantined until authoritative evidence is reconciled
+or the backup is independently retired. No historical fact is inferred.
+The lifecycle owner can append a current approval for the exact Stripe
+receipt or Calendar target while preserving earlier decisions. For a
+verified Calendar absence, the new disposition references the original
+observation and retains the terminal queue state. The renewal schedules no
+provider call, including after credentials are disconnected. An unsent
+operation can follow the existing authorization and retry path. An uncertain
+dispatch remains blocked for reconciliation.
+
+SQL121 projects the latest private Calendar and Stripe decisions into a
+scoped, encrypted, authenticated v5 checkpoint collection. The restore path
+requires the same pinned decisions for every relevant recoverable backup
+and verifies current validity, revocation and applicable holds. The
+restored original provider fact, booking, target, revision, epoch and
+Stripe event ledger must match the signed plan and decision. The recovery
+preserves original receipts and accounting facts. A new pin can carry the
+exact old plan forward with a revocation and block another purge. The
+independent authority must receive decision changes before recovery.
+
+After source purge, the lifecycle owner can explicitly reauthorize
+recovery for the same exact committed plan and original facts while an
+older image remains recoverable. SQL121 checks the binding, applicable
+holds, current policy, original fact hash and previous decision hash
+before appending the scoped authorization. This does not recreate a
+booking or dispatch Calendar work. A restored image remains quarantined
+until a current decision has been independently published and verified.
+
+Real Calendar target ownership, accessible event readback and
+authorization/revocation are commissioning evidence for #98. Authentic
+Stripe events, money movement and finance reconciliation are commissioning
+evidence for #99. The legal basis, approved periods, disposal instructions
+and authority to preserve the minimum financial records belong to #100.
+These assignments are proposed and do not change those issues' gates.
+
+#### Proposed disposition of the global webhook replay proof (#91 A3)
+
+The ordinary receipt remains subject to 90 days from the worker's verified,
+committed conclusion. A legacy creation timestamp does not establish that
+conclusion. At the deadline, the proposed transition removes ordinary
+receipt metadata and keeps the SQL117 digest under the same unique
+constraint. The digest is pseudonymized. The proof contains no raw provider
+ID, payload, or message text. It is accessible only in the restricted
+backend and recovery path and is covered by the existing encrypted and
+authenticated v5 checkpoint for every relevant recoverable backup.
+
+The proof is needed as long as an authenticated delivery of the same
+fragment could reach the intake path and a restored database could lack a
+stronger source barrier. Whole-envelope deduplication cannot cover a
+fragment delivered in a different batch. The ordinary delivery retry
+schedule is also insufficient as a basis for removing that protection.
+The Instagram webhook reference documents an event timestamp, while the
+current intake also accepts categories without a verified immutable event
+horizon. The request signature covers the body. The separate optional
+timestamp header does not establish a signed replay cutoff.
+
+No permanent or default extension is proposed. An owner-approved
+disposition in #100 must specify the scoped necessity, the verified
+replacement criterion and the review deadline before the transition can
+be activated. Review by each disposition's deadline and sooner when a
+verified replacement becomes available or the provider, integration or
+recoverable backup scope changes. There is no fixed approved cadence or
+automatic renewal. At review, retire the proof once a verified equivalent
+barrier is enforced at ingress and proven in every affected recoverable
+restore, or explicitly reauthorize the minimum proof under the applicable
+documented basis. Keep the case blocked if neither is established.
+SQL122 implements explicit renewal against the exact prior tuple and a
+new current tenant policy. It checks scoped holds and updates the proof
+while retaining the SQL117 uniqueness key. The v5 checkpoint adds a
+bounded sequence of hashes of prior disposition tuples, so a covered
+backup with an earlier version can reconcile to the authenticated
+successor. A past review deadline leaves deduplication active, blocks
+further source transitions and is reported by the restore verifier.
+
+Final removal must also retire the corresponding independent journal
+copies. Current inventory retirement authenticates removal of whole
+backups from the inventory. It does not attest removal of a particular
+proof from historical immutable journal objects. The current Meta ingress
+and receipt model offers no demonstrable substitute covering every
+affected recoverable copy. Final digest and journal removal remain
+unimplemented and unverified. No effective extension is authorized.
+Stripe accounting receipts remain on their separate path.
+
+[Meta Instagram webhook reference](https://developers.facebook.com/docs/graph-api/webhooks/reference/instagram)
+
+#### Baseline at SQL116–117
+
 - SQL116 extends the ordinary booking plan only to a Dashboard booking with
   no source message, human allocation receipts and the exact conversation
   identity captured at completion. The new typed candidate binds that

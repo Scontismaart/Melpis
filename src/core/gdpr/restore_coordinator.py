@@ -104,7 +104,7 @@ async def _published_restore_evidence(
             if not set(signed_entries) <= set(checkpoint_entries):
                 raise RestoreBlocked("Checkpoint omits authenticated erasure evidence")
             checkpoints[org] = (payload["version"], checkpoint_entries, pin.sequence, purges, prunes, ordinary,
-                                payload.get("orphan_proposal_prunes", []))
+                                payload.get("orphan_proposal_prunes", []), payload.get("webhook_replay_proofs", []))
         if _assert_paged_inventory_current(authority, checkpoints, latest_inventory_sha256):
             _assert_recovery_inventory(authority, recovery_inventory_bytes, latest_inventory_sha256,
                                        backup_id, wanted, backup_checkpoint)
@@ -136,15 +136,21 @@ def _assert_current(authority, backup_id, tip, pins):
 
 async def verify_primary_published_restore(conn, authority, store, **trust):
     """Require every restored tenant and the exact current independent evidence."""
+    from src.core.gdpr.webhook_replay_proof import overdue_webhook_replay_proofs
+
     tip, pins, journal, scopes, checkpoints = await _published_restore_evidence(
         conn, authority, store, **trust)
     await _verify_published_postconditions(conn, tip, scopes, checkpoints)
+    overdue = sum([await overdue_webhook_replay_proofs(conn, org) for org in checkpoints])
     _assert_current(authority, trust["backup_id"], tip, pins)
     _assert_paged_inventory_current(authority, checkpoints, trust.get("latest_inventory_sha256"))
-    return {"verified_organizations": len(checkpoints), "verified_erasure_entries": len(journal),
-            "sequence": tip.sequence, "scope": "primary_c24_only",
-            "traffic_authorized": False, "external_copies_certified": False,
-            "current_policy_reconciliation_required": True}
+    result = {"verified_organizations": len(checkpoints), "verified_erasure_entries": len(journal),
+              "sequence": tip.sequence, "scope": "primary_c24_only",
+              "traffic_authorized": False, "external_copies_certified": False,
+              "current_policy_reconciliation_required": True}
+    if overdue:
+        result["overdue_webhook_replay_proofs"] = overdue
+    return result
 
 
 def _assert_paged_inventory_current(authority, checkpoints, digest):
@@ -153,9 +159,11 @@ def _assert_paged_inventory_current(authority, checkpoints, digest):
 
 async def _verify_published_postconditions(conn, tip, scopes, checkpoints):
     from src.core.gdpr.orphan_proposal_expiry import verify_orphan_proposal_expirations
+    from src.core.gdpr.webhook_replay_proof import verify_webhook_replay_proofs
 
-    for org, (version, entries, sequence, purges, prunes, ordinary, orphans) in checkpoints.items():
+    for org, (version, entries, sequence, purges, prunes, ordinary, orphans, webhook_proofs) in checkpoints.items():
         await verify_orphan_proposal_expirations(conn, org, orphans)
+        await verify_webhook_replay_proofs(conn, org, webhook_proofs)
         await _verify_replayed_erasures(conn, org, entries, sequence, purges=purges, receipt_prunes=prunes,
                                        ordinary_purges=ordinary, require_committed=version == "c24-restore-v5")
         scoped = scopes[org]
@@ -175,6 +183,7 @@ async def verify_paged_restore_candidates(conn, authority, store, *, quarantine_
     without changing the database, promoting authority or authorizing traffic.
     """
     from src.core.gdpr.orphan_proposal_expiry import verify_orphan_proposal_expirations
+    from src.core.gdpr.webhook_replay_proof import CATEGORY, verify_webhook_replay_proofs
 
     await _assert_quarantine(conn, quarantine_database)
     if not conn.is_in_transaction() or await conn.fetchval("SHOW transaction_read_only") != "on":
@@ -192,6 +201,7 @@ async def verify_paged_restore_candidates(conn, authority, store, *, quarantine_
             raise RestoreBlocked("Independent recovery evidence changed during candidate verification")
         payload = read_checkpoint_pages(store, authority.installation_id, org, trust["backup_id"], candidate, **keys)
         await verify_orphan_proposal_expirations(conn, org, payload.get("orphan_proposal_prunes", []))
+        await verify_webhook_replay_proofs(conn, org, payload.get(CATEGORY, []))
         erasures, stays, receipts, ordinary = decode_replay_checkpoint(payload)
         await _verify_replayed_erasures(conn, org, erasures, candidate.sequence, purges=stays,
                                        receipt_prunes=receipts, ordinary_purges=ordinary, require_committed=True)
@@ -341,7 +351,7 @@ async def replay_primary_published_erasures(
         # erasure removes its preimage. The same current policy and hold gate
         # applies to both operations.
         for org in scopes:
-            if not checkpoints[org][-1]:
+            if not checkpoints[org][-2]:
                 continue
             from src.core.gdpr.orphan_proposal_expiry import expire_inventory_covered_orphan_proposals
 
@@ -384,7 +394,11 @@ async def replay_primary_published_erasures(
             await verify_policy_state(
                 conn, org, ciphertext, installation_id=authority.installation_id,
                 backup_id=backup_id, independent_pin=pin, **policy_args)
-            _, entries, _, purges, prunes, ordinary, _ = checkpoints[org]
+            _, entries, _, purges, prunes, ordinary, _, webhook_proofs = checkpoints[org]
+            if webhook_proofs:
+                from src.core.gdpr.webhook_replay_proof import replay_webhook_replay_proofs
+
+                await replay_webhook_replay_proofs(conn, org, webhook_proofs)
             # Cumulative checkpoints can authenticate a committed pre-114
             # organization erasure absent from the post-backup journal. Its
             # residual grants must be reconciled under current policy as well.
@@ -402,7 +416,7 @@ async def replay_primary_published_erasures(
                                            backup_id, set(trust["expected_organizations"]), trust["backup_checkpoint"])
                 await _purge_inventory_covered_ordinary_bookings_replay(conn,authority,store,org,ordinary_inventory_bytes,
                     latest_inventory_sha256=latest_inventory_sha256,
-                    quarantine_database=quarantine_database,
+                    quarantine_database=quarantine_database, quarantine_backup_id=backup_id,
                     trusted_public_key=trust["trusted_public_key"],journal_encryption_key=trust["journal_encryption_key"],
                     checkpoint_verification_key=trust["checkpoint_verification_key"],
                     checkpoint_encryption_key=trust["checkpoint_encryption_key"],

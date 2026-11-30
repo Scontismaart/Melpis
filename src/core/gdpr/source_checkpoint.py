@@ -12,7 +12,8 @@ from src.core.gdpr.checkpoint_pages import (
 )
 from src.core.gdpr.journal_publication import CheckpointPin, _canonical, _previous_key_args, _resolve_key_epochs
 from src.core.gdpr.restore_checkpoint import (
-    RestoreBlocked, _bind_verified_receipt_prunes, _parse_receipt_prunes, _parse_ordinary_purges, _receipt_prune_digest,
+    LINKED_ORDINARY_KIND, RestoreBlocked, _bind_verified_receipt_prunes, _parse_receipt_prunes,
+    _parse_ordinary_purges, _receipt_prune_digest,
 )
 from src.core.gdpr.backup_coverage import _backups, assess_backup_coverage
 from src.core.gdpr.restore_journal import RestoreJournalInvalid
@@ -78,10 +79,46 @@ async def capture_due_ordinary_bookings(conn, org, *, after=None, limit=100):
     return tuple(due), UUID(str(batch[-1]["booking_id"])) if len(rows) > limit else None
 
 
+async def capture_ordinary_booking_backup_preimage(
+    conn, org, booking, plan, *, quarantine_database, dependency_authority=None,
+):
+    """Capture the exact attributed booking fingerprint in a frozen backup clone."""
+    from src.core.gdpr.restore_coordinator import _assert_quarantine
+
+    await _assert_quarantine(conn, quarantine_database)
+    if (not conn.is_in_transaction() or await conn.fetchval("SHOW transaction_read_only") != "on"
+            or type(org) is not UUID or type(booking) is not UUID or type(plan) is not dict):
+        raise RestoreBlocked("Backup preimage capture requires a read-only transaction and scoped plan")
+    try:
+        _parse_ordinary_purges(org, [dict(plan, preimages={"validate": "0" * 64})], allow_linked=True)
+        if plan["kind"] != LINKED_ORDINARY_KIND or plan["booking_id"] != str(booking):
+            raise ValueError
+    except (TypeError, KeyError, ValueError):
+        raise RestoreBlocked("Invalid linked ordinary booking plan") from None
+    if dependency_authority is None:
+        digest = await conn.fetchval("SELECT public.ordinary_linked_booking_preimage($1,$2,$3::jsonb)",
+                                     org, booking, _canonical(plan).decode())
+    else:
+        from src.core.gdpr.dependency_replay import validate_dependency_authority
+
+        try:
+            validate_dependency_authority(org, dependency_authority)
+        except (TypeError, ValueError, KeyError, OverflowError):
+            raise RestoreBlocked("Invalid booking dependency authority") from None
+        digest = await conn.fetchval(
+            "SELECT public.ordinary_linked_booking_backup_preimage($1,$2,$3::jsonb,$4::jsonb)",
+            org, booking, _canonical(plan).decode(), _canonical(dependency_authority).decode(),
+        )
+    if digest is None:
+        raise RestoreBlocked("Linked ordinary booking preimage could not be attributed")
+    return digest
+
+
 async def capture_committed_checkpoint(conn, authority, store, org, backup_id, *,
                                        sequence, verification_key, encryption_key,
                                        prior_pin=None, prior_keys=None, pending_requests=(),
-                                       pending_ordinary_bookings=(), pending_orphan_sources=(), paged_candidate=False):
+                                       pending_ordinary_bookings=(), pending_orphan_sources=(), paged_candidate=False,
+                                       pending_webhook_proofs=(), pending_ordinary_preimages=None):
     """Capture committed erasures, stay purges and bound receipt tuples.
 
     A prior independently pinned checkpoint is necessary when a receipt tuple
@@ -92,6 +129,14 @@ async def capture_committed_checkpoint(conn, authority, store, org, backup_id, *
     """
     if type(paged_candidate) is not bool:
         raise RestoreBlocked("Checkpoint format selection invalid")
+    if pending_ordinary_preimages is None:
+        pending_ordinary_preimages = {}
+    if (type(pending_ordinary_preimages) is not dict
+            or (pending_ordinary_preimages and not paged_candidate)):
+        raise RestoreBlocked("Linked ordinary booking preimages require a paged checkpoint")
+    if (type(pending_webhook_proofs) not in (list, tuple) or len(pending_webhook_proofs) > _LIMIT
+            or (pending_webhook_proofs and not paged_candidate)):
+        raise RestoreBlocked("Webhook replay proof requires an exact paged selection")
     if (type(pending_orphan_sources) not in (list, tuple) or len(pending_orphan_sources) > _LIMIT
             or any(type(value) is not UUID or not value.int for value in pending_orphan_sources)
             or len(set(pending_orphan_sources)) != len(pending_orphan_sources)
@@ -114,12 +159,16 @@ async def capture_committed_checkpoint(conn, authority, store, org, backup_id, *
                     WHERE c.oid='public.c24_receipt_prune_checkpoint_bindings'::regclass
                     AND c.relowner=current_user::regrole)""")):
         raise RestoreBlocked("Read-only checkpoint capture requires the lifecycle owner")
+    if set(pending_ordinary_preimages) - set(pending_ordinary_bookings):
+        raise RestoreBlocked("Linked ordinary preimage lacks an exact pending booking")
     await conn.execute("SELECT pg_advisory_xact_lock(hashtextextended($1::text,606))", str(org))
     if not await conn.fetchval("SELECT EXISTS(SELECT FROM organizations WHERE id=$1)", org):
         raise RestoreBlocked("Checkpoint organization unavailable")
     previous = []
     previous_ordinary = []
+    previously_authorized = set()
     previous_orphans = []
+    previous_webhook_proofs = []
     prior_v4 = False
     prior_args = _previous_key_args(prior_pin, prior_keys, verification_key, encryption_key)
     if prior_pin is not None:
@@ -134,7 +183,9 @@ async def capture_committed_checkpoint(conn, authority, store, org, backup_id, *
                     for record in _parse_receipt_prunes(previous_items[offset:offset+_LIMIT])]
         prior_v4 = prior["version"] in ("c24-restore-v4", "c24-restore-v5")
         previous_ordinary = prior.get("ordinary_booking_purges", [])
+        previously_authorized = {item["booking_id"] for item in prior.get("dependency_authority", [])}
         previous_orphans = prior.get("orphan_proposal_prunes", [])
+        previous_webhook_proofs = prior.get("webhook_replay_proofs", [])
     carried = {item[0]: item for item in previous}
     if await conn.fetchval("""SELECT EXISTS (SELECT FROM gdpr_operation_steps s
         WHERE s.organization_id=$1 AND s.name='local' AND s.status='confirmed'
@@ -260,11 +311,31 @@ async def capture_committed_checkpoint(conn, authority, store, org, backup_id, *
         if len(ordinary) != await conn.fetchval("""SELECT count(*) FROM booking_stay_purge_fences
             WHERE organization_id=$1 AND purge_kind='ordinary'""", org):
             raise RestoreBlocked("Ordinary booking purge evidence is incomplete")
+        for plan in previous_ordinary:
+            booking = UUID(plan["booking_id"])
+            if plan["booking_id"] not in previously_authorized or booking in existing:
+                continue
+            if (booking in pending_ordinary_preimages
+                    and pending_ordinary_preimages[booking] != plan["preimages"]):
+                raise RestoreBlocked("Pinned backup preimages cannot be changed when refreshing authority")
+            # Carry the exact plan forward so a newer revocation can be
+            # published even when the live planner can no longer authorize it.
+            ordinary_bytes += len(_canonical(plan)) + bool(ordinary)
+            if ordinary_bytes + stay_bytes > size_limit or len(ordinary) == collection_limit:
+                raise RestoreBlocked("Booking purge evidence exceeds format capacity")
+            ordinary.append(plan)
+            existing.add(booking)
         for booking in sorted(set(pending_ordinary_bookings)-existing):
             raw = await conn.fetchval("SELECT public.ordinary_completed_booking_retention_plan($1,$2)",org,booking)
             if raw is None:
                 raise RestoreBlocked("Ordinary booking lacks verified retention eligibility")
             plan = document(raw)
+            if plan["kind"] == LINKED_ORDINARY_KIND:
+                if not paged_candidate or booking not in pending_ordinary_preimages:
+                    raise RestoreBlocked("Linked ordinary booking requires authenticated backup preimages")
+                plan = dict(plan, preimages=pending_ordinary_preimages[booking])
+            elif booking in pending_ordinary_preimages:
+                raise RestoreBlocked("Unexpected preimage for legacy ordinary booking")
             ordinary_bytes += len(_canonical(plan)) + bool(ordinary)
             if ordinary_bytes + stay_bytes > size_limit:
                 raise RestoreBlocked("Booking purge evidence exceeds format capacity")
@@ -276,7 +347,7 @@ async def capture_committed_checkpoint(conn, authority, store, org, backup_id, *
             raise RestoreBlocked("Ordinary booking purge evidence exceeds format capacity")
         try:
             for offset in range(0, len(ordinary), _LIMIT):
-                _parse_ordinary_purges(org, ordinary[offset:offset+_LIMIT])
+                _parse_ordinary_purges(org, ordinary[offset:offset+_LIMIT], allow_linked=paged_candidate)
         except (ValueError, TypeError, KeyError):
             raise RestoreBlocked("Invalid ordinary booking checkpoint evidence") from None
         if not {_canonical(plan) for plan in previous_ordinary}<={_canonical(plan) for plan in ordinary}:
@@ -314,6 +385,20 @@ async def capture_committed_checkpoint(conn, authority, store, org, backup_id, *
             raise RestoreBlocked("Verified orphan proposal evidence requires the paged checkpoint format")
     elif pending_orphan_sources or previous_orphans:
         raise RestoreBlocked("Orphan proposal expiry schema is unavailable")
+    from src.core.gdpr.webhook_replay_proof import CATEGORY, capture_webhook_replay_proofs
+
+    webhook_proofs = await capture_webhook_replay_proofs(
+        conn, org, previous_webhook_proofs, pending_webhook_proofs, limit=collection_limit)
+    if webhook_proofs:
+        if not paged_candidate:
+            raise RestoreBlocked("Committed webhook replay proof requires a paged checkpoint")
+        payload[CATEGORY] = webhook_proofs
+    if paged_candidate and any(plan.get("dependencies") for plan in payload["ordinary_booking_purges"]):
+        from src.core.gdpr.dependency_replay import capture_dependency_authority
+
+        payload["dependency_authority"] = await capture_dependency_authority(
+            conn, org, payload["ordinary_booking_purges"]
+        )
     if len(_canonical(payload))>size_limit:
         raise RestoreBlocked("Checkpoint exceeds format capacity")
     if paged_candidate:
@@ -401,7 +486,7 @@ async def bind_inventory_covered_receipts(conn, authority, store, org, inventory
 
 async def _purge_inventory_covered_ordinary_bookings(
     conn, authority, store, org, inventory_bytes, *, latest_inventory_sha256,
-    rehearsal_proof=None, quarantine_database=None, **trust,
+    rehearsal_proof=None, quarantine_database=None, quarantine_backup_id=None, **trust,
 ):
     """Owner-only maintenance operation for independently covered SQL109 plans.
 
@@ -429,6 +514,7 @@ async def _purge_inventory_covered_ordinary_bookings(
     if authority.current()!=tip:
         raise RestoreBlocked("Independent recovery evidence changed during coverage check")
     expected=None
+    current_dependency_authority = None
     pins={}
     selected=None
     requires_paged_inventory = False
@@ -448,6 +534,10 @@ async def _purge_inventory_covered_ordinary_bookings(
         if expected is not None and expected!=canonical:
             raise RestoreBlocked("Ordinary purge evidence differs across recoverable backups")
         expected=canonical
+        decisions = {item["booking_id"]: item for item in payload.get("dependency_authority", [])}
+        if current_dependency_authority is not None and current_dependency_authority != decisions:
+            raise RestoreBlocked("Booking dependency decisions differ across recoverable backups")
+        current_dependency_authority = decisions
         policy_data,_=authority.read_policy(store,policy,verification_key=trust["policy_verification_key"],
                                            encryption_key=trust["policy_encryption_key"])
         from src.core.gdpr.restore_policy_state import verify_policy_state
@@ -459,6 +549,8 @@ async def _purge_inventory_covered_ordinary_bookings(
             selected=(pin,plans)
     if selected is None:
         raise RestoreBlocked("No independently covered backup for ordinary purge")
+    if replay and quarantine_backup_id not in pins:
+        raise RestoreBlocked("Ordinary replay backup is missing from the covered inventory")
     if requires_paged_inventory and not active_inventory:
         raise RestoreBlocked("Paged inventory changed before ordinary purge")
     if not replay:
@@ -471,6 +563,30 @@ async def _purge_inventory_covered_ordinary_bookings(
         for plan in plans:
             booking=UUID(plan["booking_id"])
             args=(org,booking,_canonical(plan).decode(),pin.sha256,pin.sequence,latest_inventory_sha256)
+            if plan["kind"] == LINKED_ORDINARY_KIND:
+                if not replay and set(plan["preimages"]) != set(pins) and not await conn.fetchval(
+                    "SELECT public.ordinary_verify_booking_retention_purge($1,$2,$3::jsonb)", *args[:3],
+                ):
+                    raise RestoreBlocked("Linked ordinary preimages do not match the exact backup inventory")
+                decision = current_dependency_authority.get(plan["booking_id"])
+                if decision is not None and not replay and not await conn.fetchval(
+                    "SELECT public.ordinary_booking_dependency_authority($1,$2)=$3::jsonb",
+                    org, booking, _canonical(decision).decode(),
+                ):
+                    raise RestoreBlocked("Published booking dependency authority differs from the source")
+                if not replay or decision is None:
+                    applied = await conn.fetchval(
+                        "SELECT public.ordinary_apply_linked_booking_retention($1,$2,$3::jsonb,$4,$5,$6,$7)",
+                        *args, quarantine_backup_id,
+                    )
+                else:
+                    applied = await conn.fetchval(
+                        "SELECT public.ordinary_apply_linked_booking_backup_retention($1,$2,$3::jsonb,$4,$5,$6,$7,$8::jsonb)",
+                        *args, quarantine_backup_id, _canonical(decision).decode(),
+                    )
+                if not applied:
+                    raise RestoreBlocked("Linked ordinary retention rejected current evidence or backup preimage")
+                continue
             if not await conn.fetchval("SELECT public.ordinary_bind_booking_retention_checkpoint($1,$2,$3::jsonb,$4,$5,$6)",*args):
                 raise RestoreBlocked("Ordinary booking binding rejected current evidence")
             if not await conn.fetchval("SELECT public.ordinary_admin_purge_booking($1,$2,$3::jsonb,$4,$5,$6)",*args):
@@ -495,7 +611,7 @@ async def purge_inventory_covered_ordinary_bookings(
     rehearsal_proof=None, **trust,
 ):
     """Live-source purge; requires an independent signed replay rehearsal."""
-    if "quarantine_database" in trust:
+    if "quarantine_database" in trust or "quarantine_backup_id" in trust:
         raise RestoreBlocked("Source purge cannot use quarantine replay")
     return await _purge_inventory_covered_ordinary_bookings(
         conn, authority, store, org, inventory_bytes,
@@ -506,7 +622,7 @@ async def purge_inventory_covered_ordinary_bookings(
 
 async def _purge_inventory_covered_ordinary_bookings_replay(
     conn, authority, store, org, inventory_bytes, *, latest_inventory_sha256,
-    quarantine_database, **trust,
+    quarantine_database, quarantine_backup_id, **trust,
 ):
     """Restore-only purge in a verified isolated quarantine."""
     from src.core.gdpr.restore_coordinator import _assert_quarantine
@@ -514,5 +630,5 @@ async def _purge_inventory_covered_ordinary_bookings_replay(
     return await _purge_inventory_covered_ordinary_bookings(
         conn, authority, store, org, inventory_bytes,
         latest_inventory_sha256=latest_inventory_sha256,
-        quarantine_database=quarantine_database, **trust,
+        quarantine_database=quarantine_database, quarantine_backup_id=quarantine_backup_id, **trust,
     )

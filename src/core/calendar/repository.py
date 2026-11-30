@@ -94,6 +94,8 @@ class CalendarQueue:
     async def dispatch(self, claim, payload_hash):
         # Persist BEFORE a mutation, never after. Expiry cannot turn this into not_sent.
         async with self._write(claim["organization_id"]) as conn:
+            if claim.get("calendar_retention_id") and not await self._retention_claim(conn, claim):
+                return False
             # Durable tenant mutex survives loss of the worker's advisory-lock
             # connection. An unresolved earlier HTTP write blocks another write.
             await conn.fetchrow("SELECT organization_id FROM google_calendar_credentials WHERE organization_id=$1 FOR UPDATE",
@@ -126,7 +128,17 @@ class CalendarQueue:
                 claim["organization_id"], claim["id"], claim["calendar_lease_token"], claim["calendar_fence"],
                 "uncertain" if uncertain else ("blocked" if blocked else "pending_retry"), code)
 
-    async def verified(self, claim, event_id, etag, finalize=None):
+    @staticmethod
+    async def _retention_claim(conn, claim):
+        return await conn.fetchval("""SELECT public.ordinary_calendar_retention_claim(
+            $1,$2,$3,$4)""", claim["organization_id"], claim["id"], claim["calendar_lease_token"],
+            claim["calendar_fence"])
+
+    async def retention_claim(self, claim):
+        async with self._write(claim["organization_id"]) as conn:
+            return await self._retention_claim(conn, claim)
+
+    async def verified(self, claim, event_id, etag, finalize=None, *, retention_absence=False):
         """Book lock precedes queue lock, matching the booking trigger's order."""
         async with self._write(claim["organization_id"], lock_organization=True) as conn:
             # Disconnect/refresh/settings take the credential row before queue
@@ -149,6 +161,13 @@ class CalendarQueue:
                                           claim["organization_id"], claim["internal_booking_id"])
             if not booking or (booking["data"], booking["ora"]) != (before["data"], before["ora"]):
                 return False
+            if claim.get("calendar_retention_id"):
+                if not retention_absence or event_id is not None or etag is not None:
+                    return False
+                if not await conn.fetchval("""SELECT public.ordinary_record_calendar_retention(
+                    $1,$2,$3,$4)""", claim["organization_id"], claim["id"], claim["calendar_lease_token"],
+                    claim["calendar_fence"]):
+                    return False
             row = await conn.fetchrow("""UPDATE external_booking_sync s SET
                 sync_status=CASE WHEN calendar_desired_revision=calendar_claimed_revision THEN 'succeeded' ELSE 'pending' END,
                 calendar_applied_revision=calendar_claimed_revision,calendar_dispatch_state='verified',
@@ -164,6 +183,8 @@ class CalendarQueue:
                 claim["organization_id"], claim["id"], claim["calendar_lease_token"], claim["calendar_fence"], event_id, etag,
                 claim.get("calendar_payload_hash"))
             if not row or not booking:
+                if claim.get("calendar_retention_id"):
+                    raise CalendarUnavailable("lease_or_proof_expired")
                 return False
             # A cancellation during HTTP is preserved. Its newer desired delete remains pending.
             await conn.execute("UPDATE bookings SET google_event_id=$3 WHERE organization_id=$1 AND id=$2",

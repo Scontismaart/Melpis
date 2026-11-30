@@ -15,8 +15,9 @@ class TransactionPool:
     This object is local to one job. It never replaces the application's pool.
     Nested repository transactions become savepoints on the same connection.
     """
-    def __init__(self, connection):
+    def __init__(self, connection, *, track_receipts=False):
         self.connection = connection
+        self.inserted_receipts = [] if track_receipts else None
 
     @asynccontextmanager
     async def acquire(self):
@@ -27,7 +28,10 @@ class TransactionPool:
 
         if sql != WEBHOOK_IDEMPOTENCY_SQL:
             raise ValueError("TransactionPool accepts only the webhook idempotency query")
-        return await self.connection.fetchrow(sql, *args, **kwargs)
+        row = await self.connection.fetchrow(sql, *args, **kwargs)
+        if row is not None and self.inserted_receipts is not None:
+            self.inserted_receipts.append(row["receipt_key_sha256"])
+        return row
 
 
 class WebhookInboxWorker:
@@ -60,17 +64,22 @@ class WebhookInboxWorker:
                 """, row["id"], row["organization_id"], row["lease_token"])
                 if not current:
                     return
-                pool = TransactionPool(conn)
+                pool = TransactionPool(conn, track_receipts=True)
                 repo = Repository(pool)
                 payload = row["payload"]
                 if isinstance(payload, str):
                     payload = json.loads(payload)
                 await self._ingest(repo, InstagramRepository(pool), row, payload)
                 await conn.execute("""
-                    UPDATE meta_webhook_inbox SET status = 'completed', completed_at = NOW(),
+                    UPDATE meta_webhook_inbox SET status = 'completed', completed_at = clock_timestamp(),
                         lease_token = NULL, lease_until = NULL, last_error = NULL
                     WHERE id = $1 AND organization_id = $2 AND lease_token = $3
                 """, row["id"], row["organization_id"], row["lease_token"])
+                if pool.inserted_receipts and not await conn.fetchval(
+                    "SELECT public.conclude_webhook_receipts($1,$2,$3::bytea[])",
+                    row["organization_id"], row["id"], pool.inserted_receipts,
+                ):
+                    raise RuntimeError("Webhook receipt conclusion could not be attributed")
 
     async def _ingest(self, repo, igrepo, row, payload):
         org_id = row["organization_id"]

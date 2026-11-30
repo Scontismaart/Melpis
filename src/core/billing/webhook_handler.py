@@ -662,12 +662,24 @@ async def _handle_checkout_completed(conn, repo, data, event_id, trial_days):
                 # payment on a held booking requires owner reconciliation.
                 raise HTTPException(503, "Booking payment requires reconciliation")
             session_id = data.get("id")
+            intent_id = data.get("payment_intent")
+            if not isinstance(intent_id, str) or not intent_id or len(intent_id.encode("utf-8")) > 255:
+                intent_id = None
+            amount = data.get("amount_total")
+            currency = str(data.get("currency", "")).lower()
+            # A matching archived payment is idempotent even when its booking
+            # content has been purged. Unknown events remain unconsumed.
+            if not booking and isinstance(session_id, str) and type(amount) is int:
+                if await conn.fetchval("""SELECT public.ordinary_stripe_deposit_matches(
+                    $1::uuid,$2::uuid,$3,$4,$5,$6)""", org_id, booking_id, session_id, intent_id, amount, currency):
+                    await repo.process_stripe_event_in_tx(conn, event_id, org_id)
+                    return {"action": "duplicate", "status": "skipped", "organization_id": org_id}
             if (not booking or not isinstance(session_id, str) or not session_id
                     or (booking["deposit_session_id"] is not None
                         and booking["deposit_session_id"] != session_id)
                     or booking["deposit_amount_minor"] is None
-                    or booking["deposit_amount_minor"] != data.get("amount_total")
-                    or booking["deposit_currency"] != str(data.get("currency", "")).lower()):
+                    or booking["deposit_amount_minor"] != amount
+                    or booking["deposit_currency"] != currency):
                 logger.error("stripe_deposit_mismatch organization_id=%s event_id=%s", org_id, event_id)
                 return None
             if not await repo.process_stripe_event_in_tx(conn, event_id, org_id):
@@ -677,6 +689,9 @@ async def _handle_checkout_completed(conn, repo, data, event_id, trial_days):
                     deposit_session_id = COALESCE(deposit_session_id, $1), updated_at = NOW()
                 WHERE id = $2 AND organization_id = $3
             """, data.get("id"), booking_id, org_id)
+            if not await conn.fetchval("""SELECT public.ordinary_record_stripe_deposit(
+                $1::uuid,$2::uuid,$3,$4,$5)""", org_id, booking_id, event_id, session_id, intent_id):
+                raise HTTPException(503, "Booking payment requires reconciliation")
             return {"action": "deposit_paid", "booking_id": booking_id, "organization_id": org_id}
         return None
 

@@ -84,7 +84,7 @@ def scenario(monkeypatch):
     authority = Authority({'old': old, 'paged': paged}, conn.events)
     request = dict(zip(('request_id', 'source_message_id', 'conversation_id', 'subject_id'),
                        (str(uuid4()) for _ in range(4))))
-    plan = {'booking_id': str(uuid4())}
+    plan = {'booking_id': str(uuid4()), 'kind': 'ordinary_managed_booking_candidate_v1'}
     payloads = {
         'old': {'version': 'c24-restore-v4', 'receipt_prunes': [request], 'ordinary_booking_purges': [plan]},
         'paged': {'version': 'c24-restore-v5', 'receipt_prunes': [request], 'ordinary_booking_purges': [plan]},
@@ -153,7 +153,7 @@ async def test_changed_paged_inventory_rolls_back_source_mutation(scenario, mode
     args[1].fail_at = 2
     operation = (source_checkpoint.bind_inventory_covered_receipts if mode == 'receipts'
                  else source_checkpoint._purge_inventory_covered_ordinary_bookings_replay)
-    options = {'quarantine_database': 'synthetic-restore'} if mode == 'ordinary' else {}
+    options = {'quarantine_database': 'synthetic-restore', 'quarantine_backup_id': 'paged'} if mode == 'ordinary' else {}
     with pytest.raises(RestoreBlocked, match='inventory changed'):
         await operation(*args, **options, **trust)
     assert not {'bind_receipts', 'bind_booking', 'purge_booking'}.intersection(action for action, _ in args[0].events)
@@ -165,7 +165,7 @@ async def test_mixed_ordinary_purge_rejects_a_v3_pin_even_if_v5_is_complete(scen
     payloads['old']['version'] = 'c24-restore-v3'
     with pytest.raises(RestoreBlocked, match='v4 or v5'):
         await source_checkpoint._purge_inventory_covered_ordinary_bookings_replay(
-            *args, quarantine_database='synthetic-restore', **trust)
+            *args, quarantine_database='synthetic-restore', quarantine_backup_id='paged', **trust)
     assert not {'bind_receipts', 'bind_booking', 'purge_booking'}.intersection(action for action, _ in args[0].events)
 
 
@@ -177,7 +177,7 @@ async def test_legacy_only_inventory_cannot_bypass_commissioned_pins(scenario, m
     args[1].fail_at = 1
     operation = (source_checkpoint.bind_inventory_covered_receipts if mode == 'receipts'
                  else source_checkpoint._purge_inventory_covered_ordinary_bookings_replay)
-    options = {'quarantine_database': 'synthetic-restore'} if mode == 'ordinary' else {}
+    options = {'quarantine_database': 'synthetic-restore', 'quarantine_backup_id': 'paged'} if mode == 'ordinary' else {}
     with pytest.raises(RestoreBlocked, match='inventory changed'):
         await operation(*args, **options, **trust)
     assert args[0].events == []
@@ -196,7 +196,7 @@ async def test_receipt_mutation_rejects_missing_tuple_on_any_recoverable_backup(
 async def test_ordinary_purge_accepts_exact_mixed_v4_v5_plans(scenario):
     args, trust, _, _ = scenario
     assert await source_checkpoint._purge_inventory_covered_ordinary_bookings_replay(
-        *args, quarantine_database='synthetic-restore', **trust) == 1
+        *args, quarantine_database='synthetic-restore', quarantine_backup_id='paged', **trust) == 1
     mutations = [value for action, value in args[0].events if action in {'bind_booking', 'purge_booking'}]
     assert len(mutations) == 2 and mutations[0] == mutations[1]
     assert mutations[0][-3:] == ('b' * 64, 6, 'f' * 64)
