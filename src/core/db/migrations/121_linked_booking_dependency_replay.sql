@@ -383,16 +383,28 @@ RETURNS boolean LANGUAGE sql STABLE SECURITY INVOKER SET search_path=pg_catalog,
            AND e.receipt_id::text=p_plan#>>'{dependencies,stripe_deposit,receipt_id}'))
 $$;
 
+-- PostgreSQL checks SET privilege when CREATE FUNCTION stores a custom
+-- parameter. A managed migration owner can set it locally at execution time.
+-- Clear caller state before verifying authority and restore it on normal exit.
+-- The exception block rolls back the local setting along with any writes.
 CREATE OR REPLACE FUNCTION public.ordinary_linked_booking_backup_preimage(p_org uuid,p_booking uuid,p_plan jsonb,p_authority jsonb)
-RETURNS text LANGUAGE plpgsql SECURITY INVOKER SET search_path=pg_catalog,pg_temp
-SET melpis.booking_dependency_replay='' AS $$
-DECLARE historical jsonb;
+RETURNS text LANGUAGE plpgsql SECURITY INVOKER SET search_path=pg_catalog,pg_temp AS $$
+DECLARE
+    prior_context text:=coalesce(current_setting('melpis.booking_dependency_replay',true),'');
+    historical jsonb;
+    preimage text;
 BEGIN
+    PERFORM set_config('melpis.booking_dependency_replay','',true);
     historical:=c24_private.booking_dependency_replay_plan(p_org,p_booking,p_plan,p_authority);
-    IF historical IS NULL THEN RETURN NULL; END IF;
-    PERFORM set_config('melpis.booking_dependency_replay',
-        jsonb_build_object('organization_id',p_org,'booking_id',p_booking,'dependencies',historical)::text,true);
-    RETURN public.ordinary_linked_booking_preimage(p_org,p_booking,p_plan);
+    IF historical IS NOT NULL THEN
+        PERFORM set_config('melpis.booking_dependency_replay',
+            jsonb_build_object('organization_id',p_org,'booking_id',p_booking,'dependencies',historical)::text,true);
+        preimage:=public.ordinary_linked_booking_preimage(p_org,p_booking,p_plan);
+    END IF;
+    PERFORM set_config('melpis.booking_dependency_replay',prior_context,true);
+    RETURN preimage;
+EXCEPTION WHEN OTHERS THEN
+    RAISE;
 END $$;
 REVOKE ALL ON FUNCTION public.ordinary_linked_booking_backup_preimage(uuid,uuid,jsonb,jsonb)
     FROM PUBLIC,anon,authenticated,service_role,melpis_c24_retention,melpis_c24_booking_worker;
@@ -400,17 +412,25 @@ REVOKE ALL ON FUNCTION public.ordinary_linked_booking_backup_preimage(uuid,uuid,
 CREATE OR REPLACE FUNCTION public.ordinary_apply_linked_booking_backup_retention(
     p_org uuid,p_booking uuid,p_plan jsonb,p_checkpoint_sha256 text,p_sequence bigint,p_inventory_sha256 text,
     p_backup_id text,p_authority jsonb
-) RETURNS boolean LANGUAGE plpgsql SECURITY INVOKER SET search_path=pg_catalog,pg_temp
-SET melpis.booking_dependency_replay='' AS $$
-DECLARE historical jsonb;
+) RETURNS boolean LANGUAGE plpgsql SECURITY INVOKER SET search_path=pg_catalog,pg_temp AS $$
+DECLARE
+    prior_context text:=coalesce(current_setting('melpis.booking_dependency_replay',true),'');
+    historical jsonb;
+    applied boolean:=false;
 BEGIN
     IF p_backup_id IS NULL THEN RETURN false; END IF;
+    PERFORM set_config('melpis.booking_dependency_replay','',true);
     historical:=c24_private.booking_dependency_replay_plan(p_org,p_booking,p_plan,p_authority);
-    IF historical IS NULL THEN RETURN false; END IF;
-    PERFORM set_config('melpis.booking_dependency_replay',
-        jsonb_build_object('organization_id',p_org,'booking_id',p_booking,'dependencies',historical)::text,true);
-    RETURN public.ordinary_apply_linked_booking_retention(
-        p_org,p_booking,p_plan,p_checkpoint_sha256,p_sequence,p_inventory_sha256,p_backup_id);
+    IF historical IS NOT NULL THEN
+        PERFORM set_config('melpis.booking_dependency_replay',
+            jsonb_build_object('organization_id',p_org,'booking_id',p_booking,'dependencies',historical)::text,true);
+        applied:=public.ordinary_apply_linked_booking_retention(
+            p_org,p_booking,p_plan,p_checkpoint_sha256,p_sequence,p_inventory_sha256,p_backup_id);
+    END IF;
+    PERFORM set_config('melpis.booking_dependency_replay',prior_context,true);
+    RETURN applied;
+EXCEPTION WHEN OTHERS THEN
+    RAISE;
 END $$;
 REVOKE ALL ON FUNCTION public.ordinary_apply_linked_booking_backup_retention(uuid,uuid,jsonb,text,bigint,text,text,jsonb)
     FROM PUBLIC,anon,authenticated,service_role,melpis_c24_retention,melpis_c24_booking_worker;
