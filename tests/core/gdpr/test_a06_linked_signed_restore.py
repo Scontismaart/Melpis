@@ -234,6 +234,32 @@ async def test_linked_booking_replays_from_signed_backup(
                     org, booking, json.dumps(plan), json.dumps(replay_authority)) == legacy
                 assert not await conn.fetchval("""SELECT nullif(current_setting('melpis.booking_dependency_replay',true),'')
                         IS NOT NULL""")
+                context_key = "melpis.booking_dependency_replay"
+                preimage_sql = "SELECT public.ordinary_linked_booking_backup_preimage($1,$2,$3::jsonb,$4::jsonb)"
+                apply_sql = """SELECT public.ordinary_apply_linked_booking_backup_retention(
+                    $1,$2,$3::jsonb,$4,$5,$6,$7,$8::jsonb)"""
+                authority_json = json.dumps(replay_authority)
+                plan_json = json.dumps(plan)
+                for caller_context in (
+                    "invalid JSON",
+                    json.dumps({"organization_id": str(org), "booking_id": str(booking), "dependencies": {}}),
+                ):
+                    async with conn.transaction():
+                        await conn.fetchval("SELECT set_config($1,$2,true)", context_key, caller_context)
+                        assert await conn.fetchval(preimage_sql, org, booking, plan_json, authority_json) == legacy
+                        assert await conn.fetchval(preimage_sql, uuid4(), booking, plan_json, authority_json) is None
+                        assert await conn.fetchval(
+                            apply_sql, org, booking, plan_json, "a" * 64, 2, "b" * 64, backup_id, "{}"
+                        ) is False
+                        assert await conn.fetchval("SELECT current_setting($1)", context_key) == caller_context
+                        with pytest.raises(asyncpg.InsufficientPrivilegeError, match="write read committed"):
+                            async with conn.transaction():
+                                await conn.fetchval(
+                                    apply_sql, org, booking, plan_json, "a" * 64, 2, "b" * 64, backup_id,
+                                    authority_json,
+                                )
+                        assert await conn.fetchval("SELECT current_setting($1)", context_key) == caller_context
+                        await conn.fetchval("SELECT set_config($1,'',true)", context_key)
             preimage = await capture_ordinary_booking_backup_preimage(
                 conn, org, booking, plan, quarantine_database=restored_db,
                 **({"dependency_authority": replay_authority} if renewed else {}))
