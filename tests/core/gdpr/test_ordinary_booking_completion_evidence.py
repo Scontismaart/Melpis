@@ -15,7 +15,8 @@ async def _managed_booking(pool, sector='ristorante', *, day='2024-01-10'):
     env = await create_environment(pool, sector)
     booking = await env.booking()
     await pool.execute('UPDATE bookings SET data=$3::text::date WHERE organization_id=$1 AND id=$2', env.org, booking, day)
-    await env.apply(env.request(booking, appointment_date=day))
+    allocation = await env.apply(env.request(booking, appointment_date=day))
+    assert allocation['outcome'] == 'allocated'
     return env, booking
 
 
@@ -61,7 +62,8 @@ async def test_untyped_or_future_completion_does_not_create_evidence(pg_pool):
     env, booking = await _managed_booking(pg_pool)
     await pg_pool.execute("UPDATE bookings SET stato='completata',completata_at=now() WHERE organization_id=$1 AND id=$2", env.org, booking)
     assert not await pg_pool.fetchval('SELECT EXISTS(SELECT 1 FROM ordinary_booking_completion_evidence WHERE organization_id=$1 AND booking_id=$2)', env.org, booking)
-    future = await pg_pool.fetchval("SELECT (current_date+90)::text")
+    # Use a Wednesday, when the synthetic restaurant's catalog is open.
+    future = await pg_pool.fetchval("SELECT (date_trunc('week', current_date + 90)::date + 2)::text")
     env, booking = await _managed_booking(pg_pool, day=future)
     await _complete(env, booking, day=future)
     assert not await pg_pool.fetchval('SELECT EXISTS(SELECT 1 FROM ordinary_booking_completion_evidence WHERE organization_id=$1 AND booking_id=$2)', env.org, booking)
