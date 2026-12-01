@@ -1,14 +1,14 @@
 # C01 staging cutover from SQL115 to SQL122
 
-Prepared 2026-11-30 for [#96](https://github.com/Scontismaart/Melpis/issues/96). Status **release pinned, SQL115 database recovery verified, independent journal binding pending**. This is the ordered release manifest. Execution requires the verified SQL115 recovery receipt and a separate cutover GO.
+Prepared 2026-11-30 for [#96](https://github.com/Scontismaart/Melpis/issues/96). Status **release pinned, SQL115 database recovery and historical journal custody verified, current journal binding pending**. This is the ordered release manifest. Execution requires the verified SQL115 recovery receipt and a separate cutover GO.
 
 ## Target and release
 
 - Staging `ucncxwnhcdrqonknkvau` is `ACTIVE_HEALTHY` in `eu-central-1` on PostgreSQL 17.6. A project-pinned session pooler connection passed client TLS `verify-full`. The catalog reports current and session role `postgres`, read-only transaction, `NOSUPERUSER`, `BYPASSRLS` and no SET privilege for the replay parameter. TLS verification covers the client-to-pooler endpoint.
 - The observed history matches all 61 version/name pairs through `20261121165510` / SQL115. SQL116's replacement planner is absent and the preceding SQL109 implementation matches its raw function-body hash. Distinctive SQL117–122 columns, functions and relation are absent. [Former SQL115 postflight](https://github.com/Scontismaart/Melpis/issues/91#a06-staging-115-postflight)
 - The application catalog has 96 public and two private tables, all owned by `postgres` with RLS enabled. There are 167 enabled application triggers and two Auth triggers. The checked SQL115 quarantine and worker function bodies match the integrated Git blobs. The five visibility policies are restrictive and the seven quarantine triggers are enabled. Client quarantine ACLs and client TRUNCATE are denied. The check found zero unvalidated constraints or invalid indexes and no drift in the compared application markers. Full hosted equivalence remains subject to the final catalog comparison.
-- The release is `149f238fa5a676ae05b71e38eaaa12455c0a0bc9` after [PR #258](https://github.com/Scontismaart/Melpis/pull/258). Its tree `6c87ef8e1cf2aa9a096bacc38552dc3ee6b42546` exactly matches the reviewed candidate. [Post-merge CI](https://github.com/Scontismaart/Melpis/actions/runs/46520557830) · [Migration Check](https://github.com/Scontismaart/Melpis/actions/runs/46520557835)
-- Pin API to `sha256:a397ff2b5a34c79dd2008260105818914f4f0e69a6b1e2af7123f8080e16486d` and web to `sha256:7df257415b5548c252f2a53c197ec2e291ca013209006ec8082f3410f26face6`. The two indexes and all four Linux AMD64/ARM64 configurations were read back with the release revision above. Reconfirm these pins at final preflight.
+- The release is `747ae673b8306a8a18cbdb59cfff072aa42d2c9e` after [PR #259](https://github.com/Scontismaart/Melpis/pull/259). Its tree `ff139f67d0561d2e20bf0bf16fac3bc547f6555d` exactly matches the authorized candidate `5ca539604f7c698c40e7ec0b252947625ed69e95`. The only release delta from `149f238fa5a676ae05b71e38eaaa12455c0a0bc9` is the lockfile security update. All seven SQL blobs and the migration validation inputs remain identical. [Current release CI](https://github.com/Scontismaart/Melpis/actions/runs/46711722993) · [Migration Check for the unchanged inputs](https://github.com/Scontismaart/Melpis/actions/runs/46520557835)
+- API and web GHCR digest pins for this release are pending post-merge publication and readback. Verify both OCI indexes and all four Linux AMD64/ARM64 configuration revisions against the release SHA above before requesting cutover GO.
 - The expected baseline coexists with 18 preserved messages, including three billed, and 42 quarantined bookings. Booking review remains due 2026-12-21. Compare the existing authenticated aggregate receipts in private custody if they are needed during the separately approved cutover.
 - Accept only the verified Staging ref and matching TLS identity. The repository restore verifier reserves `qfxwqfavnuufdfpkhxtj` as the Production ref. It was identified from source without contacting the project. [Verifier](../../scripts/verify_supabase_restore_fidelity.py)
 
@@ -61,6 +61,8 @@ The 1 December 2026 SQL115 archive supersedes SQL104 as the baseline for this cu
 
 The initial import exposed hosted extension ownership, dropped Auth column positions and ACL representation differences. The isolated clone was conformed to the authenticated catalog. The original full-equality comparison and backup bytes were retained.
 
+**Historical journal custody reverified on 1 December 2026.** The private Drive ciphertext matches the operational receipt dated 21 November. Offline verification authenticated the signer, journal and policy keys and independently pinned genesis. The PIN is the SHA-256 digest of the decrypted authority snapshot. Its verification is separate from the password-based decryption. Keep both the original ciphertext and the existing custody intact. [Historical operational receipt](https://github.com/Scontismaart/Melpis/issues/91#issuecomment-7065451594).
+
 **Journal v5 and GDPR recovery remain blocked for this archive.** The available software evidence covers v5 checkpoint promotion, replay and hold/policy validation in isolation. For this exact archive, the current independent authority still needs to attest its backup anchor and tenant coverage in the pinned inventory, the signed chain to the current tip, and current checkpoint and policy/hold pins for each covered tenant. Review the existing [independent journal procedure](c24-independent-journal-design.md) before rehearsing replay in quarantine. The database equality receipt does not authorize replay, traffic or deletion.
 
 ## Before requesting execution
@@ -103,7 +105,7 @@ On this release the commercial and trial byte quota fields remain unset. Upload 
 | C3 | PASS in isolation, operational checks open | 205 targeted checks and nine encrypted restore regressions previously passed. Actual runtime principals and original two-tenant, revocation and beta signup checks remain required. |
 | C4 | Database recovery PASS, cutover blocked | Exact SQL115 recovery and cohorts verified. Journal v5 binding, current policy/hold reconciliation, final writer quiescence and cutover GO remain prerequisites. |
 | C5 | Analysis PASS, implementation open | SQL066 and coordinated app/Nginx changes for 25 and 50 MB require #97 capacity evidence and separate GO. |
-| C6 | PASS, pinned release | Review, post-merge CI, Migration Check and both multi-architecture OCI indexes verified for `149f238fa5a676ae05b71e38eaaa12455c0a0bc9`. |
+| C6 | Release verification in progress | PR #259 review and required CI passed. The new main tree matches the authorized candidate. Post-merge CI and GHCR verification are pending. Migration Check covers unchanged inputs. |
 
 ## Cost and release gates
 
