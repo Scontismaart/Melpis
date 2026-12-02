@@ -38,7 +38,9 @@ async def async_client(repo, pg_pool, sample_org):
         finally:
             app.dependency_overrides.clear()
 
-async def test_cancellation_downgrades_to_readonly(async_client, repo, sample_org):
+async def test_cancellation_downgrades_to_readonly(async_client, repo, sample_org, monkeypatch):
+    monkeypatch.setenv("APP_BASE_URL", "https://app.example.test")
+    monkeypatch.delenv("STRIPE_RETURN_URL", raising=False)
     # setup organization with active subscription
     await repo.update_organization_billing(sample_org["id"], {
         "stripe_customer_id": "cus_123",
@@ -47,10 +49,27 @@ async def test_cancellation_downgrades_to_readonly(async_client, repo, sample_or
     })
     
     # fake stripe.billing_portal.Session.create
-    with patch("stripe.billing_portal.Session.create", return_value=MagicMock(url="http://stripe/portal")):
+    with patch("stripe.billing_portal.Session.create", return_value=MagicMock(url="http://stripe/portal")) as create:
         resp = await async_client.post("/api/billing/create-portal-session", headers={
             "X-API-Key": API_KEY,
             "X-Organization-Id": str(sample_org["id"]),
         })
         assert resp.status_code == 200
         assert resp.json()["url"] == "http://stripe/portal"
+        create.assert_called_once_with(customer="cus_123", return_url="https://app.example.test/app/")
+
+
+@pytest.mark.parametrize(("status", "subscription"), [("trialing", "sub_trial"), ("incomplete", None)])
+async def test_portal_does_not_convert_a_trial_or_pending_checkout(async_client, repo, sample_org, status, subscription):
+    await repo.update_organization_billing(sample_org["id"], {
+        "stripe_customer_id": "cus_test",
+        "subscription_id": subscription,
+        "subscription_status": status,
+    })
+    with patch("stripe.billing_portal.Session.create") as create:
+        response = await async_client.post("/api/billing/create-portal-session", headers={
+            "X-API-Key": API_KEY,
+            "X-Organization-Id": str(sample_org["id"]),
+        })
+    assert response.status_code == 409
+    create.assert_not_called()

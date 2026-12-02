@@ -306,7 +306,7 @@ async def test_checkout_preserves_exact_trial_deadline_and_payment_collection(
 
     class Conn:
         def __init__(self):
-            self.execute = AsyncMock()
+            self.execute = AsyncMock(return_value="UPDATE 1")
 
         def transaction(self):
             return _AsyncContext()
@@ -852,6 +852,9 @@ async def test_checkout_retry_reuses_frozen_trial_deadline_after_organization_ch
             elif "SET session_id = $3" in query and self.intent:
                 self.intent["session_id"] = args[2]
                 self.intent["session_url"] = args[3]
+            elif "SET payload = jsonb_set(payload, '{_session_dispatched}'" in query:
+                self.intent["payload"]["_session_dispatched"] = True
+                return "UPDATE 1"
 
     conn = Conn()
     repo = SimpleNamespace(pool=_Pool(conn))
@@ -906,7 +909,8 @@ async def test_checkout_retry_reuses_frozen_trial_deadline_after_organization_ch
                 now_provider=lambda: current_time[0],
             )
         assert conn.intent["session_id"] is None
-        assert conn.intent["payload"]["_resolved"] is True
+        assert conn.intent["payload"].get("_resolved") is not True
+        assert conn.intent["payload"]["_session_dispatched"] is True
 
     retry.assert_awaited_once()
     assert retry.await_args.kwargs == first_attempt.await_args.kwargs
@@ -953,6 +957,9 @@ async def test_checkout_freezes_customer_before_creating_provider_session():
             elif "SET session_id = $3" in query:
                 self.intent["session_id"] = args[2]
                 self.intent["session_url"] = args[3]
+            elif "SET payload = jsonb_set(payload, '{_session_dispatched}'" in query:
+                self.intent["payload"]["_session_dispatched"] = True
+                return "UPDATE 1"
 
         async def fetchval(self, query, *args):
             if "UPDATE organizations SET stripe_customer_id" in query:
@@ -1100,7 +1107,10 @@ async def test_checkout_rejects_a_second_idempotency_key_while_first_intent_is_u
                     "session_id": None,
                     "request_key": args[2],
                 }
-            elif "UPDATE billing_checkout_intents" in query and self.intent:
+            elif "SET payload = jsonb_set(payload, '{_session_dispatched}'" in query:
+                self.intent["payload"]["_session_dispatched"] = True
+                return "UPDATE 1"
+            elif "SET session_id = $3" in query and self.intent:
                 self.intent["session_id"] = args[2]
                 self.intent["session_url"] = args[3]
 

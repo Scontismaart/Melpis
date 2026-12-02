@@ -12,9 +12,13 @@ In caso di rollback, fermare le nuove generazioni AI interessate con il kill swi
 
 Stripe SDK 10.12.0, API 2024-06-20: Checkout `subscription_data.trial_end` richiede almeno 48 ore nel futuro. Il server usa un margine di cinque minuti: con meno di 48 ore e cinque minuti il checkout viene differito e il trial applicativo residuo continua senza carta. Non si arrotonda né si estende la scadenza. A trial scaduto un checkout esplicito usa `payment_method_collection=always`, senza `trial_end`; con trial eleggibile usa `if_required`. Il minimo di trenta minuti della Checkout Session è un vincolo separato.
 
+Lo stesso checkout esplicito a pagamento vale al raggiungimento delle 150 risposte se il tenant ha solo il trial applicativo. Se esiste già una subscription Stripe in trial, il checkout resta bloccato fino alla sua cancellazione verificata. Il portale richiede una subscription associata fuori dal trial. La prova del passaggio anticipato per un trial Stripe già associato rimane in #99.
+
 ## Identità, intent e ordinamento
 
 Gli intent persistono organizzazione, Customer, piano, Price mensile e scadenza originale. Retry riusa payload e idempotency key; un risultato ambiguo non autorizza un nuovo trial o checkout. La subscription deve corrispondere a quella associata oppure a una prova provider firmata e all'intent durevole.
+
+Il checkout salva il marcatore di invio prima della chiamata Stripe per creare la sessione. Alla scadenza, una nuova chiave può sostituire solo un intento marcato come mai inviato. Gli intenti storici privi del marcatore e gli invii dall'esito incerto richiedono risoluzione verificata anche se un altro tentativo con la stessa chiave riceve un rifiuto. Prima di attivare questo percorso, drenare tutte le istanze del checkout precedente, perché queste possono inviare richieste senza aggiornare il marcatore.
 
 La risoluzione `checkout.session.completed/expired` è indipendente dal cursore globale entitlement. Completion ritardata non sovrascrive una subscription già nota. Gli eventi entitlement sono serializzati per organizzazione e deduplicati nella stessa transazione delle mutazioni e dell'audit. Eventi vecchi e cancellazione terminale non riattivano diritti. I pareggi richiedono prove sullo stesso oggetto; pagato/fallito della stessa fattura non equivalgono a eventi di fatture differenti.
 
@@ -24,7 +28,7 @@ Solo `invoice.paid` verificata può assegnare piano, limiti, nuovo periodo pagat
 
 `customer.subscription.updated` non concede nuovi diritti. Lo stato `active` può soltanto conservare un'organizzazione già attiva sullo stesso piano e identico periodo verificato. Lo stato `trialing` conserva soltanto il trial applicativo già esistente e ne può accorciare la scadenza; non assegna i limiti del piano pagato né resetta il consumo. Un pareggio temporale permette soltanto un accorciamento verificato del trial.
 
-Per gli snapshot positivi il catalogo richiede un solo item, `has_more=false`, quantità intera uno, Price mensile univoco, EUR, importo nominale esatto e periodo ordinato. Nessun fallback da Product o Price annuale. Catalogo invalido o nuovo pagamento non dimostrato produce 503 prima della deduplica e del cursore, così una fattura ritardata può essere riconciliata. Stati restrittivi si applicano anche con catalogo ignoto, senza allentare uno stato più severo.
+Per gli snapshot positivi il catalogo richiede un solo item, `has_more=false`, quantità intera uno, Price mensile univoco, EUR, importo nominale esatto e periodo ordinato. Il periodo può provenire dalla subscription legacy o dall'item Stripe. Se entrambe le rappresentazioni sono presenti, ciascuna deve essere completa e coincidere con l'altra. Nessun fallback da Product o Price annuale. Catalogo invalido o nuovo pagamento non dimostrato produce 503 prima della deduplica e del cursore, così una fattura ritardata può essere riconciliata. Stati restrittivi si applicano anche con catalogo ignoto, senza allentare uno stato più severo.
 
 ## Riconciliazione e rilascio
 

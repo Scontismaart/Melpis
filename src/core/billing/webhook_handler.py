@@ -64,12 +64,20 @@ def _resolve_plan_from_subscription(subscription_data: dict) -> str | None:
     return slug
 
 
-def _subscription_period(data):
-    values = [data.get("current_period_start"), data.get("current_period_end")]
-    if any(type(value) is not int or value <= 0 for value in values) or values[1] <= values[0]:
+def _subscription_period(subscription, item):
+    fields = ("current_period_start", "current_period_end")
+    periods = []
+    for snapshot in (subscription, item):
+        if not any(field in snapshot for field in fields):
+            continue
+        start, end = (snapshot.get(field) for field in fields)
+        if type(start) is not int or type(end) is not int or not 0 < start < end:
+            return None
+        periods.append((start, end))
+    if not periods or any(period != periods[0] for period in periods):
         return None
     try:
-        return tuple(datetime.fromtimestamp(value, tz=timezone.utc) for value in values)
+        return tuple(datetime.fromtimestamp(value, tz=timezone.utc) for value in periods[0])
     except (ValueError, OverflowError, OSError):
         return None
 
@@ -279,8 +287,10 @@ def _validated_subscription_state(org, data):
             status = previous if previous in severity else "incomplete"
         return status, None
     plan = _resolve_plan_from_subscription(data)
-    period = _subscription_period(data)
-    if plan is None or period is None:
+    if plan is None:
+        raise HTTPException(503, "Stripe subscription catalog requires reconciliation")
+    period = _subscription_period(data, data["items"]["data"][0])
+    if period is None:
         raise HTTPException(503, "Stripe subscription catalog requires reconciliation")
     if status == "active":
         if (previous != "active" or org.get("plan") != plan

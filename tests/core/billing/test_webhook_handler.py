@@ -2,6 +2,7 @@ import json
 import uuid
 import pytest
 from datetime import datetime, timedelta, timezone
+from fastapi import HTTPException
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.usefixtures("reset_db")]
 
@@ -413,7 +414,8 @@ async def test_handle_unknown_event_does_nothing(repo, sample_org):
     assert result is None
 
 
-async def test_subscription_updated_same_period_does_not_reset_usage(repo, sample_org):
+@pytest.mark.parametrize("period_format", ["legacy", "modern", "both", "partial", "conflict"])
+async def test_subscription_updated_same_period_does_not_reset_usage(repo, sample_org, period_format):
     """Fix C: subscription.updated con lo stesso current_period_start (es.
     cambio metodo pagamento, toggle cancel_at_period_end) non deve azzerare
     la quota messaggi gia' usata nel ciclo corrente."""
@@ -452,8 +454,24 @@ async def test_subscription_updated_same_period_does_not_reset_usage(repo, sampl
             },
         }
 
-    # Prima chiamata: stesso periodo di quello gia' salvato -> nessun reset.
-    await handle_stripe_webhook(make_event("evt_guard_001", 100), repo, 7)
+    event = make_event("evt_guard_001", 100)
+    snapshot = event["data"]["object"]
+    item = snapshot["items"]["data"][0]
+    if period_format != "legacy":
+        item["current_period_start"] = snapshot["current_period_start"]
+        if period_format != "partial":
+            item["current_period_end"] = snapshot["current_period_end"]
+    if period_format == "modern":
+        del snapshot["current_period_start"]
+        del snapshot["current_period_end"]
+    if period_format == "conflict":
+        item["current_period_end"] += 1
+    if period_format in {"partial", "conflict"}:
+        with pytest.raises(HTTPException) as exc:
+            await handle_stripe_webhook(event, repo, 7)
+        assert exc.value.status_code == 503
+    else:
+        await handle_stripe_webhook(event, repo, 7)
     billing = await repo.get_organization_billing(sample_org["id"])
     assert billing["messages_used_this_period"] == 3
 

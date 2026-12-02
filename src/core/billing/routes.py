@@ -254,9 +254,12 @@ async def create_portal_session(
     customer_id = org.get("stripe_customer_id")
     if not customer_id:
         raise HTTPException(status_code=400, detail="No Stripe customer found")
+    if org.get("subscription_status") == "trialing" or not org.get("subscription_id"):
+        raise HTTPException(status_code=409, detail="An existing non-trial subscription is required to open the billing portal")
 
     st = _get_stripe()
-    return_url = os.getenv("STRIPE_RETURN_URL", "http://localhost:5173/settings/billing")
+    base = os.getenv("APP_BASE_URL", "https://app.melpis.it").rstrip("/")
+    return_url = os.getenv("STRIPE_RETURN_URL", f"{base}/app/")
     session = await _stripe_call(
         st.billing_portal.Session.create,
         customer=customer_id,

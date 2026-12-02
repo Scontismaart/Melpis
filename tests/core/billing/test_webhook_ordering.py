@@ -1,7 +1,7 @@
 import asyncio
 import json
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
@@ -14,6 +14,62 @@ SUBSCRIPTION = "sub_ordering_test"
 PRICE = "price_ordering_test"
 PERIOD_START = 1_800_000_000
 PERIOD_END = PERIOD_START + 30 * 24 * 60 * 60
+
+
+@pytest.mark.parametrize("session_dispatched", [False, True])
+async def test_checkout_expiry_releases_only_proven_unsent_intents(repo, sample_org, session_dispatched):
+    from src.core.billing.checkout import create_durable_checkout
+
+    org_id = sample_org["id"]
+    clock = datetime.now(timezone.utc)
+    payload = {
+        "price_id": PRICE, "plan": "starter",
+        "success_url": "https://app.example.test/success",
+        "cancel_url": "https://app.example.test/cancel",
+    }
+    customer_create = object()
+    session_create = object()
+    stripe = SimpleNamespace(
+        Customer=SimpleNamespace(create=customer_create),
+        checkout=SimpleNamespace(Session=SimpleNamespace(create=session_create)),
+    )
+    provider_calls = []
+
+    async def failing_provider(method, **kwargs):
+        provider_calls.append(method)
+        if method is customer_create and session_dispatched:
+            return SimpleNamespace(id="cus_checkout_timeout")
+        raise TimeoutError
+
+    async def succeeding_provider(method, **kwargs):
+        provider_calls.append(method)
+        if method is customer_create:
+            return SimpleNamespace(id="cus_checkout_timeout")
+        return SimpleNamespace(id="cs_checkout_replacement", url="https://checkout.example.test/new")
+
+    with pytest.raises(TimeoutError):
+        await create_durable_checkout(
+            repo, org_id, "c04-timeout-original", payload, stripe, failing_provider, lambda: clock,
+        )
+    assert provider_calls == ([customer_create, session_create] if session_dispatched else [customer_create])
+    clock += timedelta(hours=2)
+    with pytest.raises(HTTPException, match="Checkout expired"):
+        await create_durable_checkout(
+            repo, org_id, "c04-timeout-original", payload, stripe, succeeding_provider, lambda: clock,
+        )
+    provider_calls.clear()
+    if session_dispatched:
+        with pytest.raises(HTTPException, match="Another checkout"):
+            await create_durable_checkout(
+                repo, org_id, "c04-timeout-replacement", payload, stripe, succeeding_provider, lambda: clock,
+            )
+        assert provider_calls == []
+    else:
+        result = await create_durable_checkout(
+            repo, org_id, "c04-timeout-replacement", payload, stripe, succeeding_provider, lambda: clock,
+        )
+        assert result["url"] == "https://checkout.example.test/new"
+        assert provider_calls == [customer_create, session_create]
 
 
 @pytest.fixture(autouse=True)
