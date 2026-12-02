@@ -441,6 +441,7 @@ async def test_service_line_period_wins_over_invoice_usage_lookback(repo, sample
     await _bound_org(repo, sample_org["id"], status="past_due", cursor=520,
                      event_id="evt_prior_invoice", period_start=PERIOD_START,
                      period_end=PERIOD_END, used=8)
+    await repo.update_organization_billing(sample_org["id"], {"plan": "starter", "messages_limit": 500})
     event = _paid_invoice("evt_current_service_period", 521,
                           invoice_id="in_current_service_period")
     result = await handle_stripe_webhook(event, repo, 7)
@@ -1020,6 +1021,7 @@ async def test_bound_subscription_monthly_plan_change_keeps_original_intent_meta
     monkeypatch.setattr(PLANS["pro"], "stripe_price_id", "price_monthly_upgrade")
     await _bound_org(repo, sample_org["id"], status="active", cursor=2100,
                      period_start=PERIOD_START, period_end=PERIOD_END, used=18)
+    await repo.update_organization_billing(sample_org["id"], {"plan": "starter", "messages_limit": 500})
     intent = await _seed_intent(repo, sample_org["id"], subscription=SUBSCRIPTION, resolution="completed")
     event = _paid_invoice("evt_monthly_plan_upgrade", 2101, invoice_id="in_monthly_upgrade",
                           period_start=PERIOD_START if early else PERIOD_END,
