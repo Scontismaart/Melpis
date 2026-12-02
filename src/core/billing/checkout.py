@@ -10,19 +10,15 @@ from urllib.parse import urlsplit
 from fastapi import HTTPException
 
 from src.core.billing.plans import TRIAL_MESSAGES_LIMIT
+from src.core.billing.stripe_trial import retire_stripe_trial
+from src.core.billing.suspension import trial_end_unix_timestamp
 
-STRIPE_TRIAL_MINIMUM_LEAD = timedelta(hours=48, minutes=5)
 CHECKOUT_SESSION_LIFETIME = timedelta(hours=1)
 CHECKOUT_SESSION_MINIMUM_LEAD = timedelta(minutes=30)
 
 
 def _checkout_now(now_provider=None) -> datetime:
     return now_provider() if now_provider is not None else datetime.now(timezone.utc)
-
-
-def _trial_lead_is_safe(trial_end_unix: int, now: datetime) -> bool:
-    """Leave a five-minute margin beyond Stripe's 48-hour minimum."""
-    return trial_end_unix - now.timestamp() >= STRIPE_TRIAL_MINIMUM_LEAD.total_seconds()
 
 
 def _active_trial_error(trial_end_unix: int) -> HTTPException:
@@ -49,6 +45,7 @@ def validate_redirect_url(value: str, base_url: str) -> str:
 async def create_durable_checkout(repo, org_id, request_key, payload, stripe, stripe_call, now_provider=None):
     if not request_key or not re.fullmatch(r"[A-Za-z0-9._:-]{8,128}", request_key):
         raise HTTPException(400, "A stable Idempotency-Key header (8-128 characters) is required")
+    await retire_stripe_trial(repo, org_id, request_key, stripe, stripe_call, lambda: _checkout_now(now_provider))
     encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"))
     digest = hashlib.sha256(encoded.encode()).hexdigest()
     recovery_replay = False
@@ -62,6 +59,11 @@ async def create_durable_checkout(repo, org_id, request_key, payload, stripe, st
                 "canceled", "incomplete_expired"
             }:
                 raise HTTPException(409, "A subscription already exists; manage it from the billing portal")
+            if (
+                org.get("subscription_id") and org.get("subscription_status") == "canceled"
+                and (org.get("stripe_event_created") or 0) >= int(now.timestamp())
+            ):
+                raise HTTPException(409, "Stripe cancellation recorded; retry checkout after the event timestamp")
             existing = await conn.fetchrow("""
                 SELECT * FROM billing_checkout_intents WHERE organization_id = $1::uuid AND request_key = $2
                 FOR UPDATE
@@ -82,6 +84,8 @@ async def create_durable_checkout(repo, org_id, request_key, payload, stripe, st
                         409,
                         "Checkout intent predates exact trial snapshot; wait for the legacy session to expire",
                     )
+                if frozen["trial_end_unix"] is not None:
+                    raise HTTPException(409, "Legacy trial checkout requires verified expiry before paid checkout")
                 provider_expires_at = frozen.get("checkout_session_expires_at_unix")
                 if provider_expires_at is not None and int(provider_expires_at) <= int(now.timestamp()):
                     raise HTTPException(409, "Checkout expired; create a new request key")
@@ -97,14 +101,6 @@ async def create_durable_checkout(repo, org_id, request_key, payload, stripe, st
                 # same key; Stripe returns its cached result or revalidates
                 # the original parameters without granting a new trial.
                 recovery_replay = frozen.get("_session_dispatched") is not False
-                frozen_trial_end = frozen.get("trial_end_unix")
-                if frozen_trial_end is not None:
-                    frozen_trial_end = int(frozen_trial_end)
-                    if frozen_trial_end <= int(now.timestamp()):
-                        raise HTTPException(
-                            409,
-                            "The frozen trial checkout expired; wait for the original trial to end and create a new request key",
-                        )
             else:
                 unresolved_intent = await conn.fetchrow("""
                     SELECT id FROM billing_checkout_intents
@@ -129,19 +125,15 @@ async def create_durable_checkout(repo, org_id, request_key, payload, stripe, st
                             "Another checkout is still active or awaiting webhook resolution; wait before starting a new checkout",
                         )
                 checkout_expires_at = now + CHECKOUT_SESSION_LIFETIME
-                from src.core.billing.suspension import trial_end_unix_timestamp
                 frozen = dict(payload)
-                trial_end_unix = None
                 used = org.get("messages_used_this_period")
                 trial_exhausted = type(used) is int and used >= TRIAL_MESSAGES_LIMIT
                 if org.get("subscription_status") == "trialing" and not trial_exhausted:
                     trial_end_unix = trial_end_unix_timestamp(org.get("trial_end"), now=now)
-                if trial_end_unix is not None:
-                    if not _trial_lead_is_safe(trial_end_unix, now):
+                    if trial_end_unix is not None:
                         raise _active_trial_error(trial_end_unix)
-                    checkout_expires_at = min(checkout_expires_at, datetime.fromtimestamp(trial_end_unix, tz=timezone.utc))
                 intent_id = uuid.uuid4()
-                frozen["trial_end_unix"] = trial_end_unix
+                frozen["trial_end_unix"] = None
                 frozen["checkout_intent_id"] = str(intent_id)
                 frozen["checkout_session_expires_at_unix"] = int(checkout_expires_at.timestamp())
                 frozen["_session_dispatched"] = False
@@ -162,14 +154,6 @@ async def create_durable_checkout(repo, org_id, request_key, payload, stripe, st
     frozen = intent["payload"]
     if isinstance(frozen, str):
         frozen = json.loads(frozen)
-    trial_end_unix = frozen.get("trial_end_unix")
-    if trial_end_unix is not None:
-        try:
-            trial_end_unix = int(trial_end_unix)
-        except (TypeError, ValueError, OverflowError) as exc:
-            raise HTTPException(409, "Checkout intent has an invalid trial snapshot") from exc
-        if trial_end_unix <= 0:
-            raise HTTPException(409, "Checkout intent has an invalid trial snapshot")
     provider_expires_at = frozen.get("checkout_session_expires_at_unix")
     if provider_expires_at is None:
         provider_expires_at = int(intent["expires_at"].timestamp())
@@ -186,13 +170,6 @@ async def create_durable_checkout(repo, org_id, request_key, payload, stripe, st
             provider_expires_at - now.timestamp() < CHECKOUT_SESSION_MINIMUM_LEAD.total_seconds()):
         await _resolve_intent_without_session(repo, org_id, intent["id"])
         raise HTTPException(409, "Checkout intent is too close to its frozen session expiry; create a new request key")
-    if trial_end_unix is not None:
-        if trial_end_unix <= int(now.timestamp()):
-            await _resolve_intent_without_session(repo, org_id, intent["id"])
-            raise HTTPException(409, "The original trial expired; create a new request key for paid checkout")
-        if not recovery_replay and not _trial_lead_is_safe(trial_end_unix, now):
-            await _resolve_intent_without_session(repo, org_id, intent["id"])
-            raise _active_trial_error(trial_end_unix)
 
     # Intent is committed BEFORE the network call. Both Stripe requests have
     # stable keys, including recovery after a crash before persisting a response.
@@ -226,33 +203,19 @@ async def create_durable_checkout(repo, org_id, request_key, payload, stripe, st
             provider_expires_at - now.timestamp() < CHECKOUT_SESSION_MINIMUM_LEAD.total_seconds()):
         await _resolve_intent_without_session(repo, org_id, intent["id"])
         raise HTTPException(409, "Checkout intent is too close to its frozen session expiry; create a new request key")
-    if trial_end_unix is not None:
-        if trial_end_unix <= int(now.timestamp()):
-            await _resolve_intent_without_session(repo, org_id, intent["id"])
-            raise HTTPException(409, "The original trial expired; create a new request key for paid checkout")
-        if not recovery_replay and not _trial_lead_is_safe(trial_end_unix, now):
-            await _resolve_intent_without_session(repo, org_id, intent["id"])
-            raise _active_trial_error(trial_end_unix)
     # The explicit sentinel prevents a stale future DB deadline from being
     # reused when a paid or expired organization starts a new checkout.
     session_metadata = {
         "trial_end_unix": "none",
         "checkout_intent_id": frozen["checkout_intent_id"],
     }
-    if trial_end_unix is not None:
-        session_metadata["trial_end_unix"] = str(trial_end_unix)
     subscription_data = {"metadata": {"checkout_intent_id": frozen["checkout_intent_id"]}}
     kwargs = dict(customer=customer_id, line_items=[{"price": frozen["price_id"], "quantity": 1}],
                   mode="subscription", success_url=frozen["success_url"], cancel_url=frozen["cancel_url"],
                   client_reference_id=str(org_id), metadata=session_metadata,
-                  payment_method_collection="if_required" if trial_end_unix is not None else "always",
+                  payment_method_collection="always",
                   expires_at=int(frozen["checkout_session_expires_at_unix"]),
                   idempotency_key=f"checkout:{intent['id']}")
-    if trial_end_unix is not None:
-        subscription_data.update({
-            "trial_end": trial_end_unix,
-            "trial_settings": {"end_behavior": {"missing_payment_method": "cancel"}},
-        })
     kwargs["subscription_data"] = subscription_data
     async with repo.pool.acquire() as conn:
         # Races with expiry/cleanup serialize on this row. A stale caller

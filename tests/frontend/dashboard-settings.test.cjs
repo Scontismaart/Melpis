@@ -183,14 +183,14 @@ test("timezone timeout failure restores controls without claiming a save", async
   settings.dom.window.close();
 });
 
-test("billing redirects only after a current successful response; staff and 403 are denied", async () => {
+test("paid plan changes open the billing portal for the owner", async () => {
   let createCalls = 0;
   const redirects = [];
   const settings = createSettings("owner", async (url, options) => {
     if (url.endsWith("/api/billing/subscription")) return response({ plan: "starter", subscription_status: "active" });
-    if (url.endsWith("/api/billing/create-checkout-session")) {
+    if (url.endsWith("/api/billing/create-portal-session")) {
       createCalls += 1;
-      return response({ url: "https://billing.example/checkout" });
+      return response({ url: "https://billing.example/portal" });
     }
     return response({}, 403);
   }, redirects);
@@ -201,7 +201,7 @@ test("billing redirects only after a current successful response; staff and 403 
   planButton.click();
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(createCalls, 1);
-  assert.deepEqual(redirects, ["https://billing.example/checkout"]);
+  assert.deepEqual(redirects, ["https://billing.example/portal"]);
   settings.dom.window.close();
 
   const staff = createSettings("staff", async () => response({ plan: "starter", subscription_status: "active" }));
@@ -264,14 +264,16 @@ test("billing shows canonical AI usage through exhaustion, renewal, trial and un
   }
   assert.match(renewal.textContent, /01\/12\/2026/);
 
-  snapshot = { subscription_status: "trialing", messages_limit: 150,
+  snapshot = { plan: "starter", subscription_status: "trialing", messages_limit: 150,
     messages_used_this_period: 149, trial_end: new Date(Date.now() + 86_400_000).toISOString() };
   await settings.module.loadAccount();
   assert.match(usage.textContent, /^149 \/ 150 risposte AI conteggiate nella prova/);
+  assert.equal(settings.dom.window.document.querySelector("#account-plans button").disabled, true);
   snapshot.messages_used_this_period = 150;
   await settings.module.loadAccount();
   assert.match(usage.textContent, /operazioni manuali autorizzate/);
   assert.match(renewal.textContent, /Prova conclusa per raggiungimento della quota/);
+  assert.equal(settings.dom.window.document.querySelector("#account-plans button").disabled, false);
 
   snapshot.messages_limit = null;
   await settings.module.loadAccount();
@@ -362,7 +364,7 @@ test("billing portal 403 and stale checkout JSON never redirect", async () => {
   const redirects = [];
   let checkoutCalls = 0;
   const settings = createSettings("owner", async (url) => {
-    if (url.endsWith("/api/billing/subscription")) return response({ plan: "starter", subscription_status: "active" });
+    if (url.endsWith("/api/billing/subscription")) return response({ plan: "starter", subscription_status: "canceled" });
     if (url.endsWith("/api/billing/create-portal-session")) return response({}, 403);
     if (url.endsWith("/api/billing/create-checkout-session")) { checkoutCalls += 1; return response(null, 200, () => staleBody.promise); }
     return response(null, 200, () => staleBody.promise);

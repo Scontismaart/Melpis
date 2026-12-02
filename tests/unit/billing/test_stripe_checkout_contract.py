@@ -84,12 +84,11 @@ def _literal_values(annotation):
 @pytest.mark.parametrize(
     ("subscription_status", "trial_offset", "used", "expected_collection"),
     [
-        ("trialing", timedelta(days=7), 149, "if_required"),
         ("trialing", timedelta(days=7), 150, "always"),
         ("active", timedelta(days=7), 0, "always"),
         ("trialing", timedelta(hours=-1), 0, "always"),
     ],
-    ids=["active-trial", "exhausted-trial", "nontrial-with-stale-deadline", "expired-trial"],
+    ids=["exhausted-trial", "nontrial-with-stale-deadline", "expired-trial"],
 )
 async def test_durable_checkout_serializes_supported_payment_collection(
     monkeypatch, subscription_status, trial_offset, used, expected_collection
@@ -142,11 +141,5 @@ async def test_durable_checkout_serializes_supported_payment_collection(
 
     params = parse_qs(body)
     assert params["payment_method_collection"] == [expected_collection]
-    if expected_collection == "if_required":
-        assert params["subscription_data[trial_end]"] == [str(int(trial_end.timestamp()))]
-        assert params[
-            "subscription_data[trial_settings][end_behavior][missing_payment_method]"
-        ] == ["cancel"]
-    else:
-        assert "subscription_data[trial_end]" not in params
-        assert "subscription_data[trial_settings][end_behavior][missing_payment_method]" not in params
+    assert "subscription_data[trial_end]" not in params
+    assert "subscription_data[trial_settings][end_behavior][missing_payment_method]" not in params

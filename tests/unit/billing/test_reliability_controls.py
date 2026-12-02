@@ -284,21 +284,21 @@ async def test_checkout_blocks_new_intent_until_unresolved_provider_result_is_re
 
 
 @pytest.mark.parametrize(
-    ("trial_label", "trial_offset", "status", "checkout_allowed", "has_trial"),
+    ("trial_label", "trial_offset", "status", "checkout_allowed"),
     [
-        ("full_7_day_trial", timedelta(days=7), "trialing", True, True),
-        ("49h_remaining", timedelta(hours=49), "trialing", True, True),
-        ("48h_boundary", timedelta(hours=48), "trialing", False, True),
-        ("47h_remaining", timedelta(hours=47), "trialing", False, True),
-        ("23h_remaining", timedelta(hours=23), "trialing", False, True),
-        ("30m_remaining", timedelta(minutes=30), "trialing", False, True),
-        ("expired", timedelta(hours=-1), "trialing", True, False),
-        ("paid_org_stale_trial_end", timedelta(days=7), "active", True, False),
+        ("full_7_day_trial", timedelta(days=7), "trialing", False),
+        ("49h_remaining", timedelta(hours=49), "trialing", False),
+        ("48h_boundary", timedelta(hours=48), "trialing", False),
+        ("47h_remaining", timedelta(hours=47), "trialing", False),
+        ("23h_remaining", timedelta(hours=23), "trialing", False),
+        ("30m_remaining", timedelta(minutes=30), "trialing", False),
+        ("expired", timedelta(hours=-1), "trialing", True),
+        ("paid_org_stale_trial_end", timedelta(days=7), "active", True),
     ],
 )
 @pytest.mark.asyncio
-async def test_checkout_preserves_exact_trial_deadline_and_payment_collection(
-    trial_label, trial_offset, status, checkout_allowed, has_trial,
+async def test_checkout_defers_while_application_trial_is_active(
+    trial_label, trial_offset, status, checkout_allowed,
 ):
     org_id = uuid.uuid4()
     now = datetime(2026, 10, 1, 12, tzinfo=timezone.utc)
@@ -357,31 +357,19 @@ async def test_checkout_preserves_exact_trial_deadline_and_payment_collection(
 
     assert result["url"] == "https://checkout.test/cs"
     kwargs = stripe_call.await_args.kwargs
-    assert kwargs["payment_method_collection"] == ("if_required" if has_trial else "always")
-    assert ("trial_end" in kwargs["subscription_data"]) is has_trial
+    assert kwargs["payment_method_collection"] == "always"
+    assert "trial_end" not in kwargs["subscription_data"]
+    assert "trial_settings" not in kwargs["subscription_data"]
     intent_payload = json.loads(conn.execute.await_args_list[0].args[5])
-    assert intent_payload["trial_end_unix"] == (
-        int(original_trial_end.timestamp()) if has_trial else None
-    )
+    assert intent_payload["trial_end_unix"] is None
     assert intent_payload["checkout_intent_id"] == kwargs["metadata"]["checkout_intent_id"]
     assert intent_payload["checkout_session_expires_at_unix"] == kwargs["expires_at"]
     assert intent_payload["stripe_customer_id"] == "cus_test"
-    if has_trial:
-        expected_trial_end = int(original_trial_end.timestamp())
-        assert kwargs["subscription_data"]["trial_end"] == expected_trial_end
-        assert kwargs["expires_at"] <= expected_trial_end
-        assert kwargs["metadata"]["trial_end_unix"] == str(expected_trial_end)
-        assert kwargs["subscription_data"]["metadata"]["checkout_intent_id"] == kwargs["metadata"]["checkout_intent_id"]
-        assert stripe_call.await_args.kwargs["subscription_data"]["trial_settings"] == {
-            "end_behavior": {"missing_payment_method": "cancel"}
-        }
-    else:
-        assert kwargs["metadata"]["trial_end_unix"] == "none"
-        assert "trial_settings" not in kwargs["subscription_data"]
+    assert kwargs["metadata"]["trial_end_unix"] == "none"
 
 
 @pytest.mark.asyncio
-async def test_checkout_does_not_create_session_when_trial_deadline_is_inside_stripe_minimum():
+async def test_checkout_does_not_create_session_just_before_local_trial_deadline():
     org_id = uuid.uuid4()
     class Conn:
         def transaction(self):
@@ -808,7 +796,7 @@ async def test_subscription_updated_never_extends_signup_trial_deadline(provider
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("stripe_created_session", [True, False])
-async def test_checkout_retry_reuses_frozen_trial_deadline_after_organization_changes(stripe_created_session):
+async def test_checkout_retry_keeps_explicit_paid_intent_when_trial_metadata_changes(stripe_created_session):
     org_id = uuid.uuid4()
     created_at = datetime(2026, 10, 1, 12, tzinfo=timezone.utc)
     current_time = [created_at]
@@ -828,6 +816,7 @@ async def test_checkout_retry_reuses_frozen_trial_deadline_after_organization_ch
                     "id": org_id,
                     "stripe_customer_id": "cus_test",
                     "trial_end": self.trial_end,
+                    "messages_used_this_period": 150,
                     "subscription_status": "trialing",
                 }
             if "request_key = $2" in query:
@@ -884,14 +873,14 @@ async def test_checkout_retry_reuses_frozen_trial_deadline_after_organization_ch
             now_provider=lambda: current_time[0],
         )
 
-    assert conn.intent["payload"]["trial_end_unix"] == int(original_trial_end.timestamp())
+    assert conn.intent["payload"]["trial_end_unix"] is None
     current_time[0] = created_at + timedelta(minutes=6)
     conn.trial_end = created_at + timedelta(days=7)
 
     async def replay_request(_method, **kwargs):
         if kwargs["idempotency_key"] in provider_idempotency_cache:
             return provider_idempotency_cache[kwargs["idempotency_key"]]
-        raise FakeStripeInvalidRequest("Stripe rejected trial_end below its 48-hour minimum")
+        raise FakeStripeInvalidRequest("Stripe rejected the frozen replay")
 
     retry = AsyncMock(side_effect=replay_request)
     if stripe_created_session:
@@ -903,7 +892,7 @@ async def test_checkout_retry_reuses_frozen_trial_deadline_after_organization_ch
         assert conn.intent["session_id"] == cached_session.id
     else:
         stripe.error = SimpleNamespace(InvalidRequestError=FakeStripeInvalidRequest)
-        with pytest.raises(FakeStripeInvalidRequest, match="48-hour minimum"):
+        with pytest.raises(FakeStripeInvalidRequest, match="frozen replay"):
             await create_durable_checkout(
                 repo, org_id, "checkout-retry-trial-001", payload, stripe, retry,
                 now_provider=lambda: current_time[0],
@@ -915,7 +904,7 @@ async def test_checkout_retry_reuses_frozen_trial_deadline_after_organization_ch
     retry.assert_awaited_once()
     assert retry.await_args.kwargs == first_attempt.await_args.kwargs
     assert retry.await_args.kwargs["idempotency_key"] == f"checkout:{conn.intent['id']}"
-    assert conn.intent["payload"]["trial_end_unix"] == int(original_trial_end.timestamp())
+    assert conn.intent["payload"]["trial_end_unix"] is None
 
 
 @pytest.mark.asyncio
@@ -1022,7 +1011,7 @@ async def test_checkout_fails_closed_if_organization_customer_changed_after_inte
     }
     frozen = {
         **payload,
-        "trial_end_unix": int((now + timedelta(days=7)).timestamp()),
+        "trial_end_unix": None,
         "checkout_intent_id": str(intent_id),
         "checkout_session_expires_at_unix": int((now + timedelta(hours=1)).timestamp()),
         "stripe_customer_id": "cus_original",
@@ -1089,6 +1078,7 @@ async def test_checkout_rejects_a_second_idempotency_key_while_first_intent_is_u
                     "stripe_customer_id": "cus_test",
                     "trial_end": trial_end,
                     "subscription_status": "trialing",
+                    "messages_used_this_period": 150,
                 }
             if "request_key = $2" in query:
                 return self.intent if self.intent and self.intent["request_key"] == args[1] else None
