@@ -3,6 +3,7 @@
 import asyncio
 import json
 from datetime import datetime, timedelta
+from uuid import NAMESPACE_URL, uuid5
 
 from fastapi import HTTPException
 
@@ -178,10 +179,9 @@ async def retire_stripe_trial(repo, org_id, request_key, stripe, stripe_call, cu
             if not canceled:
                 raise _requires_reconciliation()
             await conn.execute("""
-                INSERT INTO audit_log(organization_id, action, details)
-                SELECT $1::uuid, 'billing.stripe_trial_cancel_verified', $3::jsonb
-                WHERE NOT EXISTS (SELECT 1 FROM audit_log WHERE organization_id = $1::uuid
-                    AND action = 'billing.stripe_trial_cancel_verified' AND details->>'subscription_id' = $2)
-            """, str(org_id), subscription_id, json.dumps({
+                INSERT INTO audit_log(id, organization_id, action, details)
+                VALUES ($1, $2::uuid, 'billing.stripe_trial_cancel_verified', $3::jsonb)
+                ON CONFLICT (id) DO NOTHING
+            """, uuid5(NAMESPACE_URL, f"melpis:stripe:trial-canceled:{org_id}:{subscription_id}"), str(org_id), json.dumps({
                 "subscription_id": subscription_id, "canceled_at": subscription["canceled_at"],
             }))
