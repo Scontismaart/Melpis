@@ -1,0 +1,11 @@
+> Bozza italiana per revisione professionale. Verificare testo, traduzioni e canale effettivo prima della pubblicazione.
+
+# Informativa intelligenza artificiale Melpis
+
+> Stai interagendo con l’assistente automatico dell’attività. Usa l'intelligenza artificiale per rispondere alle domande e raccogliere le informazioni necessarie per le richieste amministrative. Le risposte possono contenere errori. Scrivi OPERATORE per richiedere l'intervento di una persona. Evita di condividere dati clinici o informazioni non necessarie.
+
+L'assistente aiuta a consultare le informazioni dell'attività, preparare risposte e raccogliere elementi per la gestione delle prenotazioni. Le proposte automatiche possono essere inesatte o incomplete. Una conversazione o proposta AI da sola non conferma una prenotazione. Il servizio comunica l'esito sulla base del percorso applicativo autorizzato e inoltra i casi previsti allo staff. È escluso l'uso per diagnosi, anamnesi, prescrizioni, referti, consigli clinici o decisioni mediche. Chiedere assistenza umana per richieste che non possono essere gestite in sicurezza.
+
+Quando una funzione è attiva, il modello può ricevere il messaggio pertinente, un contesto limitato, istruzioni dell'attività ed estratti documentali rilevanti. Sono applicabili limiti di finalità, minimizzazione e accesso. Melpis vieta l'addestramento sui dati dei clienti. L'uso di una specifica catena di fornitori resta soggetto alla verifica del trattamento, accordi, eventuali trasferimenti e limiti di conservazione e addestramento. L'[informativa privacy](Informativa-privacy.md) descrive i ruoli e i diritti e il [DPA](../dpa/DPA-whatsapp-ai-responder.md) disciplina i trattamenti affidati.
+
+La disclosure deve essere chiara, distinguibile e accessibile al più tardi alla prima interazione automatizzata pertinente. L'operatore del servizio verifica la resa nei canali e nelle cinque lingue supportate, il percorso di escalation, la localizzazione dei dati e la coerenza con i fornitori attivi. Per la revisione professionale valutare anche gli obblighi di identificazione degli output applicabili al caso. [AI Act, art. 50](https://eur-lex.europa.eu/eli/reg/2024/1689/2026-07-27/eng), [policy approvata](../../governance/privacy-data-governance-v1.0.md).

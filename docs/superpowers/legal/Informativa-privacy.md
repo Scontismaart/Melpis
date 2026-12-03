@@ -4,7 +4,7 @@
 > qualificato prima della pubblicazione. I segnaposto fra parentesi quadre
 > vanno compilati con i dati reali del Fornitore.
 
-# Informativa Privacy — WhatsApp AI Responder
+# Informativa Privacy — Melpis
 ## Informativa sui trattamenti per finalità proprie del Fornitore
 
 **Versione bozza 0.1 — ultimo aggiornamento {{LEGAL_DOCUMENT_EFFECTIVE_DATE}}**
@@ -15,7 +15,7 @@ Ai sensi degli artt. 13 e 14 del Regolamento (UE) 2016/679 ("GDPR"), il
 titolare del trattamento dei dati personali descritti nella presente
 informativa è {{LEGAL_ENTITY_NAME}}, con sede in
 {{LEGAL_ENTITY_REGISTERED_OFFICE}}, P.IVA {{LEGAL_ENTITY_VAT_NUMBER}},
-("Fornitore", "noi").
+("Fornitore", "noi"). Il recapito privacy previsto è privacy@melpis.it; il recapito verificato è {{LEGAL_PRIVACY_CONTACT_EMAIL}}. Se nominato, saranno indicati i riferimenti del DPO.
 
 ## 2. Ambito della presente informativa
 
@@ -56,13 +56,13 @@ funzioni attivate, come descritto nel DPA.
 ## 4. Fonti e finalità del trattamento
 
 I dati sono raccolti: (a) direttamente dall'utente alla registrazione; (b)
-generati durante l'uso del Servizio. Sono trattati per le seguenti finalità:
+generati durante l'uso del Servizio; (c) forniti dall'organizzazione che invita o gestisce il collaboratore; (d) ricevuti da fornitori attivati per autenticazione o pagamento. I dati richiesti per autenticazione, esecuzione contrattuale, sicurezza essenziale e fatturazione sono necessari all'uso della funzione pertinente. Il mancato conferimento può impedirne l'erogazione. Sono trattati per le seguenti finalità:
 
 | Base giuridica | Finalità |
 |---|---|
-| Esecuzione del contratto (art. 6.1(b) GDPR) | Erogazione del Servizio, gestione dell'account, assistenza |
-| Obbligo di legge (art. 6.1(c) GDPR) | Adempimenti contabili, fiscali e di fatturazione; sicurezza |
-| Legittimo interesse (art. 6.1(f) GDPR) | Prevenzione di frodi e abusi, sicurezza del Servizio, registri tecnici e di audit |
+| Esecuzione del contratto (art. 6.1(b) GDPR) | Erogazione del Servizio, gestione dell'account e assistenza quando l'interessato è parte del contratto, o misure precontrattuali da lui richieste |
+| Obbligo di legge (art. 6.1(c) GDPR) | Adempimenti contabili, fiscali e di fatturazione ove applicabili |
+| Legittimo interesse (art. 6.1(f) GDPR) | Prevenzione di frodi e abusi, sicurezza e registri pertinenti; gestione dei contatti del cliente professionale e degli accessi dei collaboratori, previa valutazione e documentazione del bilanciamento |
 
 ## 5. Conservazione
 
@@ -121,15 +121,14 @@ prima della pubblicazione.
 L'utente ha diritto di accesso, rettifica, cancellazione (oblio), limitazione
 del trattamento, portabilità e opposizione, nonché di proporre reclamo
 all'autorità di controllo competente (Garante per la protezione dei dati
-personali). I diritti possono essere esercitati tramite i canali di supporto
+personali). Quando il trattamento è basato sul consenso è possibile revocarlo senza effetti sulla liceità del trattamento precedente. I diritti possono essere esercitati tramite i canali di supporto
 del Servizio indicati in sede di sottoscrizione o scrivendo a
 {{LEGAL_PRIVACY_CONTACT_EMAIL}}.
 
 ## 8. Approfondimenti
 
 Per la disciplina completa del trattamento dei dati nell'ambito del Servizio,
-si rinvia ai [Termini di Servizio] e all'[Accordo sul Trattamento dei Dati
-(DPA)] del Fornitore.
+si rinvia ai [Termini di Servizio](ToS-whatsapp-ai-responder.md), al [DPA](../dpa/DPA-whatsapp-ai-responder.md), all'[informativa cookie](cookie-policy-v1.md) e all'[informativa AI](ai-disclosure-v1.md).
 
 Il Servizio non è destinato a diagnosi, anamnesi, prescrizioni, gestione di
 referti o decisioni mediche automatiche. Le funzioni per il settore medico o
@@ -137,3 +136,5 @@ dentistico sono limitate ad attività amministrative; l'attivazione reale del
 settore sanitario resta bloccata fino alla verifica dei requisiti specifici
 per i dati sanitari e del perimetro autorizzato. Messaggi clinici o urgenti
 devono essere indirizzati al percorso di escalation appropriato.
+
+I diritti relativi ai dati trattati per conto dell'attività cliente possono essere esercitati nei confronti di tale titolare; Melpis lo assiste secondo il DPA. Le informazioni sulle garanzie di trasferimento e una copia, nei limiti applicabili, sono richiedibili al contatto privacy. I destinatari possono comprendere, secondo finalità e servizi attivati, hosting, autenticazione, posta, canali di messaggistica, integrazioni, fornitori AI e pagamenti, oltre a professionisti autorizzati e autorità per richieste legittime. Il checkout ospitato raccoglie i dati di carta presso il relativo fornitore; Melpis riceve i riferimenti e gli esiti pertinenti alla fatturazione e riconciliazione.
