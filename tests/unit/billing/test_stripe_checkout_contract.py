@@ -36,6 +36,8 @@ class _CheckoutConnection:
         return None
 
     async def execute(self, query, *args):
+        if "SET payload = jsonb_set(payload, '{_session_dispatched}'" in query:
+            return "UPDATE 1"
         return "INSERT 0 1"
 
 
@@ -80,16 +82,16 @@ def _literal_values(annotation):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("subscription_status", "trial_offset", "expected_collection"),
+    ("subscription_status", "trial_offset", "used", "expected_collection"),
     [
-        ("trialing", timedelta(days=7), "if_required"),
-        ("active", timedelta(days=7), "always"),
-        ("trialing", timedelta(hours=-1), "always"),
+        ("trialing", timedelta(days=7), 150, "always"),
+        ("active", timedelta(days=7), 0, "always"),
+        ("trialing", timedelta(hours=-1), 0, "always"),
     ],
-    ids=["active-trial", "nontrial-with-stale-deadline", "expired-trial"],
+    ids=["exhausted-trial", "nontrial-with-stale-deadline", "expired-trial"],
 )
 async def test_durable_checkout_serializes_supported_payment_collection(
-    monkeypatch, subscription_status, trial_offset, expected_collection
+    monkeypatch, subscription_status, trial_offset, used, expected_collection
 ):
     payment_collection_type = stripe.checkout.Session.CreateParams.__annotations__[
         "payment_method_collection"
@@ -103,6 +105,7 @@ async def test_durable_checkout_serializes_supported_payment_collection(
         "id": org_id,
         "stripe_customer_id": "cus_test_contract",
         "subscription_status": subscription_status,
+        "messages_used_this_period": used,
         "trial_end": trial_end,
         "subscription_id": None,
     })
@@ -138,11 +141,5 @@ async def test_durable_checkout_serializes_supported_payment_collection(
 
     params = parse_qs(body)
     assert params["payment_method_collection"] == [expected_collection]
-    if expected_collection == "if_required":
-        assert params["subscription_data[trial_end]"] == [str(int(trial_end.timestamp()))]
-        assert params[
-            "subscription_data[trial_settings][end_behavior][missing_payment_method]"
-        ] == ["cancel"]
-    else:
-        assert "subscription_data[trial_end]" not in params
-        assert "subscription_data[trial_settings][end_behavior][missing_payment_method]" not in params
+    assert "subscription_data[trial_end]" not in params
+    assert "subscription_data[trial_settings][end_behavior][missing_payment_method]" not in params

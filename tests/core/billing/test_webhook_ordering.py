@@ -1,7 +1,7 @@
 import asyncio
 import json
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
@@ -16,6 +16,62 @@ PERIOD_START = 1_800_000_000
 PERIOD_END = PERIOD_START + 30 * 24 * 60 * 60
 
 
+@pytest.mark.parametrize("session_dispatched", [False, True])
+async def test_checkout_expiry_releases_only_proven_unsent_intents(repo, sample_org, session_dispatched):
+    from src.core.billing.checkout import create_durable_checkout
+
+    org_id = sample_org["id"]
+    clock = datetime.now(timezone.utc)
+    payload = {
+        "price_id": PRICE, "plan": "starter",
+        "success_url": "https://app.example.test/success",
+        "cancel_url": "https://app.example.test/cancel",
+    }
+    customer_create = object()
+    session_create = object()
+    stripe = SimpleNamespace(
+        Customer=SimpleNamespace(create=customer_create),
+        checkout=SimpleNamespace(Session=SimpleNamespace(create=session_create)),
+    )
+    provider_calls = []
+
+    async def failing_provider(method, **kwargs):
+        provider_calls.append(method)
+        if method is customer_create and session_dispatched:
+            return SimpleNamespace(id="cus_checkout_timeout")
+        raise TimeoutError
+
+    async def succeeding_provider(method, **kwargs):
+        provider_calls.append(method)
+        if method is customer_create:
+            return SimpleNamespace(id="cus_checkout_timeout")
+        return SimpleNamespace(id="cs_checkout_replacement", url="https://checkout.example.test/new")
+
+    with pytest.raises(TimeoutError):
+        await create_durable_checkout(
+            repo, org_id, "c04-timeout-original", payload, stripe, failing_provider, lambda: clock,
+        )
+    assert provider_calls == ([customer_create, session_create] if session_dispatched else [customer_create])
+    clock += timedelta(hours=2)
+    with pytest.raises(HTTPException, match="Checkout expired"):
+        await create_durable_checkout(
+            repo, org_id, "c04-timeout-original", payload, stripe, succeeding_provider, lambda: clock,
+        )
+    provider_calls.clear()
+    if session_dispatched:
+        with pytest.raises(HTTPException, match="Another checkout"):
+            await create_durable_checkout(
+                repo, org_id, "c04-timeout-replacement", payload, stripe, succeeding_provider, lambda: clock,
+            )
+        assert provider_calls == []
+    else:
+        result = await create_durable_checkout(
+            repo, org_id, "c04-timeout-replacement", payload, stripe, succeeding_provider, lambda: clock,
+        )
+        assert result["url"] == "https://checkout.example.test/new"
+        assert provider_calls == [customer_create, session_create]
+
+
 @pytest.fixture(autouse=True)
 def mapped_monthly_plan_price(monkeypatch):
     from src.core.billing import webhook_handler
@@ -23,6 +79,36 @@ def mapped_monthly_plan_price(monkeypatch):
 
     monkeypatch.setattr(PLANS["starter"], "stripe_price_id", PRICE)
     monkeypatch.setitem(webhook_handler.PRICE_TO_PLAN, PRICE, "starter")
+
+
+@pytest.mark.parametrize("with_metadata", [False, True])
+async def test_legacy_trial_invoice_does_not_authorize_an_automatic_conversion(repo, sample_org, with_metadata):
+    from src.core.billing.webhook_handler import handle_stripe_webhook
+
+    org_id = sample_org["id"]
+    await _bound_org(repo, org_id, used=150)
+    intent_id = uuid.uuid4()
+    frozen = {
+        "checkout_intent_id": str(intent_id), "trial_end_unix": PERIOD_START,
+        "stripe_customer_id": CUSTOMER, "_subscription_id": SUBSCRIPTION,
+        "_resolution": "completed", "_resolved": True,
+        "plan": "starter", "interval": "monthly", "price_id": PRICE,
+    }
+    await repo.pool.execute("""
+        INSERT INTO billing_checkout_intents(id, organization_id, request_key, payload_hash, payload,
+            session_id, expires_at) VALUES($1,$2,'older-stripe-trial','historical',$3::jsonb,'cs_old_trial',now())
+    """, intent_id, org_id, json.dumps(frozen))
+    # Audit is observational, including a same-tenant row matching the subscription.
+    await repo.pool.execute("""
+        INSERT INTO audit_log(organization_id, action, details)
+        VALUES($1,'billing.webhook.subscription_activated',$2::jsonb)
+    """, org_id, json.dumps({"subscription_id": SUBSCRIPTION}))
+    invoice = _paid_invoice("evt_legacy_automatic_conversion", 100, intent_id=intent_id if with_metadata else None)
+    with pytest.raises(HTTPException, match="requires explicit paid checkout reconciliation"):
+        await handle_stripe_webhook(invoice, repo, 7)
+    state = await repo.get_organization_billing(org_id)
+    assert state["subscription_status"] == "trialing"
+    assert state["messages_used_this_period"] == 150
 
 
 async def _bound_org(repo, org_id, *, status="trialing", cursor=0, event_id=None,
@@ -360,6 +446,7 @@ async def test_service_line_period_wins_over_invoice_usage_lookback(repo, sample
     await _bound_org(repo, sample_org["id"], status="past_due", cursor=520,
                      event_id="evt_prior_invoice", period_start=PERIOD_START,
                      period_end=PERIOD_END, used=8)
+    await repo.update_organization_billing(sample_org["id"], {"plan": "starter", "messages_limit": 500})
     event = _paid_invoice("evt_current_service_period", 521,
                           invoice_id="in_current_service_period")
     result = await handle_stripe_webhook(event, repo, 7)
@@ -929,18 +1016,30 @@ async def test_paid_history_prevents_provisional_reset_after_status_changes(
     assert not await _processed(repo, event["id"])
 
 
-async def test_bound_subscription_monthly_plan_change_keeps_original_intent_metadata(repo, sample_org, monkeypatch):
+@pytest.mark.parametrize("early", [False, True])
+async def test_bound_subscription_monthly_plan_change_keeps_original_intent_metadata(
+    repo, sample_org, monkeypatch, early,
+):
     from src.core.billing.plans import PLANS
     from src.core.billing.webhook_handler import handle_stripe_webhook
 
     monkeypatch.setattr(PLANS["pro"], "stripe_price_id", "price_monthly_upgrade")
     await _bound_org(repo, sample_org["id"], status="active", cursor=2100,
                      period_start=PERIOD_START, period_end=PERIOD_END, used=18)
+    await repo.update_organization_billing(sample_org["id"], {"plan": "starter", "messages_limit": 500})
     intent = await _seed_intent(repo, sample_org["id"], subscription=SUBSCRIPTION, resolution="completed")
     event = _paid_invoice("evt_monthly_plan_upgrade", 2101, invoice_id="in_monthly_upgrade",
-                          period_start=PERIOD_END, period_end=PERIOD_END + 30 * 86400,
+                          period_start=PERIOD_START if early else PERIOD_END,
+                          period_end=PERIOD_END if early else PERIOD_END + 30 * 86400,
                           price_id="price_monthly_upgrade", intent_id=intent, amount_paid=6900)
     event["data"]["object"]["lines"]["data"][0]["amount"] = 6900
+    if early:
+        before = await repo.get_organization_billing(sample_org["id"])
+        with pytest.raises(HTTPException, match="must cover a new paid period"):
+            await handle_stripe_webhook(event, repo, 7)
+        assert await repo.get_organization_billing(sample_org["id"]) == before
+        assert not await _processed(repo, event["id"])
+        return
     result = await handle_stripe_webhook(event, repo, 7)
     billing = await repo.get_organization_billing(sample_org["id"])
     assert result["action"] == "subscription_activated"

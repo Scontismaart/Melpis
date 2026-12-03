@@ -420,6 +420,9 @@
           const hasUsage = (trial || paidPeriod) && Number.isSafeInteger(used) && used >= 0
             && Number.isSafeInteger(limit) && limit > 0;
           const exhausted = hasUsage && used >= limit;
+          const trialDeadline = subscription.trial_end && Date.parse(subscription.trial_end);
+          const trialFinished = trial && (exhausted
+            || (Number.isFinite(trialDeadline) && trialDeadline <= Date.now()));
 
           if (usage) {
             usage.textContent = usageUnavailable();
@@ -462,12 +465,15 @@
               const button = document.createElement("button");
               button.type = "button";
               button.className = isCurrent ? "report-refresh" : (plan.popolare ? "review-analyze" : "report-refresh");
-              const canSelect = !isCurrent || state === "canceled";
+              const canSelect = !isCurrent || state === "canceled" || trialFinished;
               button.textContent = canSelect
                 ? (state === "canceled" ? `Riattiva ${plan.nome}` : `Passa a ${plan.nome}`)
                 : (state === "active" ? "Piano in uso" : "Piano associato");
               if (!canSelect) button.disabled = true;
-              else button.addEventListener("click", () => { void changePlan(plan.slug); });
+              else button.addEventListener("click", () => {
+                if (paidPeriod) void openBillingPortal();
+                else void changePlan(plan.slug);
+              });
               actions.appendChild(button);
               card.appendChild(actions);
               wrap.appendChild(card);
