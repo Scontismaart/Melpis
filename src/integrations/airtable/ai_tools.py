@@ -17,9 +17,9 @@ import logging
 import uuid
 from typing import Any
 
-from crewai.tools import BaseTool
 from pydantic import BaseModel, Field
 
+from src.core.crewai_runtime import BaseTool
 from src.integrations.airtable.ai_service import AirtableAIService
 from src.integrations.airtable.errors import (
     AirtableConfirmationRequiredError,

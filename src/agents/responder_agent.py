@@ -9,7 +9,7 @@ overengineering per questo step. Se in futuro servirà un secondo agente
 (es. per generare il riepilogo dashboard), si aggiunge come modulo a parte.
 """
 
-from crewai import Agent, Crew, Process, Task
+from src.core.crewai_runtime import Agent, Crew, Process, Task
 
 from src.agents.prompts import (
     costruisci_system_prompt,

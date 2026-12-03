@@ -2,7 +2,6 @@ from datetime import datetime
 from unittest.mock import patch
 
 import pytest
-from crewai import LLM
 
 from src.agents.report_agent import crea_report_agent
 from src.core.priorita import Priorita
@@ -14,6 +13,8 @@ from tests.provider_accounting_fakes import provider_context_stub
 def test_crea_report_agent_instrada_sul_task_report():
     """Audit: report_agent usava crea_llm() senza route_request finendo
     sul modello free; ora deve sempre passare task_type='report'."""
+    from crewai import LLM
+
     reale = LLM(model="openrouter/openai/gpt-4o-mini", api_key="sk-test")
 
     context = provider_context_stub(task_type="report")
