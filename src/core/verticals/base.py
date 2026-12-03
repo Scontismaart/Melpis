@@ -58,7 +58,7 @@ class BaseVerticalStrategy(ABC):
             "Quando i dati essenziali sono completi e registri la prenotazione, popola SEMPRE il campo 'prenotazione':\n"
             "- categoria: 'prenotazione'\n"
             "- prenotazione.nome_cliente: nome del cliente (stringa)\n"
-            "- prenotazione.telefono: numero di telefono del cliente se disponibile, altrimenti ''\n"
+            "- prenotazione.telefono: lascia sempre ''. Il recapito del mittente è gestito dall'applicazione.\n"
             "- prenotazione.data: data in formato YYYY-MM-DD (risolvi sempre le date relative come 'domani', 'stasera', 'giovedì' rispetto alla data odierna)\n"
             "- prenotazione.ora: ora in formato HH:MM (es. '20:00')\n"
             "- prenotazione.coperti: numero intero di persone/coperti/ospiti/pazienti (es. 1, 2, 4)\n"

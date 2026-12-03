@@ -190,4 +190,5 @@ def crea_crew(
         tasks=[task],
         process=Process.sequential,
         verbose=False,
+        tracing=False,
     )

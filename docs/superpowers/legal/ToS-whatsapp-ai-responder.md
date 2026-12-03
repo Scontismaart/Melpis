@@ -56,12 +56,29 @@ di parlare con un operatore umano ("OPERATORE").
 
 ## 4. Fatturazione e pagamenti
 
-4.1 Il Servizio è soggetto a canone, secondo i piani e le condizioni esposti
-in sede di sottoscrizione, fatturati tramite Stripe o altro processore di
-pagamento indicato all'Allegato B del DPA. `{{LEGAL_TERMS_REVIEW_APPROVAL}}`
+4.1 I piani mensili sono Essenziale (€29, 500 risposte AI), Crescita (€69,
+2.000 risposte AI) e Scala (€149, 10.000 risposte AI). Il prezzo finale e
+il trattamento fiscale applicabile sono indicati prima del pagamento. La
+sottoscrizione richiede conferma esplicita tramite Stripe Checkout.
+`{{LEGAL_TERMS_REVIEW_APPROVAL}}`
 
 4.2 Il mancato pagamento può comportare la sospensione del Servizio. Le
 condizioni di sospensione e disattivazione sono descritte all'Appendice 1.
+
+4.3 La prova gratuita termina al primo limite tra sette giorni e 150
+risposte AI. La prova non richiede una carta e non si converte
+automaticamente in un abbonamento a pagamento. Al termine restano
+accessibili la dashboard e le operazioni manuali autorizzate.
+
+4.4 Il passaggio a un piano superiore o inferiore decorre dal rinnovo
+mensile successivo, senza prorata o addebito immediato per il cambio. Il
+piano e la quota correnti restano fino alla fine del periodo pagato. Piano
+e quota nuovi si attivano dopo la verifica della fattura pagata del nuovo
+periodo, senza anticipare il reset dei contatori.
+
+4.5 La cancellazione ha effetto alla fine del periodo pagato. Non è
+previsto un rimborso automatico per il periodo residuo, fatti salvi gli
+obblighi applicabili.
 
 ## 5. Obblighi di conformità del Cliente
 
@@ -162,6 +179,7 @@ dati o all'esercizio dei diritti, è possibile contattarci a
 
 ## Allegato — DPA
 
-Il presente documento è integrato dall'Accordo sul Trattamento dei Dati
-(DPA) allegato, disponibile in `docs/superpowers/dpa/DPA-whatsapp-ai-responder.md`
-e servito dal Servizio alla rotta `/api/gdpr/dpa`.
+Quando Melpis tratta dati per conto del cliente si applica il DPA completato
+e approvato dalle parti, inclusi gli allegati e l'elenco dei sub-responsabili
+autorizzati. La rotta `/api/gdpr/dpa` offre un modello tecnico a scopo
+informativo. Il testo da revisionare è nella [bozza DPA](../dpa/DPA-whatsapp-ai-responder.md).

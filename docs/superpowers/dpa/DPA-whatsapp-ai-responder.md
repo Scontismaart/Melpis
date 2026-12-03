@@ -127,11 +127,9 @@ i) informare tempestivamente il Titolare qualora, a proprio giudizio,
 
 ## 6. Sub-responsabili e trasferimenti extra-UE
 
-6.1 L'**Allegato B** descrive le categorie e i fornitori candidati o
-effettivamente utilizzati per le funzioni attivate. La sua inclusione in
-questa bozza non costituisce attestazione che un fornitore sia già abilitato,
-contrattualizzato o verificato, né autorizzazione a trasferimenti non
-documentati. Prima di attivare un fornitore quale Sub-responsabile devono
+6.1 L'**Allegato B** identifica i sub-responsabili approvati per il trattamento
+affidato dal cliente. L'allegato di questa bozza è da completare con le sole
+righe applicabili del registro canonico. Prima di attivare un fornitore quale Sub-responsabile devono
 essere verificati il trattamento effettivo, il ruolo, l'accordo applicabile,
 le misure, le condizioni d'uso, la conservazione, gli eventuali upstream e
 la localizzazione dei dati. Solo dopo tale verifica si applicano la previa
@@ -324,22 +322,12 @@ indiscriminata di dati sanitari.
 
 ## Allegato B — Sub-responsabili
 
-| Fornitore | Funzione | Dati trattati | Sede / trasferimento extra-UE |
-|---|---|---|---|
-| Meta Platforms (WhatsApp Business API) | Candidato per invio/ricezione WhatsApp, se abilitato | Da confermare in base ai flussi effettivi; potenzialmente numero, contenuto e identificativi messaggio | Entità, paesi, condizioni, retention e trasferimenti da verificare |
-| Provider AI e upstream effettivamente selezionati | Candidati per generazione AI, se abilitati | Da confermare; potenzialmente prompt, testo messaggio, profilo attività ed estratti documentali | Provider, upstream, endpoint, retention, condizioni e trasferimenti da verificare |
-| Google (Business Profile, Calendar) | Integrazioni opzionali, se abilitate | Da confermare in base alle funzioni e ai dati sincronizzati effettivi | Entità, paesi, condizioni e trasferimenti da verificare |
-| Stripe | Pagamenti o abbonamenti, se abilitati | Flussi effettivi, categorie e dati della transazione da confermare; non presumere che un dato non transiti senza verifica | Entità, paesi, condizioni e trasferimenti da verificare |
-| Supabase e infrastruttura | Hosting/database/autenticazione, se effettivamente utilizzati | Da confermare per database, backup, log e servizi collegati | Progetto, regione, contratti, backup, subfornitori e trasferimenti da verificare |
-| Sentry | Monitoraggio errori, solo se configurato | Da confermare; verificare contenuto di tracce e regole di redazione | Attivazione, configurazione, paesi e trasferimenti da verificare |
-| Provider email, monitoraggio, backup e altri servizi tecnici | Solo se effettivamente configurati | Da censire secondo il flusso reale e il principio di minimizzazione | Identità, contratto, localizzazione, retention e trasferimenti da verificare |
-| Airtable, Softr e altre integrazioni opzionali | Solo se effettivamente attivate | Da censire per i dati realmente sincronizzati | Verifica completa prima dell'attivazione |
-
-L'Allegato B è un inventario da completare, non una dichiarazione che i
-fornitori elencati siano tutti attivi o già autorizzati. Nessuna regione,
-ubicazione o condizione contrattuale è considerata verificata sulla sola
-base di questa bozza. Un fornitore non verificato resta disabilitato o deve
-produrre un esito UNKNOWN/fail-closed quando necessario.
+Prima della sottoscrizione, completare l'allegato cliente dal
+[registro canonico](../../operations/c05-readiness-20261025.md#registro-canonico-dei-fornitori).
+Per ciascun sub-responsabile autorizzato indicare entità legale e servizio,
+finalità, dati affidati, luoghi di trattamento, garanzie di trasferimento e
+modalità di notifica delle modifiche. I trattamenti svolti da altri titolari
+hanno una base documentale distinta.
 
 ## Allegato C — Misure tecniche e organizzative (art. 32 GDPR)
 

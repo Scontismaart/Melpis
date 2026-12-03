@@ -388,6 +388,27 @@ def test_runtime_verifier_accepts_exact_reviewed_otel_versions(tmp_path, monkeyp
     module.verify_runtime(manifest_path)
 
 
+def test_melpis_initialization_disables_crewai_exporters():
+    script = r'''
+import os
+
+os.environ.pop("OTEL_SDK_DISABLED", None)
+os.environ.pop("CREWAI_DISABLE_TRACKING", None)
+os.environ["CREWAI_DISABLE_TELEMETRY"] = "false"
+
+import src
+
+assert os.environ["CREWAI_DISABLE_TELEMETRY"] == "true"
+
+from crewai.telemetry.telemetry import Telemetry
+from crewai_core.telemetry import Telemetry as CoreTelemetry
+
+assert not Telemetry().ready
+assert not CoreTelemetry().ready
+'''
+    subprocess.run([sys.executable, "-c", script], cwd=ROOT, check=True, timeout=60)
+
+
 def test_reviewed_otel_and_crewai_telemetry_run_offline_without_sensitive_header_logs():
     script = r'''
 import logging

@@ -79,8 +79,9 @@ Per i dati trattati per conto del Cliente si applicano le durate della policy
 standard V1 descritte nel DPA: contenuto conversazionale con disponibilità
 ordinaria massima di 60 giorni e rimozione dal database primario entro 90;
 stato conversazionale C2.4 per massimo 30 giorni dall'ultima attività
-pertinente; ricevute tecniche e dati di idempotenza per 90 giorni dalla
-conclusione della richiesta; prenotazioni e soggiorni conclusi per massimo
+pertinente; ricevute tecniche ordinarie per 90 giorni dalla conclusione
+verificata, con evidenze anti-replay e contabili disciplinate separatamente;
+prenotazioni e soggiorni conclusi per massimo
 12 mesi dalla conclusione. Le durate non attestano purge, propagazione ai
 fornitori o cancellazione dai backup già eseguiti. Per i backup la policy
 prevede cifratura, accesso amministrativo ristretto e conservazione massima
@@ -95,9 +96,10 @@ Alcuni fornitori possono operare come responsabili o sub-responsabili per
 specifiche attività; altri possono agire come titolari autonomi per proprie
 finalità, quali gestione dell'account, fatturazione o sicurezza. Il ruolo va
 determinato per ciascun trattamento in base alle attività reali e agli
-accordi applicabili. L'Allegato B del DPA è un inventario da verificare:
-include categorie di fornitori candidati o utilizzabili, ma non dichiara che
-siano tutti attivi, contrattualizzati o già autorizzati.
+accordi applicabili. L'Allegato B del DPA va compilato con i soli
+sub-responsabili effettivi approvati per il trattamento affidato.
+Il [registro preparatorio](../../operations/c05-readiness-20261025.md#registro-canonico-dei-fornitori)
+contiene le prove e i riscontri ancora necessari.
 
 Prima di abilitare un fornitore occorre verificare la sua identità, la
 funzione svolta, gli eventuali upstream, gli accordi, le misure, le

@@ -82,4 +82,5 @@ def crea_review_crew(
         tasks=[task],
         process=Process.sequential,
         verbose=False,
+        tracing=False,
     )

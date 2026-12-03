@@ -63,20 +63,11 @@ messages require appropriate human escalation.</p>
 </ul>
 
 <h2>4. Sub-processors</h2>
-<table border="1" cellpadding="8" cellspacing="0" style="border-collapse:collapse;width:100%">
-<tr><th>Sub-processor</th><th>Service</th><th>Data Location</th></tr>
-<tr><td>Meta Platforms (WhatsApp Business API)</td><td>Message delivery</td><td>USA — verify transfer mechanism</td></tr>
-<tr><td>Groq / provider LLM configurato</td><td>Generazione risposte AI</td><td>Ubicazione e meccanismo di trasferimento da verificare contrattualmente</td></tr>
-<tr><td>Google (Business Profile, Calendar)</td><td>Reviews, calendar sync</td><td>USA — verify transfer mechanism</td></tr>
-<tr><td>Stripe</td><td>Payment processing, subscriptions, booking deposits</td><td>USA/EU per Stripe configuration</td></tr>
-<tr><td>Supabase</td><td>Authentication, database hosting</td><td>Depends on the Supabase project region</td></tr>
-<tr><td>Sentry</td><td>Error monitoring (active only if configured)</td><td>USA/EU per configuration</td></tr>
-<tr><td>SMTP provider</td><td>Escalation and account-suspension email notifications</td><td>Per configured SMTP provider</td></tr>
-<tr><td>Airtable, Softr</td><td>GDPR deletion propagation only</td><td>To be verified</td></tr>
-</table>
-<p>Actual providers and upstreams, roles, locations, transfers, retention and
-no-training terms must be verified before activation. No signed agreement or
-completed transfer safeguard is certified by this template.</p>
+<p>The final agreement must include the approved sub-processor schedule for
+the services used to process the controller's data. The schedule identifies
+the legal entities, purposes, locations and transfer safeguards. Supplier
+roles, retention and model training terms must be verified before activation.
+This technical template does not certify any contract or transfer safeguard.</p>
 
 <h2>5. Data Retention</h2>
 <p>Product maxima and category-specific anchors are recorded in

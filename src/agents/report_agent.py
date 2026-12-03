@@ -55,4 +55,5 @@ def crea_report_crew(
         tasks=[task],
         process=Process.sequential,
         verbose=False,
+        tracing=False,
     )
