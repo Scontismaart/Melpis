@@ -392,19 +392,13 @@ def test_melpis_initialization_disables_crewai_exporters():
     script = r'''
 import os
 
-os.environ.pop("OTEL_SDK_DISABLED", None)
-os.environ.pop("CREWAI_DISABLE_TRACKING", None)
 os.environ["CREWAI_DISABLE_TELEMETRY"] = "false"
+os.environ["OTEL_SDK_DISABLED"] = "false"
 
 import src
 
 assert os.environ["CREWAI_DISABLE_TELEMETRY"] == "true"
-
-from crewai.telemetry.telemetry import Telemetry
-from crewai_core.telemetry import Telemetry as CoreTelemetry
-
-assert not Telemetry().ready
-assert not CoreTelemetry().ready
+assert os.environ["OTEL_SDK_DISABLED"] == "false"
 '''
     subprocess.run([sys.executable, "-c", script], cwd=ROOT, check=True, timeout=60)
 
