@@ -514,15 +514,15 @@ async def _lock_event_scope(conn, event, data):
     return org
 
 
-async def _subscription_has_paid_history(conn, org, subscription_id, *, exact=False):
+async def _subscription_has_paid_history(conn, org, subscription_id):
     # Legacy audit entries without a subscription cannot prove initialization
     # is safe. Reconcile rather than resetting a previously paid quota again.
     return bool(await conn.fetchval("""
         SELECT 1 FROM audit_log
         WHERE organization_id = $1::uuid AND action = 'billing.webhook.subscription_activated'
-          AND (details->>'subscription_id' = $2 OR (NOT $3::boolean AND details->>'subscription_id' IS NULL))
+          AND (details->>'subscription_id' = $2 OR details->>'subscription_id' IS NULL)
         LIMIT 1
-    """, str(org["id"]), subscription_id, exact))
+    """, str(org["id"]), subscription_id))
 
 
 async def _invoice_payment_recorded(conn, org, data):
@@ -917,8 +917,7 @@ async def _handle_invoice_paid(conn, repo, data, event_id, *, scope=None):
         "trial_end_unix" not in intent["payload"] or type(intent["payload"]["trial_end_unix"]) is int
     ):
         if intent["payload"].get("_paid_period_initialized") is not True:
-            if not await _subscription_has_paid_history(conn, org, data["subscription"], exact=True):
-                raise HTTPException(503, "Legacy Stripe trial invoice requires explicit paid checkout reconciliation")
+            raise HTTPException(503, "Legacy Stripe trial invoice requires explicit paid checkout reconciliation")
     elif intent is None:
         if await conn.fetchval("""
             SELECT EXISTS (SELECT 1 FROM billing_checkout_intents
@@ -926,8 +925,7 @@ async def _handle_invoice_paid(conn, repo, data, event_id, *, scope=None):
                   AND (NOT (payload ? 'trial_end_unix') OR jsonb_typeof(payload->'trial_end_unix') = 'number')
                   AND payload->'_paid_period_initialized' IS DISTINCT FROM 'true'::jsonb)
         """, str(org["id"]), data.get("subscription")):
-            if not await _subscription_has_paid_history(conn, org, data["subscription"], exact=True):
-                raise HTTPException(503, "Legacy Stripe trial invoice requires explicit paid checkout reconciliation")
+            raise HTTPException(503, "Legacy Stripe trial invoice requires explicit paid checkout reconciliation")
     service_line = _invoice_service_line(data)
     plan_slug = service_line[0]
     if intent is not None:

@@ -98,6 +98,11 @@ async def test_legacy_trial_invoice_does_not_authorize_an_automatic_conversion(r
         INSERT INTO billing_checkout_intents(id, organization_id, request_key, payload_hash, payload,
             session_id, expires_at) VALUES($1,$2,'older-stripe-trial','historical',$3::jsonb,'cs_old_trial',now())
     """, intent_id, org_id, json.dumps(frozen))
+    # Audit is observational, including a same-tenant row matching the subscription.
+    await repo.pool.execute("""
+        INSERT INTO audit_log(organization_id, action, details)
+        VALUES($1,'billing.webhook.subscription_activated',$2::jsonb)
+    """, org_id, json.dumps({"subscription_id": SUBSCRIPTION}))
     invoice = _paid_invoice("evt_legacy_automatic_conversion", 100, intent_id=intent_id if with_metadata else None)
     with pytest.raises(HTTPException, match="requires explicit paid checkout reconciliation"):
         await handle_stripe_webhook(invoice, repo, 7)

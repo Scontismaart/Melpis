@@ -3,7 +3,6 @@
 import asyncio
 import json
 from datetime import datetime, timedelta
-from uuid import NAMESPACE_URL, uuid5
 
 from fastapi import HTTPException
 
@@ -91,19 +90,14 @@ async def retire_stripe_trial(repo, org_id, request_key, stripe, stripe_call, cu
         frozen = intent["payload"]
         if isinstance(frozen, str):
             frozen = json.loads(frozen)
-        if frozen.get("_paid_period_initialized") is True or await conn.fetchval("""
-            SELECT EXISTS (SELECT 1 FROM audit_log
-                WHERE organization_id = $1::uuid AND action = 'billing.webhook.subscription_activated'
-                  AND details->>'subscription_id' = $2)
-        """, str(org_id), subscription_id):
+        if frozen.get("_paid_period_initialized") is True:
             if org["subscription_status"] == "canceled":
                 return
             raise _requires_reconciliation()
-        if await conn.fetchval("""
-            SELECT EXISTS (SELECT 1 FROM audit_log
-                WHERE organization_id = $1::uuid AND action = 'billing.stripe_trial_cancel_verified'
-                  AND details->>'subscription_id' = $2)
-        """, str(org_id), subscription_id):
+        verified_at = frozen.get("_trial_cancel_verified_at")
+        if type(verified_at) is int and verified_at > 0:
+            if org["subscription_status"] != "canceled":
+                raise _requires_reconciliation()
             return
         await _check_unused_checkout_key(conn, org_id, request_key)
     now = current_time()
@@ -178,10 +172,22 @@ async def retire_stripe_trial(repo, org_id, request_key, stripe, stripe_call, cu
             """, str(org_id), customer_id, subscription_id)
             if not canceled:
                 raise _requires_reconciliation()
+            marked = await conn.fetchval("""
+                UPDATE billing_checkout_intents
+                SET payload = jsonb_set(payload, '{_trial_cancel_verified_at}', to_jsonb($5::bigint))
+                WHERE id = $1 AND organization_id = $2::uuid
+                  AND payload->>'stripe_customer_id' = $3
+                  AND payload->>'_subscription_id' = $4
+                  AND payload->>'_resolution' = 'completed'
+                  AND payload->'_paid_period_initialized' IS DISTINCT FROM 'true'::jsonb
+                  AND NOT (payload ? '_trial_cancel_verified_at')
+                RETURNING id
+            """, intent["id"], str(org_id), customer_id, subscription_id, subscription["canceled_at"])
+            if not marked:
+                raise _requires_reconciliation()
             await conn.execute("""
-                INSERT INTO audit_log(id, organization_id, action, details)
-                VALUES ($1, $2::uuid, 'billing.stripe_trial_cancel_verified', $3::jsonb)
-                ON CONFLICT (id) DO NOTHING
-            """, uuid5(NAMESPACE_URL, f"melpis:stripe:trial-canceled:{org_id}:{subscription_id}"), str(org_id), json.dumps({
+                INSERT INTO audit_log(organization_id, action, details)
+                VALUES ($1::uuid, 'billing.stripe_trial_cancel_verified', $2::jsonb)
+            """, str(org_id), json.dumps({
                 "subscription_id": subscription_id, "canceled_at": subscription["canceled_at"],
             }))

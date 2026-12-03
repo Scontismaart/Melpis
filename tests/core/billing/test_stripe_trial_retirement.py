@@ -19,7 +19,7 @@ class StripeRecord(dict):
 
 @pytest.mark.parametrize("scenario", [
     "verified", "lost_response", "paid_invoice", "wrong_customer", "second_subscription",
-    "provider_changed", "too_close_to_trial_end", "canceled_paid", "used_key",
+    "provider_changed", "too_close_to_trial_end", "canceled_paid", "used_key", "audit_only",
 ])
 async def test_exhausted_bound_trial_checkout_keeps_one_customer_and_fails_closed(repo, sample_org, scenario):
     org_id = sample_org["id"]
@@ -30,7 +30,8 @@ async def test_exhausted_bound_trial_checkout_keeps_one_customer_and_fails_close
     customer_id, old_subscription, old_session = "cus_retirement_test", "sub_retirement_test", "cs_retirement_test"
     await repo.update_organization_billing(org_id, {
         "stripe_customer_id": customer_id, "subscription_id": old_subscription,
-        "subscription_status": "canceled" if scenario == "canceled_paid" else "trialing", "trial_end": trial_end,
+        "subscription_status": "canceled" if scenario in {"canceled_paid", "audit_only"} else "trialing",
+        "trial_end": trial_end,
         "messages_limit": 150, "messages_used_this_period": 150,
     })
     frozen = {
@@ -45,6 +46,12 @@ async def test_exhausted_bound_trial_checkout_keeps_one_customer_and_fails_close
             session_id, expires_at) VALUES($1,$2,$3,'historical',$4::jsonb,$5,now())
     """, intent_id, org_id, "explicit-paid-after-trial" if scenario == "used_key" else "older-trial-intent",
         json.dumps(frozen), old_session)
+    if scenario == "audit_only":
+        await repo.pool.execute("""
+            INSERT INTO audit_log(organization_id, action, details)
+            VALUES($1,'billing.stripe_trial_cancel_verified',$2::jsonb),
+                  ($1,'billing.webhook.subscription_activated',$2::jsonb)
+        """, org_id, json.dumps({"subscription_id": old_subscription}))
     stripe = SimpleNamespace(
         api_key="sk_test_synthetic",
         Subscription=SimpleNamespace(retrieve="get_sub", cancel="cancel", list="subscriptions"),
@@ -63,6 +70,8 @@ async def test_exhausted_bound_trial_checkout_keeps_one_customer_and_fails_close
         calls.append(method)
         if method == "get_sub":
             assert args == (old_subscription,)
+            if scenario == "audit_only":
+                raise TimeoutError
             if scenario == "provider_changed" and calls.count("get_sub") > 1:
                 return StripeRecord(subscription, status="active")
             return StripeRecord(subscription)
@@ -117,6 +126,10 @@ async def test_exhausted_bound_trial_checkout_keeps_one_customer_and_fails_close
         assert blocked.value.status_code == 503
         assert "create" not in calls
         state = await repo.get_organization_billing(org_id)
+        if scenario == "audit_only":
+            assert state["subscription_status"] == "canceled"
+            assert calls == ["get_sub"]
+            return
         assert state["subscription_status"] == "trialing"
         assert state["messages_used_this_period"] == 150
         if scenario != "lost_response":
@@ -135,3 +148,6 @@ async def test_exhausted_bound_trial_checkout_keeps_one_customer_and_fails_close
     assert await repo.pool.fetchval("""
         SELECT COUNT(*) FROM audit_log WHERE organization_id=$1 AND action='billing.stripe_trial_cancel_verified'
     """, org_id) == 1
+    assert int(await repo.pool.fetchval("""
+        SELECT payload->>'_trial_cancel_verified_at' FROM billing_checkout_intents WHERE id=$1 AND organization_id=$2
+    """, intent_id, org_id)) == subscription["canceled_at"]
