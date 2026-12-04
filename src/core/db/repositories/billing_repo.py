@@ -433,12 +433,11 @@ class BillingRepository(TenantScopedRepository):
             """SELECT EXISTS (
                  SELECT 1 FROM provider_attempt_evidence failure
                  JOIN provider_attempt_evidence dispatch
-                   ON dispatch.organization_id=failure.organization_id
-                  AND dispatch.attempt_id=failure.attempt_id
-                  AND dispatch.worker_id=failure.worker_id
+                  ON dispatch.worker_id=failure.worker_id
                   AND dispatch.lease_epoch=failure.lease_epoch
                   AND dispatch.event_type='dispatch_authorized'
                 WHERE failure.organization_id=$1 AND failure.attempt_id=$2
+                  AND dispatch.organization_id=$1 AND dispatch.attempt_id=$2
                   AND failure.event_type='provider_failure_uncertain'
                   AND failure.details->'provider_cost_conflict'='true'::jsonb
             )""", organization_id, attempt_id,
