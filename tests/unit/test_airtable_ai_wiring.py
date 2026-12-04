@@ -72,16 +72,18 @@ class TestToolThreading:
             tools=tools, provider_context=provider_context_stub(organization_id=ORG))
         assert not crew.agents[0].tools
 
-    def test_crea_crew_default_no_tools(self):
+    def test_crea_crew_default_no_tools_or_tracing(self, monkeypatch):
         from src.agents.responder_agent import crea_crew
         from src.models.schemas import MessaggioInput
 
+        monkeypatch.setenv("CREWAI_TRACING_ENABLED", "true")
         profilo = self._profilo()
         crew = crea_crew(
             profilo, MessaggioInput(testo="ciao", canale="whatsapp"),
             provider_context=provider_context_stub(organization_id=ORG),
         )
         assert not getattr(crew.agents[0], "tools", None)
+        assert crew.tracing is False
 
 
 class TestSelectGate:

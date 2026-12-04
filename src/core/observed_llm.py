@@ -11,12 +11,12 @@ import time
 from urllib.parse import urlsplit
 
 import httpx
-from crewai import BaseLLM
 from pydantic import BaseModel, PrivateAttr
 
 from src.core.ai_raw_transport import create_bounded_http_client
 from src.core.ai_providers import PROVIDERS
 from src.core.cost_policy import assert_model_allowed
+from src.core.crewai_runtime import BaseLLM
 from src.core.llm_client_policy import LLMClientPolicy
 from src.core.provider_accounting import (
     ProviderAccountingError,

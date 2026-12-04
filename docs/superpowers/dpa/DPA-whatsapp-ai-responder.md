@@ -10,8 +10,8 @@
 ## Allegato ai Termini di Servizio — Melpis
 
 **Ultimo aggiornamento:** {{LEGAL_DOCUMENT_EFFECTIVE_DATE}} — versione bozza 0.1
-**Titolare del trattamento (ai fini del presente Accordo):** il Cliente B2B
-che sottoscrive i Termini di Servizio ("Cliente" o "Titolare")
+**Titolare del trattamento (ai fini del presente Accordo):** il Cliente che agisce quale titolare e
+sottoscrive i Termini di Servizio ("Cliente" o "Titolare")
 **Responsabile del trattamento:** {{LEGAL_ENTITY_NAME}} ("noi",
 "Fornitore" o "Responsabile"), con sede in {{LEGAL_ENTITY_REGISTERED_OFFICE}},
 P.IVA {{LEGAL_ENTITY_VAT_NUMBER}}
@@ -127,11 +127,9 @@ i) informare tempestivamente il Titolare qualora, a proprio giudizio,
 
 ## 6. Sub-responsabili e trasferimenti extra-UE
 
-6.1 L'**Allegato B** descrive le categorie e i fornitori candidati o
-effettivamente utilizzati per le funzioni attivate. La sua inclusione in
-questa bozza non costituisce attestazione che un fornitore sia già abilitato,
-contrattualizzato o verificato, né autorizzazione a trasferimenti non
-documentati. Prima di attivare un fornitore quale Sub-responsabile devono
+6.1 L'**Allegato B** identifica i sub-responsabili approvati per il trattamento
+affidato dal cliente. L'allegato di questa bozza è da completare con le sole
+righe applicabili del registro canonico. Prima di attivare un fornitore quale Sub-responsabile devono
 essere verificati il trattamento effettivo, il ruolo, l'accordo applicabile,
 le misure, le condizioni d'uso, la conservazione, gli eventuali upstream e
 la localizzazione dei dati. Solo dopo tale verifica si applicano la previa
@@ -201,9 +199,11 @@ queste durate.
 |---|---|---|
 | Contenuto dei messaggi conversazionali | Disponibilità ordinaria massima di 60 giorni; rimozione dal database primario entro 90 giorni | La finestra fino a 90 giorni è un termine massimo di rimozione dal primario, non una promessa di cancellazione da copie di terzi. Non prolungare indiscriminatamente o indefinitamente il contenuto personale usando un'etichetta di audit. Eventuali documenti soggetti a uno specifico obbligo restano separati, limitati e motivati. |
 | Stato conversazionale strutturato C2.4 | Massimo 30 giorni dall'ultima attività pertinente | Eliminazione anticipata quando termina la finalità o quando è dovuta l'erasure. Non deve essere ricostruito automaticamente da copie obsolete. |
-| Ricevute tecniche e dati di idempotenza | 90 giorni dalla conclusione della richiesta | Conservare solo identificativi e prove strettamente necessari; distinguere eventuali dati personali da contabilità soggetta a un obbligo separato. Nessuna conservazione indefinita di contenuti personali come audit. |
+| Ricevute tecniche ordinarie | 90 giorni dalla conclusione verificata | Conservare solo identificativi e prove strettamente necessari. Distinguere la prova minima pseudonimizzata e la contabilità soggetta a un obbligo separato. Nessuna conservazione indefinita di contenuti personali come audit. |
 | Prenotazioni e soggiorni conclusi | Massimo 12 mesi dalla conclusione | L'archivio operativo non contiene testo conversazionale grezzo. Documenti soggetti a obblighi legali restano in categorie separate, limitate e motivate. Nessun periodo operativo autorizza conservazione indiscriminata di dati sanitari. |
 | Dati finanziari e documentazione obbligatoria | Durata prevista per la specifica categoria e il relativo obbligo documentato | Separazione tecnica dai dati conversazionali. Nessuna estensione generale dei termini; contatori e audit non autorizzano la conservazione indiscriminata di testo grezzo. Eventuali documenti obbligatori richiedono categoria, necessità e periodo specifici. |
+
+La prova minima pseudonimizzata anti-replay segue il perimetro separato della [#91 A3](https://github.com/Scontismaart/Melpis/issues/91). Conservazione estesa e ritiro richiedono la disposizione e le verifiche pertinenti. Nessuna durata estesa predefinita e nessun rinnovo automatico.
 
 9.2 **Richieste di cancellazione e cessazione.** Le richieste sono gestite
 secondo le funzionalità e le relazioni dati effettivamente verificate. La
@@ -303,7 +303,7 @@ WhatsApp; utenti dell'organizzazione del Titolare (staff).
 | Contenuto comunicazioni | testo messaggi, cronologia conversazione | Risposta alla richiesta e gestione della conversazione; disponibilità ordinaria massima 60 giorni e rimozione dal database primario entro 90 giorni |
 | Stato conversazionale C2.4 | dati strutturati strettamente necessari allo stato del flusso | Continuità operativa; massimo 30 giorni dall'ultima attività pertinente |
 | Prenotazioni e soggiorni | dati necessari alla prenotazione; evitare note libere non necessarie | Gestione della prenotazione; massimo 12 mesi dalla conclusione per l'archivio operativo |
-| Ricevute tecniche/idempotenza | identificativi e prove minime della richiesta | Affidabilità e prevenzione di duplicati; 90 giorni dalla conclusione della richiesta |
+| Ricevute tecniche ordinarie | identificativi necessari per la ricevuta | Affidabilità e idempotenza; 90 giorni dalla conclusione verificata |
 | Recensioni | autore, testo recensione, bozza di risposta AI | Gestione della reputazione, se la funzione è attivata; conservazione limitata alla finalità e alle policy applicabili |
 | Documenti caricati dal Titolare | contenuti forniti e rappresentazioni derivate, se utilizzate | Risposte basate sulle informazioni dell'attività; necessità, durata e cancellazione da definire nelle istruzioni e nel registro della funzione attivata |
 | Consensi e preferenze | stato e prove minime dell'evento | Applicazione delle preferenze e prova degli adempimenti; termini specifici da documentare senza trattenere contenuti conversazionali grezzi |
@@ -324,26 +324,16 @@ indiscriminata di dati sanitari.
 
 ## Allegato B — Sub-responsabili
 
-| Fornitore | Funzione | Dati trattati | Sede / trasferimento extra-UE |
-|---|---|---|---|
-| Meta Platforms (WhatsApp Business API) | Candidato per invio/ricezione WhatsApp, se abilitato | Da confermare in base ai flussi effettivi; potenzialmente numero, contenuto e identificativi messaggio | Entità, paesi, condizioni, retention e trasferimenti da verificare |
-| Provider AI e upstream effettivamente selezionati | Candidati per generazione AI, se abilitati | Da confermare; potenzialmente prompt, testo messaggio, profilo attività ed estratti documentali | Provider, upstream, endpoint, retention, condizioni e trasferimenti da verificare |
-| Google (Business Profile, Calendar) | Integrazioni opzionali, se abilitate | Da confermare in base alle funzioni e ai dati sincronizzati effettivi | Entità, paesi, condizioni e trasferimenti da verificare |
-| Stripe | Pagamenti o abbonamenti, se abilitati | Flussi effettivi, categorie e dati della transazione da confermare; non presumere che un dato non transiti senza verifica | Entità, paesi, condizioni e trasferimenti da verificare |
-| Supabase e infrastruttura | Hosting/database/autenticazione, se effettivamente utilizzati | Da confermare per database, backup, log e servizi collegati | Progetto, regione, contratti, backup, subfornitori e trasferimenti da verificare |
-| Sentry | Monitoraggio errori, solo se configurato | Da confermare; verificare contenuto di tracce e regole di redazione | Attivazione, configurazione, paesi e trasferimenti da verificare |
-| Provider email, monitoraggio, backup e altri servizi tecnici | Solo se effettivamente configurati | Da censire secondo il flusso reale e il principio di minimizzazione | Identità, contratto, localizzazione, retention e trasferimenti da verificare |
-| Airtable, Softr e altre integrazioni opzionali | Solo se effettivamente attivate | Da censire per i dati realmente sincronizzati | Verifica completa prima dell'attivazione |
-
-L'Allegato B è un inventario da completare, non una dichiarazione che i
-fornitori elencati siano tutti attivi o già autorizzati. Nessuna regione,
-ubicazione o condizione contrattuale è considerata verificata sulla sola
-base di questa bozza. Un fornitore non verificato resta disabilitato o deve
-produrre un esito UNKNOWN/fail-closed quando necessario.
+Prima della sottoscrizione, completare l'allegato cliente dal
+[registro canonico](../../operations/c05-readiness-20261025.md#registro-canonico-dei-fornitori).
+Per ciascun sub-responsabile autorizzato indicare entità legale e servizio,
+finalità, dati affidati, luoghi di trattamento, garanzie di trasferimento e
+modalità di notifica delle modifiche. I trattamenti svolti da altri titolari
+hanno una base documentale distinta.
 
 ## Allegato C — Misure tecniche e organizzative (art. 32 GDPR)
 
-**Misure attive:**
+**Misure software da verificare nella configurazione effettiva:**
 
 - Cifratura a riposo (AES-128/Fernet) delle credenziali e dei token di
   integrazione (WhatsApp, Google OAuth).
@@ -381,3 +371,7 @@ produrre un esito UNKNOWN/fail-closed quando necessario.
 
 Il Responsabile si impegna ad aggiornare il presente Allegato in caso di
 modifiche sostanziali alle misure di sicurezza adottate.
+
+## Allegato D — Perimetro amministrativo sanitario
+
+Applicabile soltanto dopo autorizzazione, certificazione specifica e conferma delle istruzioni del titolare. L'allegato cliente associa alle attività ammesse i dati amministrativi strettamente necessari, le finalità e i ruoli, le condizioni di liceità applicabili, i soggetti tenuti alla riservatezza, il percorso di escalation, le garanzie dei destinatari e il termine per categoria. Rientrano potenzialmente contatto, servizio amministrativo, slot e professionista. Anche questi dati possono rivelare la salute. Resta esclusa la raccolta di note cliniche, diagnosi, anamnesi, prescrizioni, referti e decisioni mediche automatizzate. Il titolare valuta il rischio, applica la DPIA quando dovuta e istruisce sui dati incidentali e sui relativi diritti. In caso di classificazione incerta si usa il percorso restrittivo già previsto. Il presente allegato non abilita l'integrazione e non sostituisce le protezioni tecniche.

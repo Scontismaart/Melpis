@@ -1,4 +1,4 @@
-from crewai import Agent, Task, Crew, Process
+from src.core.crewai_runtime import Agent, Task, Crew, Process
 
 from src.core.llm_config import LLMRouteRequest, crea_llm
 from src.agents.prompts_report import (
@@ -55,4 +55,5 @@ def crea_report_crew(
         tasks=[task],
         process=Process.sequential,
         verbose=False,
+        tracing=False,
     )

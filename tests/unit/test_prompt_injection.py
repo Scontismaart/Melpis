@@ -50,13 +50,17 @@ class TestPromptDelimitationStructure:
         assert "</customer_input>" not in prompt
         assert "<system>" not in prompt
         assert "\\u003c/customer_input\\u003e" in prompt
+        assert msg.telefono_mittente not in prompt
         payload = json.loads(prompt.splitlines()[-1])
         assert payload == {
             "customer_message": msg.testo,
             "channel": "whatsapp",
             "received_at_local": "2026-10-20T18:45:00",
-            "sender_phone": "+393330001122",
+            "sender_phone_available": True,
         }
+        msg.telefono_mittente = " "
+        payload = json.loads(costruisci_user_prompt(msg).splitlines()[-1])
+        assert payload["sender_phone_available"] is False
 
     def test_system_prompt_contains_mandatory_security_rules(self, sample_profilo):
         system_prompt = costruisci_system_prompt(sample_profilo)

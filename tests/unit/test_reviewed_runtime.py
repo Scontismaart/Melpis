@@ -388,6 +388,50 @@ def test_runtime_verifier_accepts_exact_reviewed_otel_versions(tmp_path, monkeyp
     module.verify_runtime(manifest_path)
 
 
+def test_melpis_disables_crewai_exporters_and_trace_consent(tmp_path):
+    settings = tmp_path / ".crewai_user.json"
+    original = '{"trace_consent": true, "first_execution_done": false, "marker": "unchanged"}'
+    settings.write_text(original, encoding="utf-8")
+    script = r'''
+import os
+from pathlib import Path
+import sys
+
+from crewai_core import user_data
+
+user_data._user_data_file = lambda: Path(sys.argv[1])
+os.environ["CREWAI_DISABLE_TELEMETRY"] = "false"
+os.environ["CREWAI_TRACING_ENABLED"] = "true"
+os.environ["OTEL_SDK_DISABLED"] = "false"
+os.environ.pop("CREWAI_TESTING", None)
+
+import src.core.crewai_runtime
+
+assert os.environ["CREWAI_DISABLE_TELEMETRY"] == "true"
+assert os.environ["CREWAI_TRACING_ENABLED"] == "false"
+assert os.environ["OTEL_SDK_DISABLED"] == "false"
+
+from crewai.events.event_bus import crewai_event_bus
+from crewai.events.listeners.tracing.trace_listener import TraceCollectionListener
+from crewai.events.listeners.tracing.utils import (
+    should_auto_collect_first_time_traces, should_enable_tracing,
+)
+from crewai.telemetry.telemetry import Telemetry
+from crewai_core.telemetry import Telemetry as CoreTelemetry
+
+assert not should_enable_tracing()
+assert not should_auto_collect_first_time_traces()
+listener = TraceCollectionListener()
+listener.setup_listeners(crewai_event_bus)
+assert not listener._listeners_setup
+assert not Telemetry().ready
+assert not CoreTelemetry().ready
+assert user_data._load_user_data()["trace_consent"] is True
+'''
+    subprocess.run([sys.executable, "-c", script, str(settings)], cwd=ROOT, check=True, timeout=120)
+    assert settings.read_text(encoding="utf-8") == original
+
+
 def test_reviewed_otel_and_crewai_telemetry_run_offline_without_sensitive_header_logs():
     script = r'''
 import logging

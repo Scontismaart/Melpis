@@ -107,20 +107,14 @@ class TestDPA:
         resp = await async_client.get("/api/gdpr/dpa")
         assert resp.status_code == 200
 
-    async def test_dpa_subprocessors_aligned_with_annex_b(self, async_client):
+    async def test_dpa_requires_the_approved_subprocessor_schedule(self, async_client):
         resp = await async_client.get("/api/gdpr/dpa")
         assert resp.status_code == 200
         text = resp.text
-        assert "Neon" not in text
-        assert "OpenRouter" not in text
-        assert "Supabase" in text
-        assert "Meta Platforms (WhatsApp Business API)" in text
-        assert "Groq / provider LLM configurato" in text
-        assert "Google (Business Profile, Calendar)" in text
-        assert "Stripe" in text
-        assert "Sentry" in text
-        assert "SMTP provider" in text
-        assert "Airtable, Softr" in text
+        assert "approved sub-processor schedule" in text
+        assert "does not certify any contract or transfer safeguard" in text
+        assert "Airtable, Softr" not in text
+        assert "<th>Data Location</th>" not in text
 
     async def test_dpa_retention_matches_real_policy(self, async_client):
         resp = await async_client.get("/api/gdpr/dpa")
