@@ -5,6 +5,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -224,11 +225,15 @@ def test_provider_recovery_route_requires_mfa_before_repository_access(monkeypat
     assert billing_repo.recovery_calls == []
 
 
-def test_provider_recovery_route_verifies_openrouter_generation_server_side(monkeypatch):
+@pytest.mark.parametrize("rotated_key", [False, True])
+def test_provider_recovery_route_verifies_openrouter_generation_server_side(monkeypatch, rotated_key):
+    from src.core.provider_evidence import openrouter_key_binding
+
     attempt_id = uuid.uuid4()
     generation_id = "gen-route-verification-001"
     created_at = datetime.now(timezone.utc)
     client, active_user, billing_repo, app = _client(monkeypatch)
+    test_key = "synthetic-test-key-not-a-secret"
     billing_repo.recovery_result = {
         "state": "lookup_required", "attempt_id": attempt_id,
         "generation_id": generation_id,
@@ -236,10 +241,17 @@ def test_provider_recovery_route_verifies_openrouter_generation_server_side(monk
         "attempt_created_at": created_at,
         "provider_request_id": None,
         "recovery_worker_id": uuid.uuid4(), "lease_epoch": 2,
+        "free_route": {
+            "model": "xingchen-agi/xing4.0-29b-a4b:free", "upstream": "example/fp8",
+            "provider_name": "Synthetic Upstream", "gateway": "https://openrouter.ai/api/v1",
+            "max_cost_usd": "0", "key_binding": openrouter_key_binding(test_key, attempt_id),
+            "reasoning_required": False,
+        },
     }
     payload = {"data": {
         "id": generation_id, "external_user": str(attempt_id),
         "model": "xingchen-agi/xing4.0-29b-a4b:free",
+        "provider_name": "Synthetic Upstream", "is_byok": False,
         "created_at": created_at.isoformat(), "finish_reason": "stop",
         "native_tokens_prompt": 13, "native_tokens_completion": 5,
         "latency": 0.4, "total_cost": 0.0,
@@ -252,12 +264,17 @@ def test_provider_recovery_route_verifies_openrouter_generation_server_side(monk
 
     from src.core import provider_recovery
     monkeypatch.setattr(provider_recovery, "fetch_openrouter_generation", fetcher)
-    monkeypatch.setenv("OPENROUTER_API_KEY", "synthetic-test-key-not-a-secret")
+    monkeypatch.setenv("OPENROUTER_API_KEY", test_key + ("-rotated" if rotated_key else ""))
 
     response = client.post(
         f"/api/billing/provider-attempts/{attempt_id}/recover",
     )
 
+    if rotated_key:
+        assert response.status_code == 503
+        assert not fetches
+        assert not billing_repo.finalized
+        return
     assert response.status_code == 200, response.text
     assert response.json() == {"state": "verified", "provider": "openrouter"}
     assert fetches == [("synthetic-test-key-not-a-secret", generation_id)]

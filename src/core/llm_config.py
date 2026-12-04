@@ -47,17 +47,22 @@ def ai_configuration_status() -> dict[str, str]:
     try:
         assert_model_allowed(model)
         provider = provider_for_model(model, os.getenv("AI_PROVIDER", "").strip().lower())
-        if free_only() and (provider.name not in {"groq", "openrouter"} or os.getenv("AI_BASE_URL", "").strip()):
+        free_profile = free_only()
+        openrouter_free = provider.name == "openrouter" and (free_profile or model.endswith(":free"))
+        if free_profile and (provider.name not in {"groq", "openrouter"} or os.getenv("AI_BASE_URL", "").strip()):
             raise RuntimeError("Budget EUR 0: provider o endpoint non autorizzato")
         key_env = provider.key_env
-        if provider.name == "openai_compatible" or (os.getenv("AI_PROVIDER") and not free_only()):
+        if provider.name == "openai_compatible" or (os.getenv("AI_PROVIDER") and not free_profile and not openrouter_free):
             key_env = "AI_API_KEY" if os.getenv("AI_API_KEY", "").strip() else provider.key_env
         key = os.getenv(key_env, "").strip()
         if not key:
             return {"status": "non_configurato", "provider": provider.name, "model": model, "reason": f"{key_env} mancante"}
         if provider.requires_base_url and not os.getenv("AI_BASE_URL", "").strip():
             return {"status": "non_configurato", "provider": provider.name, "model": model, "reason": "AI_BASE_URL mancante"}
-        approved_upstream = configured_openrouter_upstream() if provider.name == "openrouter" else None
+        approved_upstream = (
+            configured_openrouter_upstream(required=openrouter_free)
+            if provider.name == "openrouter" else None
+        )
         provider.client_params(
             model, key, os.getenv("AI_BASE_URL", "").strip() or None, approved_upstream=approved_upstream,
         )

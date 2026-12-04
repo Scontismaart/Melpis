@@ -12,10 +12,19 @@ import re
 import threading
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from decimal import Decimal
 from uuid import UUID, uuid4
 
 from src.core.billing.suspension import AIGenerationBlocked, assert_ai_generation_allowed
 from src.core.ai_providers import PROVIDERS
+from src.core.provider_evidence import (
+    openrouter_cost_contract_required,
+    openrouter_key_binding,
+    openrouter_route_sha256,
+    parse_provider_usd,
+    safe_provider_generation_id,
+    verified_free_route,
+)
 
 _ISSUER = object()
 _ATTEMPT = "system.provider_attempt"
@@ -79,6 +88,7 @@ class ProviderAttempt:
     worker_id: UUID
     lease_epoch: int
     _issuer: object
+    route_sha256: str | None = None
 
     def __repr__(self):
         return "ProviderAttempt(<internal>)"
@@ -93,6 +103,9 @@ class RawProviderUsage:
     prompt_tokens: int
     completion_tokens: int
     total_tokens: int
+    provider_name: str | None = None
+    provider_cost_usd: Decimal | None = None
+    reasoning_tokens: int | None = None
 
     def __post_init__(self):
         values = (self.prompt_tokens, self.completion_tokens, self.total_tokens)
@@ -100,6 +113,16 @@ class RawProviderUsage:
                 or any(type(value) is not int or not 0 <= value <= 10_000_000 for value in values)
                 or self.total_tokens != self.prompt_tokens + self.completion_tokens):
             _deny()
+        if self.reasoning_tokens is not None and (
+            type(self.reasoning_tokens) is not int
+            or not 0 <= self.reasoning_tokens <= self.completion_tokens
+        ):
+            _deny()
+        if self.provider_cost_usd is not None:
+            try:
+                parse_provider_usd(self.provider_cost_usd)
+            except ValueError:
+                _deny()
 
 
 class ProviderAccountingContext:
@@ -442,7 +465,8 @@ class ProviderAccountingContext:
             _deny()
         return self._authorize_billing(dict(row), inbound_message, simulation_reservation)
 
-    async def begin(self, provider: str, model: str, reason: str) -> ProviderAttempt:
+    async def begin(self, provider: str, model: str, reason: str, *,
+                    free_route=None, openrouter_api_key: str | None = None) -> ProviderAttempt:
         if (provider not in PROVIDERS or type(model) is not str or not model or len(model) > 256
                 or type(reason) is not str or not reason or len(reason) > 128):
             _deny()
@@ -469,6 +493,22 @@ class ProviderAccountingContext:
             "application_outcome": None,
             "failure_code": None,
         }
+        route_sha256 = None
+        if openrouter_cost_contract_required(metadata):
+            from src.core.cost_policy import FreeOpenRouterRoute
+
+            if (type(free_route) is not FreeOpenRouterRoute
+                    or type(openrouter_api_key) is not str or len(openrouter_api_key) < 16):
+                _deny()
+            metadata["openrouter_free_route"] = {
+                **free_route.metadata(), "key_binding": openrouter_key_binding(openrouter_api_key, attempt_id),
+            }
+            route = verified_free_route(metadata)
+            if route is None:
+                _deny()
+            route_sha256 = openrouter_route_sha256(route)
+        elif free_route is not None or openrouter_api_key is not None:
+            _deny()
         deadline = self._loop.time() + _ADMISSION_WAIT_SECONDS
         while True:
             self.assert_http_admission()
@@ -505,7 +545,7 @@ class ProviderAccountingContext:
                 _deny()
             if not wait_for_in_flight:
                 return ProviderAttempt(
-                    self.execution_id, attempt_id, provider, model, worker_id, 1, _ISSUER,
+                    self.execution_id, attempt_id, provider, model, worker_id, 1, _ISSUER, route_sha256,
                 )
             if self._loop.time() >= deadline:
                 _deny()
@@ -540,6 +580,17 @@ class ProviderAccountingContext:
                 "SELECT id FROM organizations WHERE id=$1 FOR UPDATE", self.organization_id,
             ) is None:
                 _deny()
+            details = {}
+            if attempt.route_sha256 is not None:
+                data = await conn.fetchval(
+                    """SELECT metadata FROM usage_events
+                         WHERE organization_id=$1 AND id=$2 AND event_type=$3 FOR UPDATE""",
+                    self.organization_id, attempt.attempt_id, _ATTEMPT,
+                )
+                route = verified_free_route(_object(data)) if data is not None else None
+                if route is None or openrouter_route_sha256(route) != attempt.route_sha256:
+                    _deny()
+                details["openrouter_route_sha256"] = attempt.route_sha256
             row = await conn.fetchrow(
                 """UPDATE provider_attempt_runtime
                       SET dispatch_state='dispatching',updated_at=now()
@@ -553,7 +604,7 @@ class ProviderAccountingContext:
                 _deny()
             await self._append_evidence(
                 conn, attempt.attempt_id, attempt.worker_id, attempt.lease_epoch,
-                "dispatch_authorized", {},
+                "dispatch_authorized", details,
             )
 
     async def fail_before_dispatch(self, attempt: ProviderAttempt, failure_code: str,
@@ -686,7 +737,10 @@ class ProviderAccountingContext:
                 or (provider_generation_id is not None
                     and not safe_provider_generation_id(provider_generation_id))):
             _deny()
-        cost = stima_costo_eur(attempt.model, usage.prompt_tokens, usage.completion_tokens)
+        requires_zero = attempt.provider == "openrouter" and attempt.model.endswith(":free")
+        cost = None if requires_zero else stima_costo_eur(
+            attempt.model, usage.prompt_tokens, usage.completion_tokens,
+        )
         expected = {
             "outcome": "response_received" if output_valid else "invalid_response",
             "accounting_status": "recorded" if cost is not None else "unresolved",
@@ -733,10 +787,45 @@ class ProviderAccountingContext:
                     or metadata.get("task_type") != self.task_type
                     or metadata.get("context") != self.context):
                 _deny()
+            if ((provider_request_id is not None and lease["provider_request_id"] is not None
+                 and provider_request_id != lease["provider_request_id"])
+                    or (provider_generation_id is not None and lease["generation_id"] is not None
+                        and provider_generation_id != lease["generation_id"])):
+                _deny()
             provider_request_id = provider_request_id or lease["provider_request_id"]
             provider_generation_id = provider_generation_id or lease["generation_id"]
             expected["provider_request_id"] = provider_request_id
             expected["provider_generation_id"] = provider_generation_id
+            free_contract = openrouter_cost_contract_required(metadata)
+            provider_observation = {}
+            if free_contract:
+                route = verified_free_route(metadata)
+                amount = usage.provider_cost_usd
+                provider_observation = {
+                    "provider_cost_usd": (None if amount is None else
+                                          ("0" if amount == 0 else format(amount, "f"))),
+                    "provider_cost_conflict": amount is not None and amount != 0,
+                    "reasoning_tokens": usage.reasoning_tokens,
+                }
+                if route is not None and usage.provider_name == route["provider_name"]:
+                    provider_observation["provider_name"] = route["provider_name"]
+                if (route is None or openrouter_route_sha256(route) != attempt.route_sha256
+                        or usage.actual_model != route["model"]
+                        or "provider_name" not in provider_observation
+                        or not safe_provider_generation_id(provider_generation_id)
+                        or (route["reasoning_required"] and usage.reasoning_tokens is None)
+                        or amount is None or amount != 0
+                        or metadata.get("provider_cost_conflict") is True):
+                    await self._record_uncertain(
+                        conn, attempt, metadata, lease, "invalid_usage", latency_ms,
+                        usage.actual_model, True, provider_request_id, provider_generation_id,
+                        provider_observation,
+                    )
+                    return False
+                expected.update(provider_observation)
+                cost = 0.0
+                expected.update(accounting_status="recorded", estimated_cost_eur=cost,
+                                failure_code=None if output_valid else "invalid_content")
             if metadata.get("accounting_status") == "recorded":
                 if any(metadata.get(key) != value for key, value in expected.items()):
                     _deny()
@@ -754,11 +843,14 @@ class ProviderAccountingContext:
                 "provider_generation_id": provider_generation_id,
                 "provider_request_id": provider_request_id,
             }
+            evidence.update(provider_observation)
             prior_dispatch = await conn.fetchval(
                 """SELECT EXISTS(SELECT 1 FROM provider_attempt_evidence
                      WHERE organization_id=$1 AND attempt_id=$2 AND worker_id=$3
-                       AND lease_epoch=$4 AND event_type='dispatch_authorized')""",
+                       AND lease_epoch=$4 AND event_type='dispatch_authorized'
+                       AND (details->>'openrouter_route_sha256') IS NOT DISTINCT FROM $5)""",
                 self.organization_id, attempt.attempt_id, attempt.worker_id, attempt.lease_epoch,
+                attempt.route_sha256,
             )
             if not prior_dispatch:
                 _deny()
@@ -834,7 +926,8 @@ class ProviderAccountingContext:
     async def fail(self, attempt: ProviderAttempt, outcome: str, latency_ms: int,
                    actual_model: str | None = None, usage_present: bool | None = None,
                    *, provider_request_id: str | None = None,
-                   provider_generation_id: str | None = None):
+                   provider_generation_id: str | None = None,
+                   provider_cost_usd: Decimal | None = None):
         from src.core.provider_evidence import safe_provider_generation_id, safe_provider_request_id
 
         self._validate_attempt(attempt)
@@ -871,68 +964,128 @@ class ProviderAccountingContext:
                     or metadata.get("requested_model") != attempt.model
                     or metadata.get("accounting_status") not in {"unresolved", "recorded"}):
                 _deny()
-            # A connection can report an error after the commit reached PostgreSQL.
-            # In that case a repeated failure finalizer must preserve the success.
-            if metadata.get("accounting_status") in {"recorded", "resolved"}:
-                return
             provider_request_id = provider_request_id or lease["provider_request_id"]
             provider_generation_id = provider_generation_id or lease["generation_id"]
-            expected = {
-                "outcome": outcome, "latency_ms": latency_ms, "failure_code": outcome,
-                "actual_model": actual_model, "usage_present": usage_present,
-                "provider_request_id": provider_request_id,
-                "provider_generation_id": provider_generation_id,
-                "dispatch_state": "uncertain",
-            }
-            authorized = await conn.fetchval(
-                """SELECT EXISTS(SELECT 1 FROM provider_attempt_evidence
-                     WHERE organization_id=$1 AND attempt_id=$2 AND worker_id=$3
-                       AND lease_epoch=$4 AND event_type='dispatch_authorized')""",
+            observation = {}
+            if provider_cost_usd is not None:
+                if not openrouter_cost_contract_required(metadata):
+                    _deny()
+                try:
+                    amount = parse_provider_usd(provider_cost_usd)
+                except ValueError:
+                    _deny()
+                observation = {"provider_cost_usd": "0" if amount == 0 else format(amount, "f"),
+                               "provider_cost_conflict": amount != 0}
+            # A retry may be observing a commit that reached PostgreSQL despite
+            # a connection failure. Preserve a new cost conflict separately.
+            if (metadata.get("accounting_status") == "recorded"
+                    and observation.get("provider_cost_conflict") is not True):
+                return
+            await self._record_uncertain(
+                conn, attempt, metadata, lease, outcome, latency_ms, actual_model, usage_present,
+                provider_request_id, provider_generation_id, observation,
+            )
+
+    async def _record_uncertain(
+        self, conn, attempt, metadata, lease, outcome, latency_ms, actual_model, usage_present,
+        provider_request_id, provider_generation_id, observation,
+    ):
+        expected = {
+            "outcome": outcome, "latency_ms": latency_ms, "failure_code": outcome,
+            "actual_model": actual_model, "usage_present": usage_present,
+            "provider_request_id": provider_request_id,
+            "provider_generation_id": provider_generation_id,
+            "dispatch_state": "uncertain",
+            **observation,
+        }
+        authorized = await conn.fetchval(
+            """SELECT EXISTS(SELECT 1 FROM provider_attempt_evidence
+                 WHERE organization_id=$1 AND attempt_id=$2 AND worker_id=$3
+                   AND lease_epoch=$4 AND event_type='dispatch_authorized')""",
+            self.organization_id, attempt.attempt_id, attempt.worker_id, attempt.lease_epoch,
+        )
+        if not authorized:
+            _deny()
+        terminal = metadata.get("accounting_status") != "unresolved"
+        if terminal and observation.get("provider_cost_conflict") is not True:
+            return
+        if terminal:
+            route = verified_free_route(metadata)
+            if (route is None or metadata.get("accounting_status") != "recorded"
+                    or not safe_provider_generation_id(provider_generation_id)
+                    or lease["generation_id"] != provider_generation_id
+                    or not await conn.fetchval(
+                        """SELECT EXISTS(SELECT 1 FROM provider_attempt_evidence
+                             WHERE organization_id=$1 AND attempt_id=$2 AND worker_id=$3
+                               AND lease_epoch=$4 AND event_type='dispatch_authorized'
+                               AND details->>'openrouter_route_sha256'=$5)""",
+                        self.organization_id, attempt.attempt_id, attempt.worker_id,
+                        attempt.lease_epoch, openrouter_route_sha256(route),
+                    )):
+                return
+            # Preserve the earlier terminal observation in append-only evidence.
+            # Contradictory authenticated spend makes this same attempt uncertain.
+            metadata.update(observation, accounting_status="unresolved", dispatch_state="uncertain",
+                            outcome=outcome, failure_code=outcome, estimated_cost_eur=None)
+            await conn.execute(
+                "UPDATE usage_events SET metadata=$3::jsonb WHERE organization_id=$1 AND id=$2",
+                self.organization_id, attempt.attempt_id, _json(metadata),
+            )
+            await conn.execute(
+                """UPDATE provider_attempt_runtime SET dispatch_state='uncertain',worker_id=NULL,
+                          lease_expires_at=NULL,updated_at=now()
+                     WHERE organization_id=$1 AND attempt_id=$2""",
+                self.organization_id, attempt.attempt_id,
+            )
+        lease_current = (
+            lease["worker_id"] == attempt.worker_id
+            and lease["lease_epoch"] == attempt.lease_epoch
+            and lease["dispatch_state"] == "dispatching"
+        )
+        # A retry of the same rejection cannot create a duplicate observation.
+        if (lease["worker_id"] == attempt.worker_id and lease["lease_epoch"] == attempt.lease_epoch
+                and lease["dispatch_state"] == "uncertain"
+                and all(metadata.get(key) == value for key, value in expected.items())):
+            return
+        if not terminal and metadata.get("outcome") == "in_flight" and lease_current:
+            await conn.execute(
+                """UPDATE provider_attempt_runtime SET dispatch_state='uncertain',updated_at=now()
+                     WHERE organization_id=$1 AND attempt_id=$2 AND worker_id=$3 AND lease_epoch=$4
+                       AND dispatch_state='dispatching'""",
                 self.organization_id, attempt.attempt_id, attempt.worker_id, attempt.lease_epoch,
             )
-            if not authorized:
-                _deny()
-            lease_current = (
-                lease["worker_id"] == attempt.worker_id
-                and lease["lease_epoch"] == attempt.lease_epoch
-                and lease["dispatch_state"] == "dispatching"
-            )
-            if metadata.get("outcome") == "in_flight" and lease_current:
-                await conn.execute(
-                    """UPDATE provider_attempt_runtime SET dispatch_state='uncertain',updated_at=now()
-                         WHERE organization_id=$1 AND attempt_id=$2 AND worker_id=$3 AND lease_epoch=$4
-                           AND dispatch_state='dispatching'""",
-                    self.organization_id, attempt.attempt_id, attempt.worker_id, attempt.lease_epoch,
-                )
-                metadata.update(expected)
-                await conn.execute(
-                    "UPDATE usage_events SET metadata=$3::jsonb WHERE organization_id=$1 AND id=$2",
-                    self.organization_id, attempt.attempt_id, _json(metadata),
-                )
-                await conn.execute(
-                    """UPDATE provider_attempt_runtime
-                          SET generation_id=COALESCE($3,generation_id),
-                              provider_request_id=COALESCE($4,provider_request_id),updated_at=now()
-                        WHERE organization_id=$1 AND attempt_id=$2""",
-                    self.organization_id, attempt.attempt_id,
-                    provider_generation_id, provider_request_id,
-                )
-            else:
-                # A fenced worker may contribute a failure observation, but it
-                # cannot mutate the authoritative attempt or clear its hold.
-                await self._append_evidence(
-                    conn, attempt.attempt_id, attempt.worker_id, attempt.lease_epoch,
-                    "provider_failure_uncertain", expected,
-                )
+            metadata.update(expected)
             await conn.execute(
-                "UPDATE organizations SET ai_accounting_blocked=TRUE WHERE id=$1",
-                self.organization_id,
+                "UPDATE usage_events SET metadata=$3::jsonb WHERE organization_id=$1 AND id=$2",
+                self.organization_id, attempt.attempt_id, _json(metadata),
             )
-            if lease_current and metadata.get("outcome") != "in_flight":
-                await self._append_evidence(
-                    conn, attempt.attempt_id, attempt.worker_id, attempt.lease_epoch,
-                    "provider_failure_uncertain", expected,
-                )
+            await conn.execute(
+                """UPDATE provider_attempt_runtime
+                      SET generation_id=COALESCE($3,generation_id),
+                          provider_request_id=COALESCE($4,provider_request_id),updated_at=now()
+                    WHERE organization_id=$1 AND attempt_id=$2""",
+                self.organization_id, attempt.attempt_id,
+                provider_generation_id, provider_request_id,
+            )
+        # A fenced worker may contribute an observation, but cannot mutate
+        # the authoritative attempt. Retries preserve one identical event.
+        duplicate = await conn.fetchval(
+            """SELECT EXISTS(SELECT 1 FROM provider_attempt_evidence
+                 WHERE organization_id=$1 AND attempt_id=$2 AND worker_id=$3
+                   AND lease_epoch=$4 AND event_type='provider_failure_uncertain'
+                   AND details=$5::jsonb)""",
+            self.organization_id, attempt.attempt_id, attempt.worker_id, attempt.lease_epoch,
+            _json(expected),
+        )
+        if not duplicate:
+            await self._append_evidence(
+                conn, attempt.attempt_id, attempt.worker_id, attempt.lease_epoch,
+                "provider_failure_uncertain", expected,
+            )
+        await conn.execute(
+            "UPDATE organizations SET ai_accounting_blocked=TRUE WHERE id=$1",
+            self.organization_id,
+        )
 
     async def close(self):
         with self._state_lock:

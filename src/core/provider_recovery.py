@@ -21,6 +21,11 @@ import httpx
 from src.core.openrouter_recovery_models import recovery_model_matches
 from src.core.provider_accounting import RawProviderUsage
 from src.core.provider_evidence import (
+    openrouter_cost_contract_required,
+    parse_provider_usd,
+    reject_provider_json_constant,
+    unique_provider_json_object,
+    verified_free_route,
     safe_provider_generation_id,
     safe_provider_request_id,
 )
@@ -37,36 +42,37 @@ class ProviderReconciliationUnavailable(Exception):
 
 
 @dataclass(frozen=True, slots=True, repr=False)
-class VerifiedOpenRouterGeneration:
+class OpenRouterGenerationIdentity:
     attempt_id: uuid.UUID
     generation_id: str
     request_id: str | None
     actual_model: str
+    provider_cost_usd: str
+    created_at: datetime
+    provider_name: str | None
+    route_binding: tuple[tuple[str, str | bool], ...] | None = field(repr=False)
+    _issuer: object = field(repr=False, compare=False)
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class VerifiedOpenRouterGeneration(OpenRouterGenerationIdentity):
     prompt_tokens: int
     completion_tokens: int
     total_tokens: int
     latency_ms: int
-    provider_cost_usd: str
-    created_at: datetime
     finish_reason: str
-    _issuer: object = field(default=None, repr=False, compare=False)
+    reasoning_tokens: int | None = None
 
     def __repr__(self):
         return "VerifiedOpenRouterGeneration(<verified>)"
 
 
-def _safe_decimal(value) -> Decimal:
-    if type(value) not in {int, Decimal} or isinstance(value, bool):
-        raise ProviderReconciliationUnavailable
-    try:
-        result = Decimal(value) if type(value) is int else value
-    except (InvalidOperation, TypeError, ValueError):
-        raise ProviderReconciliationUnavailable from None
-    parts = result.as_tuple()
-    if (not result.is_finite() or result < 0 or len(parts.digits) > 128
-            or abs(parts.exponent) > 128 or result.adjusted() > 12):
-        raise ProviderReconciliationUnavailable
-    return result
+class OpenRouterCostConflict(ProviderReconciliationUnavailable):
+    """A correlated, authenticated receipt has spend outside its contract."""
+
+    def __init__(self, evidence: OpenRouterGenerationIdentity):
+        super().__init__("Provider cost conflicts with the dispatch contract")
+        self.evidence = evidence
 
 
 def verify_openrouter_generation(
@@ -77,6 +83,7 @@ def verify_openrouter_generation(
     requested_model: str,
     attempt_created_at: datetime,
     expected_request_id: str | None,
+    free_route: dict | None = None,
 ) -> VerifiedOpenRouterGeneration:
     """Verify account-authenticated OpenRouter metadata against one attempt."""
     if (not safe_provider_generation_id(generation_id)
@@ -91,17 +98,34 @@ def verify_openrouter_generation(
         if not payload or len(payload) > _MAX_BODY:
             raise ProviderReconciliationUnavailable
         try:
-            payload = json.loads(payload, parse_float=Decimal)
-        except (ValueError, TypeError, RecursionError):
+            payload = json.loads(payload, parse_float=Decimal,
+                                 object_pairs_hook=unique_provider_json_object,
+                                 parse_constant=reject_provider_json_constant)
+        except (ValueError, TypeError, InvalidOperation, RecursionError):
             raise ProviderReconciliationUnavailable from None
     if type(payload) is not dict or type(payload.get("data")) is not dict:
         raise ProviderReconciliationUnavailable
     data = payload["data"]
-    provider_cost_usd = _safe_decimal(data.get("total_cost"))
+    try:
+        provider_cost_usd = parse_provider_usd(data.get("total_cost"))
+    except ValueError:
+        raise ProviderReconciliationUnavailable from None
+    metadata = {"provider": "openrouter", "requested_model": requested_model}
+    route = None
+    if free_route is not None:
+        metadata["openrouter_free_route"] = free_route
+        route = verified_free_route(metadata)
+        if (route is None or data.get("model") != route["model"]
+                or data.get("provider_name") != route["provider_name"]
+                or data.get("is_byok") is not False
+                or data.get("data_region", "global") != "global"):
+            raise ProviderReconciliationUnavailable
     returned_id = data.get("id")
     if (returned_id != generation_id or data.get("external_user") != str(attempt_id)
             or type(data.get("model")) is not str
-            or not recovery_model_matches(requested_model, data.get("model"), provider_cost_usd)):
+            or (route is None and not recovery_model_matches(
+                requested_model, data.get("model"), provider_cost_usd,
+            ))):
         raise ProviderReconciliationUnavailable
     request_id = data.get("request_id")
     if request_id is not None and not safe_provider_request_id(request_id):
@@ -118,6 +142,17 @@ def verify_openrouter_generation(
     expected_at = attempt_created_at.astimezone(timezone.utc)
     if abs((created_at - expected_at).total_seconds()) > 900:
         raise ProviderReconciliationUnavailable
+    identity = {
+        "attempt_id": attempt_id, "generation_id": generation_id, "request_id": request_id,
+        "actual_model": data["model"], "provider_cost_usd": format(provider_cost_usd, "f"),
+        "created_at": created_at, "provider_name": route["provider_name"] if route is not None else None,
+        "route_binding": tuple(sorted(route.items())) if route is not None else None,
+        "_issuer": _ISSUER,
+    }
+    if openrouter_cost_contract_required(metadata) and provider_cost_usd != 0:
+        # A correlated charge is evidence of a conflict even when the receipt
+        # cannot establish valid usage. Do not retain the unverified metrics.
+        raise OpenRouterCostConflict(OpenRouterGenerationIdentity(**identity))
     finish_reason = data.get("finish_reason")
     if type(finish_reason) is not str or not finish_reason or len(finish_reason) > 64:
         raise ProviderReconciliationUnavailable
@@ -135,28 +170,37 @@ def verify_openrouter_generation(
     except Exception:
         raise ProviderReconciliationUnavailable from None
 
-    try:
-        latency = _safe_decimal(data.get("latency"))
-    except ProviderReconciliationUnavailable:
+    if "native_tokens_total" in data and (
+        type(data["native_tokens_total"]) is not int or data["native_tokens_total"] != usage.total_tokens
+    ):
         raise ProviderReconciliationUnavailable
+    reasoning = data.get("native_tokens_reasoning")
+    if (reasoning is None and route is not None and route["reasoning_required"]
+            or reasoning is not None and (
+                type(reasoning) is not int or not 0 <= reasoning <= usage.completion_tokens
+            )):
+        raise ProviderReconciliationUnavailable
+
+    try:
+        latency = parse_provider_usd(data.get("latency"))
+    except ValueError:
+        raise ProviderReconciliationUnavailable from None
     return VerifiedOpenRouterGeneration(
-        attempt_id=attempt_id,
-        generation_id=generation_id,
-        request_id=request_id,
-        actual_model=usage.actual_model,
+        **identity,
         prompt_tokens=usage.prompt_tokens,
         completion_tokens=usage.completion_tokens,
         total_tokens=usage.total_tokens,
         latency_ms=int(round(latency)),
-        provider_cost_usd=format(provider_cost_usd, "f"),
-        created_at=created_at,
-        finish_reason=finish_reason,
-        _issuer=_ISSUER,
+        finish_reason=finish_reason, reasoning_tokens=reasoning,
     )
 
 
 def is_verified_openrouter_generation(value) -> bool:
     return type(value) is VerifiedOpenRouterGeneration and value._issuer is _ISSUER
+
+
+def is_verified_openrouter_identity(value) -> bool:
+    return type(value) in {OpenRouterGenerationIdentity, VerifiedOpenRouterGeneration} and value._issuer is _ISSUER
 
 
 async def fetch_openrouter_generation(api_key: str, generation_id: str) -> bytes:

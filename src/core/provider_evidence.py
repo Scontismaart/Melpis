@@ -15,6 +15,7 @@ import re
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 from typing import Protocol
 
 _ISSUER = object()
@@ -97,13 +98,76 @@ def validate_attestations(attestations: dict) -> None:
         raise ValueError("Independent provider evidence attestations are required")
 
 
-def _pairs_no_duplicates(pairs):
+def unique_provider_json_object(pairs):
     result = {}
     for key, value in pairs:
         if key in result:
             raise ValueError("Duplicate evidence field")
         result[key] = value
     return result
+
+
+def reject_provider_json_constant(_value):
+    raise ValueError("Invalid provider JSON constant")
+
+
+def parse_provider_usd(value) -> Decimal:
+    """Accept an exact JSON number without rounding provider spend."""
+    if type(value) not in {int, Decimal}:
+        raise ValueError("Provider cost is not an exact number")
+    amount = Decimal(value)
+    if not amount.is_finite() or amount.is_signed():
+        raise ValueError("Invalid provider cost")
+    parts = amount.as_tuple()
+    if len(parts.digits) > 128 or abs(parts.exponent) > 128 or amount.adjusted() > 12:
+        raise ValueError("Provider cost exceeds receipt limits")
+    return amount
+
+
+def parse_stored_provider_usd(value) -> Decimal:
+    if type(value) is not str or not re.fullmatch(r"[0-9]{1,14}(?:\.[0-9]{1,128})?", value):
+        raise ValueError("Invalid stored provider cost")
+    return parse_provider_usd(Decimal(value))
+
+
+def openrouter_key_binding(api_key: str, attempt_id: uuid.UUID) -> str:
+    """Compare credentials for one attempt without retaining a secret or cross-tenant identifier."""
+    context = b"melpis/openrouter/dispatch/v1/" + attempt_id.bytes
+    return hmac.digest(api_key.encode("utf-8"), context, "sha256").hex()
+
+
+def openrouter_route_sha256(route: dict) -> str:
+    snapshot = json.dumps(route, sort_keys=True, separators=(",", ":"), allow_nan=False)
+    return hashlib.sha256(snapshot.encode("utf-8")).hexdigest()
+
+
+def openrouter_cost_contract_required(metadata: dict) -> bool:
+    model = metadata.get("requested_model")
+    return metadata.get("provider") == "openrouter" and (
+        "openrouter_free_route" in metadata or (type(model) is str and model.endswith(":free"))
+    )
+
+
+def verified_free_route(metadata: dict) -> dict | None:
+    """Read the immutable authorization snapshot. Never reconstruct legacy bindings."""
+    route = metadata.get("openrouter_free_route")
+    model = metadata.get("requested_model")
+    if (metadata.get("provider") != "openrouter" or type(model) is not str
+            or type(route) is not dict or set(route) != {
+                "model", "upstream", "provider_name", "gateway", "max_cost_usd", "key_binding",
+                "reasoning_required",
+            }):
+        return None
+    if (route["model"] != model.removeprefix("openrouter/") or not model.endswith(":free")
+            or route["gateway"] != "https://openrouter.ai/api/v1" or route["max_cost_usd"] != "0"
+            or type(route["reasoning_required"]) is not bool
+            or type(route["upstream"]) is not str
+            or not re.fullmatch(r"[a-z0-9][a-z0-9-]*(?:/[a-z0-9][a-z0-9-]*)?", route["upstream"])
+            or type(route["provider_name"]) is not str
+            or not re.fullmatch(r"[ -~]{1,128}", route["provider_name"])
+            or type(route["key_binding"]) is not str or not _SHA256.fullmatch(route["key_binding"])):
+        return None
+    return route.copy()
 
 
 async def verify_provider_evidence(
@@ -137,7 +201,8 @@ async def verify_provider_evidence(
     if not hmac.compare_digest(digest, expected_sha256):
         raise ValueError("Immutable evidence digest mismatch")
     try:
-        payload = json.loads(blob.data, object_pairs_hook=_pairs_no_duplicates)
+        payload = json.loads(blob.data, object_pairs_hook=unique_provider_json_object,
+                             parse_constant=reject_provider_json_constant)
     except (UnicodeDecodeError, json.JSONDecodeError, ValueError):
         raise ValueError("Invalid immutable evidence artifact") from None
     if type(payload) is not dict or set(payload) != _EXPECTED_FIELDS:

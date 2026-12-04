@@ -90,18 +90,31 @@ async def recover_provider_attempt(
         )
         if result.get("state") == "lookup_required":
             from src.core.provider_recovery import (
+                OpenRouterCostConflict, ProviderReconciliationUnavailable,
                 configured_openrouter_key, fetch_openrouter_generation,
                 verify_openrouter_generation,
             )
+            from hmac import compare_digest
+            from src.core.provider_evidence import openrouter_key_binding
 
             api_key = configured_openrouter_key()
+            free_route = result.get("free_route")
+            if free_route is not None and not compare_digest(
+                free_route["key_binding"], openrouter_key_binding(api_key, result["attempt_id"]),
+            ):
+                raise ProviderReconciliationUnavailable
             raw = await fetch_openrouter_generation(api_key, result["generation_id"])
-            evidence = verify_openrouter_generation(
-                raw, generation_id=result["generation_id"],
-                attempt_id=result["attempt_id"], requested_model=result["requested_model"],
-                attempt_created_at=result["attempt_created_at"],
-                expected_request_id=result["provider_request_id"],
-            )
+            try:
+                evidence = verify_openrouter_generation(
+                    raw, generation_id=result["generation_id"],
+                    attempt_id=result["attempt_id"], requested_model=result["requested_model"],
+                    attempt_created_at=result["attempt_created_at"],
+                    expected_request_id=result["provider_request_id"], free_route=free_route,
+                )
+            except OpenRouterCostConflict as conflict:
+                # The transactional boundary preserves a correlated discrepant
+                # amount, without treating it as authorized usage.
+                evidence = conflict.evidence
             reconciled = await billing_repo.finalize_openrouter_recovery(
                 user["organization_id"], attempt_uuid,
                 actor_auth_user_id=actor, aal=aal, auth_time=mfa_verified_at,

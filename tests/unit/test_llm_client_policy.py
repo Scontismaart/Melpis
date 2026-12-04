@@ -2,6 +2,7 @@ import dataclasses
 
 import pytest
 
+from src.core.cost_policy import FreeOpenRouterRoute
 from src.core.llm_client_policy import LLMClientPolicy, resolve_llm_client_policy
 
 
@@ -51,23 +52,55 @@ def test_policy_checks_openrouter_zdr_catalog_in_free_only(monkeypatch):
     monkeypatch.setenv("AI_PROVIDER", "openrouter")
     monkeypatch.setenv("OPENROUTER_API_KEY", "or-test-key")
     monkeypatch.setenv("APP_ENV", "development")
-    monkeypatch.delenv("OPENROUTER_APPROVED_UPSTREAM", raising=False)
+    monkeypatch.setenv("OPENROUTER_APPROVED_UPSTREAM", "upstream/fp8")
     monkeypatch.delenv("AI_BASE_URL", raising=False)
     checks = []
-    monkeypatch.setattr(
-        "src.core.llm_client_policy.assert_openrouter_catalog_free",
-        lambda model, key: checks.append((model, key)),
+    route = FreeOpenRouterRoute(
+        "vendor/model:free", "upstream/fp8", "Upstream", "https://openrouter.ai/api/v1",
+        frozenset({"max_tokens", "temperature"}),
     )
 
-    policy = resolve_llm_client_policy("openrouter/vendor/model:free")
+    def preflight(model, key, upstream):
+        checks.append((model, key, upstream))
+        return route
 
-    assert checks == [("openrouter/vendor/model:free", "or-test-key")]
+    monkeypatch.setattr("src.core.llm_client_policy.assert_openrouter_catalog_free", preflight)
+    policy = resolve_llm_client_policy("openrouter/vendor/model:free")
+    assert checks == []
+    assert policy.verify_free_dispatch() is route
+    assert policy.verify_free_dispatch() is route
+    expected_check = ("openrouter/vendor/model:free", "or-test-key", "upstream/fp8")
+    assert checks == [expected_check, expected_check]
     params = policy.client_params()
     assert params["additional_params"]["extra_body"]["provider"] == {
         "data_collection": "deny",
         "zdr": True,
         "allow_fallbacks": False,
+        "only": ["upstream/fp8"],
+        "require_parameters": True,
+        "max_price": {"prompt": 0, "completion": 0, "request": 0, "image": 0},
     }
+
+
+@pytest.mark.parametrize("profile", ["free_only", "standard"])
+def test_openrouter_free_requires_configured_pin_locally(monkeypatch, profile):
+    from src.core.llm_config import ai_configuration_status
+
+    monkeypatch.setenv("LLM_COST_POLICY", profile)
+    monkeypatch.setenv("APP_ENV", "development")
+    monkeypatch.setenv("AI_PROVIDER", "openrouter")
+    monkeypatch.setenv("AI_MODEL", "openrouter/vendor/model:free")
+    monkeypatch.setenv("AI_API_KEY", "alternate-key")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "or-test-key")
+    monkeypatch.delenv("AI_BASE_URL", raising=False)
+    monkeypatch.delenv("OPENROUTER_APPROVED_UPSTREAM", raising=False)
+    with pytest.raises(RuntimeError, match="OPENROUTER_APPROVED_UPSTREAM"):
+        resolve_llm_client_policy("openrouter/vendor/model:free")
+    assert ai_configuration_status()["status"] == "non_configurato"
+    monkeypatch.setenv("OPENROUTER_APPROVED_UPSTREAM", "upstream/fp8")
+    policy = resolve_llm_client_policy("openrouter/vendor/model:free")
+    assert policy.api_key == "or-test-key"
+    assert ai_configuration_status()["status"] == "configurato"
 
 
 @pytest.mark.parametrize("upstream", ["", "one,two", "https://example.test", "one two"])
