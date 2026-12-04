@@ -19,7 +19,9 @@ def test_crea_llm_requires_private_provider_accounting_context():
 
 def test_openrouter_policy_keeps_deny_training_parameters(monkeypatch):
     monkeypatch.setenv("OPENROUTER_API_KEY", "offline-dummy-key")
-    policy = resolve_llm_client_policy("openrouter/vendor/model:free")
+    monkeypatch.setenv("APP_ENV", "development")
+    monkeypatch.delenv("OPENROUTER_APPROVED_UPSTREAM", raising=False)
+    policy = resolve_llm_client_policy("openrouter/vendor/model")
     params = policy.client_params()
 
     assert params["additional_params"]["extra_body"]["provider"] == {

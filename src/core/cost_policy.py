@@ -5,14 +5,48 @@ the Groq FREE organization in its console before explicitly confirming it here.
 Exhaustion must yield an error/escalation; it must never select a paid fallback.
 """
 
-import os
 import json
+import os
 import re
+import time
+from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
-from urllib.request import Request, urlopen
+
+import httpx
+
+from src.core.ai_providers import OPENROUTER_GATEWAY, validate_openrouter_upstream
+from src.core.provider_evidence import reject_provider_json_constant, unique_provider_json_object
 
 FREE_MODELS = frozenset({"groq/llama-3.1-8b-instant", "groq/openai/gpt-oss-20b", "groq/openai/gpt-oss-120b"})
 DEFAULT_FREE_MODEL = "groq/openai/gpt-oss-20b"
+_FREE_OPENROUTER_MODEL = re.compile(r"openrouter/[a-z0-9][a-z0-9_.-]*/[a-z0-9][a-z0-9_.-]*:free")
+_MAX_CATALOG_BYTES = 8 * 1024 * 1024
+_CATALOG_TIMEOUT_SECONDS = 5.0
+_CATALOG_ERROR = "Budget EUR 0: rotta OpenRouter gratuita/ZDR non verificabile"
+
+
+@dataclass(frozen=True)
+class FreeOpenRouterRoute:
+    model: str
+    upstream: str
+    provider_name: str
+    gateway: str
+    supported_parameters: frozenset[str]
+    reasoning_required: bool = False
+
+    def require_parameters(self, *names: str) -> None:
+        if not self.supported_parameters.issuperset(names):
+            raise RuntimeError(_CATALOG_ERROR)
+
+    def metadata(self) -> dict:
+        return {
+            "model": self.model,
+            "upstream": self.upstream,
+            "provider_name": self.provider_name,
+            "gateway": self.gateway,
+            "max_cost_usd": "0",
+            "reasoning_required": self.reasoning_required,
+        }
 
 
 def free_only() -> bool:
@@ -34,32 +68,131 @@ def assert_model_allowed(model: str) -> None:
 
 
 def is_openrouter_free_model(model: str) -> bool:
-    return bool(re.fullmatch(r"openrouter/[^/:\s]+/[^/:\s]+:free", model))
+    return bool(_FREE_OPENROUTER_MODEL.fullmatch(model))
 
 
-def assert_openrouter_catalog_free(model: str, api_key: str) -> None:
-    """Recheck the official ZDR-filtered catalog before each client is built."""
+def _catalog_data(client: httpx.Client, path: str):
+    deadline = time.monotonic() + _CATALOG_TIMEOUT_SECONDS
+    with client.stream("GET", f"{OPENROUTER_GATEWAY}{path}") as response:
+        if response.status_code != 200:
+            raise ValueError("Catalog request did not return a full response")
+        if response.headers.get("content-encoding", "identity").lower() != "identity":
+            raise ValueError("Unsupported catalog encoding")
+        body = bytearray()
+        for chunk in response.iter_raw():
+            if time.monotonic() >= deadline or len(body) + len(chunk) > _MAX_CATALOG_BYTES:
+                raise ValueError("Catalog response exceeds limits")
+            body.extend(chunk)
+    payload = json.loads(body, parse_float=Decimal, object_pairs_hook=unique_provider_json_object,
+                         parse_constant=reject_provider_json_constant)
+    return payload["data"]
+
+
+def _catalog_rows(value) -> list[dict]:
+    if type(value) is not list or any(type(row) is not dict for row in value):
+        raise ValueError("Invalid catalog rows")
+    return value
+
+
+def _single_catalog_row(rows: list[dict]) -> dict:
+    if len(rows) != 1:
+        raise ValueError("Unverifiable catalog identity")
+    return rows[0]
+
+
+def _zero_prices(row: dict) -> None:
+    pricing = row["pricing"]
+    if type(pricing) is not dict or not {"prompt", "completion", "request"} <= pricing.keys():
+        raise ValueError("Missing pricing")
+    for value in pricing.values():
+        if type(value) not in {str, int, Decimal}:
+            raise ValueError("Invalid price")
+        if type(value) is str and (len(value) > 96
+                or not re.fullmatch(r"[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?", value)):
+            raise ValueError("Invalid price string")
+        price = Decimal(value)
+        if not price.is_finite() or not price.is_zero() or price.is_signed():
+            raise ValueError("Unverified zero price")
+
+
+def _catalog_strings(row: dict, key: str) -> frozenset[str]:
+    names = row[key]
+    if type(names) is not list or any(type(name) is not str for name in names):
+        raise ValueError("Invalid catalog string list")
+    return frozenset(names)
+
+
+def _matches_pin(row: dict, upstream: str) -> bool:
+    tag = row["tag"]
+    if type(tag) is not str or not tag:
+        raise ValueError("Invalid endpoint tag")
+    # OpenRouter provider prefixes can also select variants. An authorization
+    # for one endpoint requires the pin to select exactly one catalog row.
+    return tag == upstream or tag.startswith(f"{upstream}/")
+
+
+def assert_openrouter_catalog_free(model: str, api_key: str, upstream: str) -> FreeOpenRouterRoute:
+    """Authorize one exact, currently cataloged Free route with strict ZDR."""
     if not is_openrouter_free_model(model):
         raise RuntimeError("Budget EUR 0: modello OpenRouter non valido")
-    request = Request(
-        "https://openrouter.ai/api/v1/models?zdr=true",
-        headers={"Authorization": f"Bearer {api_key}", "Accept": "application/json"},
-    )
+    upstream = validate_openrouter_upstream(upstream)
+    slug = model.removeprefix("openrouter/")
     try:
-        with urlopen(request, timeout=5) as response:
-            payload = json.load(response)
-        entries = payload["data"]
-        if not isinstance(entries, list):
-            raise ValueError("invalid catalog")
-        slug = model.removeprefix("openrouter/")
-        entry = next(item for item in entries if isinstance(item, dict) and item.get("id") == slug)
-        pricing = entry["pricing"]
-        if not isinstance(pricing, dict) or not pricing:
-            raise ValueError("missing pricing")
-        # Request, image and other extras can also incur charges.
-        if any(Decimal(str(value)) != 0 for value in pricing.values()):
-            raise ValueError("nonzero pricing")
-        if "prompt" not in pricing or "completion" not in pricing:
-            raise ValueError("missing token pricing")
-    except (OSError, ValueError, KeyError, StopIteration, TypeError, InvalidOperation) as exc:
-        raise RuntimeError("Budget EUR 0: modello OpenRouter gratuito/ZDR non verificabile") from exc
+        with httpx.Client(
+            verify=True, trust_env=False, follow_redirects=False,
+            timeout=httpx.Timeout(_CATALOG_TIMEOUT_SECONDS, connect=3.0),
+            headers={"Authorization": f"Bearer {api_key}", "Accept": "application/json",
+                     "Accept-Encoding": "identity", "Cache-Control": "no-cache"},
+        ) as client:
+            # Use the same key's model catalog, including workspace and
+            # guardrail filters. Strict ZDR is checked at endpoint level below.
+            models = _catalog_rows(_catalog_data(client, "/models/user"))
+            entry = _single_catalog_row([row for row in models if row.get("id") == slug])
+            if (entry.get("canonical_slug", slug) != slug
+                    or "/api/v1/chat/completions" not in _catalog_strings(entry, "endpoints")
+                    or "text" not in _catalog_strings(entry["architecture"], "input_modalities")
+                    or "text" not in _catalog_strings(entry["architecture"], "output_modalities")):
+                raise ValueError("Model is not an exact text chat SKU")
+            _zero_prices(entry)
+            endpoint_index = _catalog_data(client, f"/models/{slug}/endpoints")
+            if endpoint_index["id"] != slug:
+                raise ValueError("Endpoint catalog names another model")
+            endpoints = _catalog_rows(endpoint_index["endpoints"])
+            endpoint = _single_catalog_row([row for row in endpoints if _matches_pin(row, upstream)])
+            registry = _catalog_rows(_catalog_data(client, "/endpoints/zdr"))
+            zdr_endpoint = _single_catalog_row([
+                row for row in registry
+                if row.get("model_id") == slug and _matches_pin(row, upstream)
+            ])
+            for row in (endpoint, zdr_endpoint):
+                if (row["tag"] != upstream or row.get("model_id") != slug
+                        or type(row.get("status")) is not int or row["status"] != 0):
+                    raise ValueError("Endpoint is not an exact available pin")
+                _zero_prices(row)
+            if (zdr_endpoint.get("safety_retention") is not False
+                    or endpoint.get("safety_retention", False) is not False):
+                raise ValueError("Strict ZDR is not established")
+            provider_name = endpoint["provider_name"]
+            if (type(provider_name) is not str or not provider_name.strip()
+                    or not re.fullmatch(r"[ -~]{1,128}", provider_name)
+                    or provider_name != zdr_endpoint["provider_name"]):
+                raise ValueError("Provider identity is inconsistent")
+            supported_parameters = (
+                _catalog_strings(endpoint, "supported_parameters")
+                & _catalog_strings(zdr_endpoint, "supported_parameters")
+            )
+            reasoning = entry.get("reasoning")
+            if reasoning is not None and type(reasoning) is not dict:
+                raise ValueError("Invalid model reasoning description")
+            reasoning = reasoning or {}
+            for setting in ("mandatory", "default_enabled"):
+                if setting in reasoning and type(reasoning[setting]) is not bool:
+                    raise ValueError("Invalid model reasoning setting")
+            reasoning_required = reasoning.get("mandatory", False) or reasoning.get("default_enabled", False)
+            route = FreeOpenRouterRoute(
+                slug, upstream, provider_name, OPENROUTER_GATEWAY, supported_parameters, reasoning_required,
+            )
+            route.require_parameters("temperature", "max_tokens")
+            return route
+    except (httpx.HTTPError, OSError, ValueError, KeyError, TypeError, InvalidOperation, RecursionError):
+        raise RuntimeError(_CATALOG_ERROR) from None

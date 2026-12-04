@@ -3,16 +3,33 @@
 import json
 import asyncio
 import time
-import uuid
 
 import httpx
 import pytest
 
-from src.core.ai_providers import PROVIDERS
+from src.core.ai_providers import OPENROUTER_GATEWAY, PROVIDERS
+from src.core.cost_policy import FreeOpenRouterRoute
 from src.core.db.repositories.billing_repo import BillingRepository
 from src.core.llm_client_policy import LLMClientPolicy
 from src.core.observed_llm import ObservedChatLLM, ProviderAccountingError
 from tests.core.test_provider_accounting import _events, _open_test_context, _tenant
+
+_ROUTE = FreeOpenRouterRoute(
+    "xingchen-agi/xing4.0-29b-a4b:free", "synthetic-upstream/region", "Synthetic Provider",
+    OPENROUTER_GATEWAY, frozenset({"temperature", "max_tokens"}),
+)
+
+
+@pytest.fixture(autouse=True)
+def _per_dispatch_catalog(monkeypatch):
+    monkeypatch.setattr(LLMClientPolicy, "verify_free_dispatch", lambda self: _ROUTE)
+
+
+def _policy():
+    return LLMClientPolicy(
+        provider=PROVIDERS["openrouter"], model=f"openrouter/{_ROUTE.model}",
+        api_key="offline-test-only", base_url=None, approved_upstream=_ROUTE.upstream,
+    )
 
 
 @pytest.mark.asyncio
@@ -43,11 +60,7 @@ async def test_body_identity_allows_lookup_without_usage_or_a04_consumption(
         )
 
     llm = ObservedChatLLM(
-        policy=LLMClientPolicy(
-            provider=PROVIDERS["openrouter"],
-            model="openrouter/xingchen-agi/xing4.0-29b-a4b:free",
-            api_key="offline-test-only", base_url=None,
-        ),
+        policy=_policy(),
         session=context,
         async_transport=httpx.MockTransport(transport),
     )
@@ -146,11 +159,7 @@ async def test_tenant_identity_and_concurrent_recovery_claims_are_isolated(
             )
 
         return ObservedChatLLM(
-            policy=LLMClientPolicy(
-                provider=PROVIDERS["openrouter"],
-                model="openrouter/xingchen-agi/xing4.0-29b-a4b:free",
-                api_key="offline-test-only", base_url=None,
-            ),
+            policy=_policy(),
             session=contexts[index],
             async_transport=httpx.MockTransport(transport),
         )

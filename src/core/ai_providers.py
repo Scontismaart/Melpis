@@ -10,6 +10,8 @@ import re
 from dataclasses import dataclass
 from urllib.parse import urlparse
 
+OPENROUTER_GATEWAY = "https://openrouter.ai/api/v1"
+
 
 def validate_openrouter_upstream(value: str) -> str:
     """Accept one provider or endpoint slug from reviewed server configuration."""
@@ -29,7 +31,8 @@ class ProviderAdapter:
     deny_training: bool = False
 
     def client_params(
-        self, model: str, api_key: str, base_url: str | None, *, approved_upstream: str | None = None
+        self, model: str, api_key: str, base_url: str | None, *,
+        approved_upstream: str | None = None, zero_cost: bool = False,
     ) -> dict[str, object]:
         params: dict[str, object] = {
             "model": model,
@@ -61,6 +64,11 @@ class ProviderAdapter:
             }
             if approved_upstream is not None:
                 provider_options["only"] = [validate_openrouter_upstream(approved_upstream)]
+            if zero_cost:
+                if approved_upstream is None:
+                    raise RuntimeError("Budget EUR 0: upstream OpenRouter non verificabile")
+                provider_options["require_parameters"] = True
+                provider_options["max_price"] = {"prompt": 0, "completion": 0, "request": 0, "image": 0}
             params["additional_params"] = {
                 "extra_body": {"provider": provider_options},
             }
@@ -71,7 +79,7 @@ PROVIDERS: dict[str, ProviderAdapter] = {
     "groq": ProviderAdapter("groq", "GROQ_API_KEY", "groq/"),
     "openrouter": ProviderAdapter(
         "openrouter", "OPENROUTER_API_KEY", "openrouter/",
-        "https://openrouter.ai/api/v1", deny_training=True,
+        OPENROUTER_GATEWAY, deny_training=True,
     ),
     "openai_compatible": ProviderAdapter(
         "openai_compatible", "AI_API_KEY", "openai/", requires_base_url=True,

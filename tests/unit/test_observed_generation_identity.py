@@ -15,8 +15,8 @@ import src.core.observed_llm as observed_llm
 
 GENERATION_ID = "gen-identity-test-001"
 REQUEST_ID = "req_identity_test_001"
-MODEL = "openrouter/vendor/model:free"
-ACTUAL_MODEL = "vendor/model:free"
+MODEL = "openrouter/vendor/model"
+ACTUAL_MODEL = "vendor/model"
 
 
 class _SyncSession:
@@ -131,6 +131,7 @@ def _payload(*, usage="missing", generation_id=GENERATION_ID, model=ACTUAL_MODEL
 
 
 def _llm(monkeypatch, session, transport, *, mode):
+    monkeypatch.setenv("LLM_COST_POLICY", "standard")
     monkeypatch.setattr(observed_llm, "assert_model_allowed", lambda _model: None)
     monkeypatch.setattr(observed_llm, "ProviderAccountingContext", type(session))
     return ObservedChatLLM(

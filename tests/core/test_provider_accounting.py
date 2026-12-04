@@ -23,6 +23,27 @@ from src.core.db.repositories.billing_repo import BillingRepository
 from src.core.llm_routing import LLMRoute
 
 
+_FREE_TEST_KEY = "offline-openrouter-test-key"
+_FREE_TEST_PROVIDER = "Synthetic Upstream"
+
+
+def _free_route(model):
+    from src.core.cost_policy import FreeOpenRouterRoute
+
+    return FreeOpenRouterRoute(
+        model=model.removeprefix("openrouter/"), upstream="synthetic/fp8",
+        provider_name=_FREE_TEST_PROVIDER, gateway="https://openrouter.ai/api/v1",
+        supported_parameters=frozenset({"temperature", "max_tokens"}),
+    )
+
+
+async def _begin_free(context, model, reason="test"):
+    return await context.begin(
+        "openrouter", model, reason, free_route=_free_route(model),
+        openrouter_api_key=_FREE_TEST_KEY,
+    )
+
+
 @pytest.fixture(autouse=True)
 def offline_provider_policy(monkeypatch):
     monkeypatch.setenv("LLM_COST_POLICY", "standard")
@@ -1785,9 +1806,7 @@ async def test_crashed_openrouter_worker_is_fenced_then_reconciled_once(pg_pool,
         "auth_time": int(time.time()),
     }
     try:
-        attempt = await context.begin(
-            "openrouter", "openrouter/xingchen-agi/xing4.0-29b-a4b:free", "test",
-        )
+        attempt = await _begin_free(context, "openrouter/xingchen-agi/xing4.0-29b-a4b:free")
         await context.mark_dispatching(attempt)
         await context.record_provider_ids(
             attempt, generation_id=generation_id, provider_request_id=request_id,
@@ -1838,6 +1857,7 @@ async def test_crashed_openrouter_worker_is_fenced_then_reconciled_once(pg_pool,
         # cannot overwrite the recovery lease or clear the tenant hold.
         usage = RawProviderUsage(
             "xingchen-agi/xing4.0-29b-a4b:free", 11, 4, 15,
+            provider_name=_FREE_TEST_PROVIDER, provider_cost_usd=Decimal("0"),
         )
         assert await context.finish(
             attempt, usage, 123, provider_request_id=request_id,
@@ -1891,15 +1911,21 @@ async def test_crashed_openrouter_worker_is_fenced_then_reconciled_once(pg_pool,
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("actual_model", "request_id", "dated_recovery"), [
-    ("xingchen-agi/xing4.0-29b-a4b:free", None, False),
-    ("xingchen-agi/xing4.0-29b-a4b-20261015:free", "req-test-verified-lookup-001", True),
+@pytest.mark.parametrize(("request_id", "conflict"), [
+    (None, None),
+    ("req-test-verified-lookup-001", None),
+    (None, "0.125"),
+    (None, "0.00000000000000000000000000000000001"),
+    (None, "legacy"),
+    (None, "route_changed"),
+    (None, "late"),
+    (None, "rollback"),
 ])
 async def test_openrouter_generation_evidence_recovers_without_persisted_request_id(
-    pg_pool, sample_org, actual_model, request_id, dated_recovery,
+    pg_pool, sample_org, request_id, conflict, monkeypatch,
 ):
     from dataclasses import replace
-    from src.core.provider_recovery import verify_openrouter_generation
+    from src.core.provider_recovery import OpenRouterCostConflict, verify_openrouter_generation
 
     org_id = sample_org["id"]
     actor = await _tenant(pg_pool, org_id)
@@ -1915,7 +1941,7 @@ async def test_openrouter_generation_evidence_recovers_without_persisted_request
     model = "openrouter/xingchen-agi/xing4.0-29b-a4b:free"
     generation_id = "gen-test-verified-lookup-001"
     try:
-        attempt = await context.begin("openrouter", model, "test")
+        attempt = await _begin_free(context, model)
         await context.mark_dispatching(attempt)
         await context.record_provider_ids(attempt, generation_id=generation_id)
         async with pg_pool.acquire() as conn:
@@ -1923,15 +1949,37 @@ async def test_openrouter_generation_evidence_recovers_without_persisted_request
                 "UPDATE provider_attempt_runtime SET lease_expires_at=now()-interval '1 second' "
                 "WHERE organization_id=$1 AND attempt_id=$2", org_id, attempt.attempt_id,
             )
+            if conflict == "legacy":
+                await conn.execute(
+                    "UPDATE usage_events SET metadata=metadata-'openrouter_free_route' WHERE id=$1",
+                    attempt.attempt_id,
+                )
+            elif conflict == "route_changed":
+                await conn.execute(
+                    """UPDATE usage_events
+                          SET metadata=jsonb_set(metadata,'{openrouter_free_route,upstream}','"synthetic/other"')
+                        WHERE id=$1""",
+                    attempt.attempt_id,
+                )
         claim = await repository.recover_provider_attempt(
             org_id, attempt.attempt_id, **auth,
         )
+        if conflict in {"legacy", "route_changed"}:
+            assert claim == {"state": "uncertain"}
+            metadata = (await _events(pg_pool, org_id))[0]["metadata"]
+            assert metadata["accounting_status"] == "unresolved"
+            async with pg_pool.acquire() as conn:
+                assert await conn.fetchval(
+                    "SELECT ai_accounting_blocked FROM organizations WHERE id=$1", org_id,
+                ) is True
+            return
         assert claim["state"] == "lookup_required"
         payload = {
             "data": {
                 "id": generation_id,
                 "external_user": str(attempt.attempt_id),
-                "model": actual_model,
+                "model": model.removeprefix("openrouter/"),
+                "provider_name": _FREE_TEST_PROVIDER, "is_byok": False,
                 "created_at": claim["attempt_created_at"].astimezone(timezone.utc).isoformat(),
                 "finish_reason": "length",
                 "native_tokens_prompt": 17,
@@ -1946,6 +1994,7 @@ async def test_openrouter_generation_evidence_recovers_without_persisted_request
             payload, generation_id=generation_id, attempt_id=attempt.attempt_id,
             requested_model=claim["requested_model"],
             attempt_created_at=claim["attempt_created_at"], expected_request_id=None,
+            free_route=claim["free_route"],
         )
         assert evidence.attempt_id == attempt.attempt_id
 
@@ -1972,25 +2021,55 @@ async def test_openrouter_generation_evidence_recovers_without_persisted_request
                 org_id, attempt.attempt_id, model,
             )
 
-        if dated_recovery:
-            # Simulate corrupted in-process evidence to exercise finalizer
-            # defense in depth; the public verifier rejects this receipt too.
-            assert await finalize(claim, replace(evidence, provider_cost_usd="0.01")) is False
+        # Access may be revoked while the provider lookup is in progress.
+        async with pg_pool.acquire() as conn:
+            await conn.execute(
+                "UPDATE auth_access_lifecycle SET disabled_at=now() WHERE auth_user_id=$1", actor,
+            )
+        with pytest.raises(PermissionError, match="Active owner or manager"):
+            await finalize(claim)
+        async with pg_pool.acquire() as conn:
+            assert await conn.fetchval(
+                "SELECT ai_accounting_blocked FROM organizations WHERE id=$1", org_id,
+            ) is True
+            await conn.execute(
+                "UPDATE auth_access_lifecycle SET disabled_at=NULL WHERE auth_user_id=$1", actor,
+            )
 
-            # Access may be revoked while the provider lookup is in progress.
+        assert await finalize(claim, replace(evidence, provider_name="Different Upstream")) is False
+        if conflict not in {None, "late", "rollback"}:
+            # Exercise the transactional guard directly with incompatible
+            # in-process evidence, and ensure the true amount is preserved.
+            if conflict == "0.125":
+                del payload["data"]["native_tokens_completion"]
+                payload["data"]["total_cost"] = Decimal(conflict)
+                with pytest.raises(OpenRouterCostConflict) as error:
+                    verify_openrouter_generation(
+                        payload, generation_id=generation_id, attempt_id=attempt.attempt_id,
+                        requested_model=model, attempt_created_at=claim["attempt_created_at"],
+                        expected_request_id=None, free_route=claim["free_route"],
+                    )
+                incompatible = error.value.evidence
+            else:
+                incompatible = replace(evidence, provider_cost_usd=conflict)
+            assert await finalize(claim, incompatible) is False
+            assert await finalize(claim) is False
+            metadata = (await _events(pg_pool, org_id))[0]["metadata"]
+            assert metadata["accounting_status"] == "unresolved"
+            assert metadata["provider_cost_conflict"] is True
+            assert metadata["provider_cost_usd"] == conflict
+            assert metadata["estimated_cost_eur"] is None
             async with pg_pool.acquire() as conn:
-                await conn.execute(
-                    "UPDATE auth_access_lifecycle SET disabled_at=now() WHERE auth_user_id=$1", actor,
+                row = await conn.fetchrow(
+                    "SELECT ai_accounting_blocked,messages_used_this_period FROM organizations WHERE id=$1",
+                    org_id,
                 )
-            with pytest.raises(PermissionError, match="Active owner or manager"):
-                await finalize(claim)
-            async with pg_pool.acquire() as conn:
+                assert (row["ai_accounting_blocked"], row["messages_used_this_period"]) == (True, 0)
                 assert await conn.fetchval(
-                    "SELECT ai_accounting_blocked FROM organizations WHERE id=$1", org_id,
-                ) is True
-                await conn.execute(
-                    "UPDATE auth_access_lifecycle SET disabled_at=NULL WHERE auth_user_id=$1", actor,
-                )
+                    "SELECT count(*) FROM audit_log WHERE target_id=$1 AND action='provider_attempt.reconciled'",
+                    attempt.attempt_id,
+                ) == 0
+            return
 
         # A replacement recovery worker advances the fencing epoch. The stale
         # claimant cannot finalize, while the current claimant can.
@@ -2013,6 +2092,20 @@ async def test_openrouter_generation_evidence_recovers_without_persisted_request
                 "SELECT messages_used_this_period FROM organizations WHERE id=$1", org_id,
             )
         assert await finalize(claim) is False
+        if conflict == "rollback":
+            async def fail_audit(*_args, **_kwargs):
+                raise RuntimeError("synthetic audit write failure")
+
+            with monkeypatch.context() as patch:
+                patch.setattr(repository, "_audit_provider_recovery", fail_audit)
+                with pytest.raises(RuntimeError, match="synthetic audit write failure"):
+                    await finalize(replacement_claim)
+            assert (await _events(pg_pool, org_id))[0]["metadata"]["accounting_status"] == "unresolved"
+            async with pg_pool.acquire() as conn:
+                assert await conn.fetchval(
+                    "SELECT dispatch_state FROM provider_attempt_runtime WHERE attempt_id=$1",
+                    attempt.attempt_id,
+                ) == "uncertain"
         assert await finalize(replacement_claim) is True
         metadata = (await _events(pg_pool, org_id))[0]["metadata"]
         assert metadata["accounting_status"] == "recorded"
@@ -2020,23 +2113,28 @@ async def test_openrouter_generation_evidence_recovers_without_persisted_request
         assert metadata["provider_request_id"] == request_id
         assert metadata["provider_cost_usd"] == "0.0"
         assert metadata["estimated_cost_eur"] == 0
-        if dated_recovery:
-            assert metadata["model_binding_source"] == "openrouter_public_catalog_20261025"
-            assert metadata["model_binding_sha256"] == "94d4db5f5a64d03c63dd64258047f94549284e6b30ce917e667a315cf1a2372e"
-            assert metadata["pricing_source"] == "openrouter_generation_receipt_zero_cost"
-            assert metadata["pricing_model"] == actual_model
-        else:
-            assert "model_binding_source" not in metadata
+        assert metadata["provider_name"] == _FREE_TEST_PROVIDER
+        assert metadata["openrouter_free_route"]["upstream"] == "synthetic/fp8"
         assert metadata["application_outcome"] == "usage_reconciled_no_output_replayed"
         assert metadata["prompt_tokens"] == 17
         assert metadata["completion_tokens"] == 32
         assert metadata["latency_ms"] == 1513
         assert metadata["failure_code"] is None
         assert await finalize(replacement_claim) is False
+        if conflict == "late":
+            await context.fail(attempt, "invalid_usage", 20, provider_generation_id=generation_id,
+                               provider_cost_usd=Decimal("0.125"))
+            assert (await repository.recover_provider_attempt(org_id, attempt.attempt_id, **auth)) == {
+                "state": "uncertain",
+            }
+            metadata = (await _events(pg_pool, org_id))[0]["metadata"]
+            assert metadata["accounting_status"] == "unresolved"
+            assert metadata["provider_cost_conflict"] is True
+            assert metadata["provider_cost_usd"] == "0.125"
         async with pg_pool.acquire() as conn:
             assert await conn.fetchval(
                 "SELECT ai_accounting_blocked FROM organizations WHERE id=$1", org_id,
-            ) is False
+            ) is (conflict == "late")
             assert await conn.fetchval(
                 "SELECT count(*) FROM audit_log WHERE organization_id=$1 "
                 "AND target_id=$2 AND action='provider_attempt.reconciled'",
@@ -2126,11 +2224,16 @@ async def test_recovery_after_transport_response_does_not_replay_provider_post(
         raise RuntimeError("simulated worker crash at accounting boundary")
 
     monkeypatch.setattr(context, "finish", lost_finalizer)
+    model = "openrouter/xingchen-agi/xing4.0-29b-a4b:free"
+    route = _free_route(model)
+    monkeypatch.setattr(LLMClientPolicy, "verify_free_dispatch", lambda self: route)
+    payload["provider"] = _FREE_TEST_PROVIDER
+    payload["usage"].update(cost=0, is_byok=False)
     llm = ObservedChatLLM(
         policy=LLMClientPolicy(
             provider=PROVIDERS["openrouter"],
-            model="openrouter/xingchen-agi/xing4.0-29b-a4b:free",
-            api_key="offline-test-only", base_url=None,
+            model=model, api_key=_FREE_TEST_KEY, base_url=None,
+            approved_upstream=route.upstream, free_route=route,
         ),
         session=context,
         async_transport=httpx.MockTransport(transport),
@@ -2165,7 +2268,7 @@ async def test_provider_attempt_history_survives_organization_deletion(pg_pool, 
         pg_pool, org_id, task_type="document_qa", actor_auth_user_id=actor,
     )
     try:
-        attempt = await context.begin("openrouter", "openrouter/test-model:free", "test")
+        attempt = await _begin_free(context, "openrouter/example/test-model:free")
         await context.mark_dispatching(attempt)
         await context.record_provider_ids(attempt, generation_id="gen-retention-test-001")
 
@@ -2239,7 +2342,7 @@ async def test_prepared_crash_is_fenced_and_recovered_without_provider_dispatch(
     )
     repository = BillingRepository(pg_pool)
     try:
-        attempt = await context.begin("openrouter", "openrouter/test-model:free", "test")
+        attempt = await _begin_free(context, "openrouter/example/test-model:free")
         async with pg_pool.acquire() as conn:
             await conn.execute(
                 "UPDATE provider_attempt_runtime SET lease_expires_at=now()-interval '1 second' "
@@ -2274,9 +2377,7 @@ async def test_prepared_crash_is_fenced_and_recovered_without_provider_dispatch(
             pg_pool, org_id, task_type="document_qa", actor_auth_user_id=actor,
         )
         try:
-            next_attempt = await replacement.begin(
-                "openrouter", "openrouter/test-model:free", "test_retry_after_not_sent",
-            )
+            next_attempt = await _begin_free(replacement, "openrouter/example/test-model:free", "test_retry_after_not_sent")
             assert next_attempt.attempt_id != attempt.attempt_id
         finally:
             await replacement.close()

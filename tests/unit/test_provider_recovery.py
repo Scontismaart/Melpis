@@ -269,7 +269,7 @@ def test_generation_verifier_preserves_provider_cost_decimal_exactly():
     raw = (
         '{"data":{"id":"gen-test-precision-001","external_user":"'
         + str(attempt_id)
-        + '","model":"xingchen-agi/xing4.0-29b-a4b:free","created_at":"'
+        + '","model":"xingchen-agi/xing4.0-29b-a4b","created_at":"'
         + created_at.isoformat()
         + '","finish_reason":"stop","native_tokens_prompt":10,'
         '"native_tokens_completion":5,"latency":0.42,'
@@ -278,7 +278,7 @@ def test_generation_verifier_preserves_provider_cost_decimal_exactly():
 
     evidence = recovery.verify_openrouter_generation(
         raw, generation_id="gen-test-precision-001", attempt_id=attempt_id,
-        requested_model="openrouter/xingchen-agi/xing4.0-29b-a4b:free",
+        requested_model="openrouter/xingchen-agi/xing4.0-29b-a4b",
         attempt_created_at=created_at, expected_request_id=None,
     )
 
@@ -396,3 +396,81 @@ def test_generic_provider_model_matching_remains_unchanged():
     assert provider_model_matches(
         _REQUESTED_RECOVERY_MODEL, _DATED_RECOVERY_MODEL,
     ) is False
+
+
+def _bound_receipt():
+    attempt_id = uuid.uuid4()
+    receipt = _real_generation_receipt(attempt_id)
+    receipt["data"].update(provider_name="Synthetic Upstream", native_tokens_reasoning=7, is_byok=False)
+    route = {
+        "model": _DATED_RECOVERY_MODEL,
+        "upstream": "example/fp8",
+        "provider_name": "Synthetic Upstream",
+        "gateway": "https://openrouter.ai/api/v1",
+        "max_cost_usd": "0",
+        "key_binding": "a" * 64,
+        "reasoning_required": True,
+    }
+    options = dict(generation_id=receipt["data"]["id"], attempt_id=attempt_id,
+                   requested_model="openrouter/" + route["model"],
+                   attempt_created_at=_ORIGINAL_ATTEMPT_CREATED_AT,
+                   expected_request_id=receipt["data"]["request_id"], free_route=route)
+    return receipt, options
+
+
+def test_bound_receipt_accepts_exact_zero_without_adding_reasoning_twice():
+    receipt, options = _bound_receipt()
+    evidence = recovery.verify_openrouter_generation(receipt, **options)
+    assert evidence.provider_cost_usd == "0"
+    assert evidence.provider_name == "Synthetic Upstream"
+    assert evidence.reasoning_tokens == 7
+    assert evidence.total_tokens == 49
+
+
+@pytest.mark.parametrize("value", [Decimal("0.125"), Decimal("1e-120")])
+def test_free_cost_conflict_carries_only_correlated_evidence(value):
+    receipt, options = _bound_receipt()
+    receipt["data"]["total_cost"] = value
+    del receipt["data"]["native_tokens_completion"]
+    with pytest.raises(recovery.OpenRouterCostConflict) as error:
+        recovery.verify_openrouter_generation(receipt, **options)
+    assert Decimal(error.value.evidence.provider_cost_usd) == value
+    assert error.value.evidence.route_binding == tuple(sorted(options["free_route"].items()))
+    assert not recovery.is_verified_openrouter_generation(error.value.evidence)
+
+
+@pytest.mark.parametrize("value", [None, Decimal("-0.125"), Decimal("Infinity"), Decimal("NaN"), "0", True])
+def test_bound_receipt_refuses_invalid_or_missing_cost(value):
+    receipt, options = _bound_receipt()
+    receipt["data"]["total_cost"] = value
+    with pytest.raises(recovery.ProviderReconciliationUnavailable):
+        recovery.verify_openrouter_generation(receipt, **options)
+
+
+@pytest.mark.parametrize(("field", "value"), [
+    ("provider_name", "Different Upstream"), ("provider_name", None),
+    ("native_tokens_reasoning", None), ("native_tokens_reasoning", -1),
+    ("native_tokens_reasoning", 33), ("native_tokens_reasoning", True),
+    ("native_tokens_total", 48), ("data_region", "eu"), ("is_byok", True),
+])
+def test_bound_receipt_refuses_unproven_route_or_metrics(field, value):
+    receipt, options = _bound_receipt()
+    receipt["data"][field] = value
+    with pytest.raises(recovery.ProviderReconciliationUnavailable):
+        recovery.verify_openrouter_generation(receipt, **options)
+
+
+@pytest.mark.parametrize("extra", [
+    b'"total_cost":1,"total_cost":0,',
+    b'"total_cost":0,"unknown":{"a":1,"a":2},',
+    b'"total_cost":NaN,',
+    b'"total_cost":Infinity,',
+    b'"total_cost":01,',
+])
+def test_wire_receipt_refuses_ambiguous_or_invalid_json(extra):
+    receipt, options = _bound_receipt()
+    del receipt["data"]["total_cost"]
+    receipt["data"]["latency"] = 1513
+    wire = json.dumps(receipt).encode().replace(b'{"data": {', b'{"data": {' + extra, 1)
+    with pytest.raises(recovery.ProviderReconciliationUnavailable):
+        recovery.verify_openrouter_generation(wire, **options)
