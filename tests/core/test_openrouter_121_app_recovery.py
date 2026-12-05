@@ -8,6 +8,8 @@ import asyncio
 import json
 import time
 import uuid
+from dataclasses import replace
+from decimal import Decimal
 
 import httpx
 import jwt
@@ -20,6 +22,10 @@ _MODEL = "fixture-vendor/fixture-chat:free"
 _PIN = "fixture-upstream/fp8"
 _PROVIDER = "Fixture Upstream"
 _API_KEY = "fixture-openrouter-key-only"
+_PAID_MODEL = "openai/gpt-oss-120b"
+_PAID_PIN = "amazon-bedrock/eu-west-1"
+_PAID_PROVIDER = "Amazon Bedrock"
+_PAID_API_KEY = "fixture-openrouter-eu-test-key-only"
 _GENERATION_ID = "gen-fixture-121"
 _REQUEST_ID = "req-fixture-121"
 
@@ -42,8 +48,9 @@ async def _ledger(pool, organization_id):
         """SELECT u.id, u.metadata->>'state' AS state, s.status, s.response
              FROM usage_events u JOIN simulation_requests s
                ON s.organization_id=u.organization_id AND s.request_id=u.id
-            WHERE u.organization_id=$1 AND u.event_type='system.quota_reservation'""",
-        organization_id,
+            WHERE u.organization_id=$1 AND u.event_type='system.quota_reservation'
+              AND ($2::text IS NULL OR u.id::text=$2)""",
+        organization_id, json.loads(attempt["metadata"])["context"]["quota_operation_id"] if attempt else None,
     )
     organization = await pool.fetchrow(
         """SELECT ai_accounting_blocked, messages_used_this_period
@@ -54,8 +61,17 @@ async def _ledger(pool, organization_id):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("paid", "scenario"),
+    [(False, "recover"), (True, "recover"), (True, "missing_permit"), (True, "revoked"),
+     (True, "rollback"), (True, "uncertified"), (True, "changed_key"), (True, "over_budget"),
+     (True, "zero_cost"), (True, "wrong_region"), (True, "concurrent")],
+    ids=["free", "eu-paid-test", "eu-no-permit", "eu-revoked-owner", "eu-audit-rollback",
+         "eu-uncertified-bound", "eu-changed-key", "eu-over-budget", "eu-zero-cost",
+         "eu-wrong-region", "eu-concurrent"],
+)
 async def test_openrouter_recovery_through_authenticated_simulator(
-    pg_pool, repo, sample_org, monkeypatch,
+    pg_pool, repo, sample_org, other_org, monkeypatch, paid, scenario,
 ):
     from src.api.routes import simulator
     from src.core import provider_accounting
@@ -65,15 +81,17 @@ async def test_openrouter_recovery_through_authenticated_simulator(
 
     org_id = sample_org["id"]
     auth_user_id = uuid.uuid4()
-    await pg_pool.execute(
-        "INSERT INTO auth.users(id,email) VALUES($1,$2)",
-        auth_user_id, f"{auth_user_id}@example.test",
-    )
-    await pg_pool.execute(
-        """INSERT INTO organization_memberships(organization_id,user_id,ruolo,joined_at)
-           SELECT $1,id,'owner',now() FROM user_profiles WHERE auth_user_id=$2""",
-        org_id, auth_user_id,
-    )
+    outsider_id = uuid.uuid4()
+    for member_org, member_id in [(org_id, auth_user_id), (other_org["id"], outsider_id)]:
+        await pg_pool.execute(
+            "INSERT INTO auth.users(id,email) VALUES($1,$2)",
+            member_id, f"{member_id}@example.test",
+        )
+        await pg_pool.execute(
+            """INSERT INTO organization_memberships(organization_id,user_id,ruolo,joined_at)
+               SELECT $1,id,'owner',now() FROM user_profiles WHERE auth_user_id=$2""",
+            member_org, member_id,
+        )
     await pg_pool.execute(
         """UPDATE organizations SET subscription_status='trialing', subscription_id=NULL,
                   trial_start=now()-interval '1 hour', trial_end=now()+interval '6 days',
@@ -87,6 +105,8 @@ async def test_openrouter_recovery_through_authenticated_simulator(
         "SUPABASE_JWT_AUD": "authenticated",
         "RATE_LIMIT_BACKEND": "memory",
         "DEMO_MODE": "false",
+        "APP_ENV": "test",
+        "SANDBOX_ONLY": "true",
         "AI_PROVIDER": "openrouter",
         "AI_MODEL": f"openrouter/{_MODEL}",
         "AI_MODEL_CHEAP": "",
@@ -107,10 +127,10 @@ async def test_openrouter_recovery_through_authenticated_simulator(
     async def jwks():
         return [jwk]
 
-    def bearer(aal):
+    def bearer(aal, *, actor_id=auth_user_id):
         now = int(time.time())
         payload = {
-            "sub": str(auth_user_id), "aud": "authenticated",
+            "sub": str(actor_id), "aud": "authenticated",
             "iss": f"{config['SUPABASE_URL']}/auth/v1", "iat": now,
             "exp": now + 600, "aal": aal,
             "amr": [{"method": "totp", "timestamp": now}] if aal == "aal2" else [],
@@ -121,56 +141,73 @@ async def test_openrouter_recovery_through_authenticated_simulator(
     monkeypatch.setattr(dependencies, "_get_supabase_jwks", jwks)
     monkeypatch.setattr(provider_accounting, "_PROVIDER_LEASE_SECONDS", 3)
 
-    prices = {"prompt": "0", "completion": "0", "request": "0"}
+    wire_model = _PAID_MODEL if paid else _MODEL
+    upstream = _PAID_PIN if paid else _PIN
+    provider_name = _PAID_PROVIDER if paid else _PROVIDER
+    provider_key = _PAID_API_KEY if paid else _API_KEY
+    provider_host = "eu.openrouter.ai" if paid else "openrouter.ai"
+    data_region = "europe" if paid else "global"
+    reported_cost = 0.0000046 if paid else 0
+    recovered_cost = {"over_budget": 0.02, "zero_cost": 0}.get(scenario, reported_cost)
+    prices = {
+        "prompt": "0.00000018" if paid else "0",
+        "completion": "0.00000070" if paid else "0",
+        "request": "0",
+    }
     endpoint = {
-        "model_id": _MODEL, "tag": _PIN, "provider_name": _PROVIDER, "status": 0,
-        "pricing": prices, "supported_parameters": [
-            "temperature", "max_tokens", "stop", "response_format",
-        ],
+        "model_id": wire_model, "tag": upstream, "provider_name": provider_name, "status": 0,
+        "pricing": prices,
+        "supported_parameters": ["temperature", "max_tokens", "stop"] + ([] if paid else ["response_format"]),
     }
     model = {
-        "id": _MODEL, "canonical_slug": _MODEL, "pricing": prices,
+        "id": wire_model, "canonical_slug": wire_model, "pricing": prices,
         "endpoints": ["/api/v1/chat/completions"],
         "architecture": {"input_modalities": ["text"], "output_modalities": ["text"]},
     }
     generation_requests = []
     recovery_requests = []
+    catalog_requests = []
     unexpected_requests = []
     generation_created_at = None
 
     def provider(request):
-        if request.url.host != "openrouter.ai" or request.headers.get("authorization") != f"Bearer {_API_KEY}":
+        if request.url.host != provider_host or request.headers.get("authorization") != f"Bearer {provider_key}":
             unexpected_requests.append((request.method, request.url.host))
             raise AssertionError("Unexpected external request in offline rehearsal")
         path = request.url.path
         if request.method == "GET":
             if path == "/api/v1/models/user":
+                catalog_requests.append(path)
                 return _wire_response({"data": [model]})
-            if path == f"/api/v1/models/{_MODEL}/endpoints":
-                return _wire_response({"data": {"id": _MODEL, "endpoints": [endpoint]}})
+            if path == f"/api/v1/models/{wire_model}/endpoints":
+                catalog_requests.append(path)
+                return _wire_response({"data": {"id": wire_model, "endpoints": [endpoint]}})
             if path == "/api/v1/endpoints/zdr":
+                catalog_requests.append(path)
                 return _wire_response({"data": [{**endpoint, "safety_retention": False}]})
             if path == "/api/v1/generation":
                 recovery_requests.append(request.url.params.get("id"))
                 assert recovery_requests == [_GENERATION_ID]
                 return _wire_response({"data": {
                     "id": _GENERATION_ID, "request_id": _REQUEST_ID,
-                    "external_user": generation_requests[0]["user"], "model": _MODEL,
-                    "provider_name": _PROVIDER, "data_region": "global", "is_byok": False,
+                    "external_user": generation_requests[0]["user"], "model": wire_model,
+                    "provider_name": provider_name,
+                    "data_region": "global" if scenario == "wrong_region" else data_region,
+                    "is_byok": False,
                     "created_at": generation_created_at, "latency": 27, "finish_reason": "stop",
                     "native_tokens_prompt": 10, "native_tokens_completion": 4,
-                    "native_tokens_reasoning": 1, "total_cost": 0,
+                    "native_tokens_reasoning": 1, "total_cost": recovered_cost,
                 }})
         if request.method == "POST" and path == "/api/v1/chat/completions":
             assert request.headers.get("x-openrouter-metadata") == "enabled"
             generation_requests.append(json.loads(request.content))
             assert len(generation_requests) == 1
             return _wire_response({
-                "id": _GENERATION_ID, "request_id": _REQUEST_ID, "model": _MODEL,
-                "provider": _PROVIDER, "choices": [{"message": {
+                "id": _GENERATION_ID, "request_id": _REQUEST_ID, "model": wire_model,
+                "provider": provider_name, "choices": [{"message": {
                     "content": "La risposta sintetica non deve essere riprodotta.",
                 }}], "usage": {"prompt_tokens": 10, "completion_tokens": 4,
-                                "total_tokens": 14, "cost": 0, "is_byok": False},
+                                "total_tokens": 14, "cost": reported_cost, "is_byok": False},
             }, headers={"x-generation-id": _GENERATION_ID, "x-request-id": _REQUEST_ID})
         unexpected_requests.append((request.method, path))
         raise AssertionError("Unexpected route in offline rehearsal")
@@ -182,6 +219,12 @@ async def test_openrouter_recovery_through_authenticated_simulator(
 
     async def async_transport(_transport, request):
         await request.aread()
+        if scenario == "revoked" and request.url.path == "/api/v1/generation":
+            await pg_pool.execute(
+                """DELETE FROM organization_memberships WHERE organization_id=$1
+                    AND user_id=(SELECT id FROM user_profiles WHERE auth_user_id=$2)""",
+                org_id, auth_user_id,
+            )
         return provider(request)
 
     monkeypatch.setattr(httpx.HTTPTransport, "handle_request", sync_transport)
@@ -203,34 +246,88 @@ async def test_openrouter_recovery_through_authenticated_simulator(
     app.include_router(simulator.router)
     app.include_router(billing_routes.router)
     app.state.repo = repo
-    app.state.orchestrator = ConversationOrchestrator(billing_repo=repo.billing_repo)
+    if paid:
+        from src.core import openrouter_paid_test
+
+        # A provider-certified input bound is an independent operational gate.
+        # This offline fixture makes the bound available only to this test.
+        if scenario != "uncertified":
+            monkeypatch.setattr(openrouter_paid_test, "_certified_dispatch_input_bound", lambda *_: 2400)
+        contract = openrouter_paid_test.OpenRouterPaidTest(
+            organization_id=org_id, owner_auth_user_id=auth_user_id,
+            run_id=uuid.uuid4(), workspace_id="fixture-workspace-121", api_key=provider_key,
+        )
+        app.state.openrouter_paid_test = contract
+        app.state.orchestrator = ConversationOrchestrator(billing_repo=repo.billing_repo, paid_test=contract)
+    else:
+        app.state.orchestrator = ConversationOrchestrator(billing_repo=repo.billing_repo)
+    if scenario == "rollback":
+        from src.core.db.repositories.billing_repo import BillingRepository
+
+        record_audit = BillingRepository._audit_provider_recovery
+
+        async def fail_terminal_audit(conn, org, attempt, actor, member, action, details):
+            if action == "provider_attempt.reconciled":
+                raise RuntimeError("offline rehearsal interruption before transactional audit")
+            return await record_audit(conn, org, attempt, actor, member, action, details)
+
+        monkeypatch.setattr(BillingRepository, "_audit_provider_recovery", staticmethod(fail_terminal_audit))
 
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://test",
     ) as client:
-        initial = await client.post("/api/messaggio", headers={
-            **bearer("aal1"), "Idempotency-Key": str(uuid.uuid4()),
-        }, json={"testo": "Quali sono i vostri orari?", "id_conversazione": str(uuid.uuid4())})
-        assert initial.status_code == 502, initial.text
+        async def submit_message():
+            return await client.post("/api/messaggio", headers={
+                **bearer("aal2" if paid else "aal1"), "Idempotency-Key": str(uuid.uuid4()),
+            }, json={"testo": "Quali sono i vostri orari?", "id_conversazione": str(uuid.uuid4())})
+
+        if scenario == "concurrent":
+            initial, competing = await asyncio.gather(submit_message(), submit_message())
+            assert {initial.status_code, competing.status_code} <= {502, 503}
+        else:
+            initial = await submit_message()
+            assert initial.status_code == 502, initial.text
+        if scenario == "uncertified":
+            assert generation_requests == recovery_requests == catalog_requests == interruptions == unexpected_requests == []
+            attempt, quota, organization = await _ledger(pg_pool, org_id)
+            assert attempt is None and quota["state"] == "released" and quota["response"] is None
+            assert dict(organization) == {"ai_accounting_blocked": False, "messages_used_this_period": 7}
+            return
         assert interruptions and len(interruptions) == 1
         sent, = generation_requests
-        assert sent["model"] == _MODEL
+        assert sent["model"] == wire_model
         assert sent["user"] == str(interruptions[0])
         assert "models" not in sent
         preferences = sent["provider"]
-        assert preferences["only"] == [_PIN]
+        assert preferences["only"] == [upstream]
         assert preferences["allow_fallbacks"] is False
         assert preferences["data_collection"] == "deny"
         assert preferences["zdr"] is True
         assert preferences["require_parameters"] is True
-        assert preferences["max_price"] == {"prompt": 0, "completion": 0, "request": 0, "image": 0}
+        assert preferences["max_price"] == {
+            "prompt": 0.18 if paid else 0, "completion": 0.70 if paid else 0, "request": 0, "image": 0,
+        }
+        if paid:
+            assert "response_format" not in sent
+            assert 0 < sent["max_tokens"] <= 1000
         assert recovery_requests == []
         prior, quota, org = await _ledger(pg_pool, org_id)
         assert prior["id"] == interruptions[0] and prior["generation_id"] == _GENERATION_ID
         assert prior["dispatch_state"] == "uncertain"
         prior_metadata = json.loads(prior["metadata"])
         assert prior_metadata["accounting_status"] == "unresolved"
-        assert prior_metadata["openrouter_free_route"]["upstream"] == _PIN
+        route_key = "openrouter_paid_test_route" if paid else "openrouter_free_route"
+        route = prior_metadata[route_key]
+        assert route["upstream"] == upstream
+        assert provider_key not in prior["metadata"]
+        if paid:
+            assert route["owner_auth_user_id"] == str(auth_user_id)
+            assert route["workspace_id"] == "fixture-workspace-121"
+            assert route["run_id"] == str(contract.run_id)
+            assert route["max_cost_usd"] == "0.01"
+            reserve = Decimal(route["reserved_cost_usd"])
+            assert reserve == Decimal("0.00000018") * 2400 + Decimal("0.00000070") * sent["max_tokens"]
+            assert 0 < reserve <= Decimal("0.001132")
         assert dict(org) == {"ai_accounting_blocked": True, "messages_used_this_period": 7}
         assert quota["state"] == "reserved" and quota["status"] == "reserved" and quota["response"] is None
 
@@ -245,29 +342,55 @@ async def test_openrouter_recovery_through_authenticated_simulator(
         assert 0 <= expiration["wait"] <= 3
         await asyncio.sleep(float(expiration["wait"]) + 0.1)
         recovery_url = f"/api/billing/provider-attempts/{prior['id']}/recover"
+        outsider = await client.post(recovery_url, headers=bearer("aal2", actor_id=outsider_id))
+        if outsider.status_code == 200:
+            assert outsider.json() == {"state": "unavailable"}
+        else:
+            assert outsider.status_code in {403, 404, 409}, outsider.text
         denied = await client.post(recovery_url, headers=bearer("aal1"))
         assert denied.status_code == 403
         assert recovery_requests == []
+        if scenario == "missing_permit":
+            app.state.openrouter_paid_test = None
+        if scenario == "changed_key":
+            app.state.openrouter_paid_test = replace(contract, api_key="fixture-openrouter-key-rotated")
         recovered = await client.post(recovery_url, headers=bearer("aal2"))
-        assert recovered.status_code == 200, recovered.text
-        assert recovered.json() == {"state": "verified", "provider": "openrouter"}
         after, quota_after, org_after = await _ledger(pg_pool, org_id)
         assert after["id"] == prior["id"] and after["generation_id"] == _GENERATION_ID
-        assert after["dispatch_state"] == "verified" and after["lease_epoch"] > prior["lease_epoch"]
         evidence = json.loads(after["metadata"])
-        assert evidence["accounting_status"] == "recorded"
-        assert evidence["reconciliation_source"] == "openrouter_generation_api"
-        assert evidence["provider_name"] == _PROVIDER and evidence["native_tokens_reasoning"] == 1
-        assert evidence["openrouter_free_route"] == prior_metadata["openrouter_free_route"]
-        assert evidence["provider_cost_usd"] == "0" and evidence["estimated_cost_eur"] == 0
-        assert (evidence["prompt_tokens"], evidence["completion_tokens"], evidence["total_tokens"]) == (10, 4, 14)
         assert quota_after == quota
-        assert dict(org_after) == {"ai_accounting_blocked": False, "messages_used_this_period": 7}
+        assert evidence[route_key] == prior_metadata[route_key]
+        assert org_after["messages_used_this_period"] == 7
+        if scenario in {"recover", "concurrent"}:
+            assert recovered.status_code == 200, recovered.text
+            assert recovered.json() == {"state": "verified", "provider": "openrouter"}
+            assert after["dispatch_state"] == "verified" and after["lease_epoch"] > prior["lease_epoch"]
+            assert evidence["accounting_status"] == "recorded"
+            assert evidence["reconciliation_source"] == "openrouter_generation_api"
+            assert evidence["provider_name"] == provider_name and evidence["native_tokens_reasoning"] == 1
+            assert Decimal(evidence["provider_cost_usd"]) == Decimal(str(reported_cost))
+            assert evidence["estimated_cost_eur"] == (None if paid else 0)
+            assert (evidence["prompt_tokens"], evidence["completion_tokens"], evidence["total_tokens"]) == (10, 4, 14)
+            assert org_after["ai_accounting_blocked"] is False
+            replay = await client.post(recovery_url, headers=bearer("aal2"))
+            assert replay.status_code == 200 and replay.json()["state"] == "verified"
+            if paid:
+                # Retry with a fresh application request after release of the
+                # hold. The original paid dispatch still consumes the slot.
+                new_generation = await submit_message()
+                assert new_generation.status_code == 502, new_generation.text
+        else:
+            assert recovered.status_code in {403, 409, 503}, recovered.text
+            assert after["dispatch_state"] == "uncertain" and evidence["accounting_status"] == "unresolved"
+            if scenario in {"over_budget", "zero_cost"}:
+                assert Decimal(evidence["provider_cost_usd"]) == Decimal(str(recovered_cost))
+                assert evidence["provider_cost_conflict"] is True
+            else:
+                assert evidence.get("provider_cost_usd") is None
+            assert org_after["ai_accounting_blocked"] is True
 
-        replay = await client.post(recovery_url, headers=bearer("aal2"))
-        assert replay.status_code == 200 and replay.json()["state"] == "verified"
-
-    assert len(generation_requests) == 1 and recovery_requests == [_GENERATION_ID]
+    assert len(generation_requests) == 1
+    assert recovery_requests == ([] if scenario in {"missing_permit", "changed_key"} else [_GENERATION_ID])
     assert unexpected_requests == []
     assert await pg_pool.fetchval(
         """SELECT count(*) FROM usage_events
@@ -277,4 +400,4 @@ async def test_openrouter_recovery_through_authenticated_simulator(
         """SELECT count(*) FROM audit_log
             WHERE organization_id=$1 AND target_id=$2 AND action='provider_attempt.reconciled'""",
         org_id, prior["id"],
-    ) == 1
+    ) == (1 if scenario in {"recover", "concurrent"} else 0)

@@ -22,10 +22,13 @@ from src.core.openrouter_recovery_models import recovery_model_matches
 from src.core.provider_accounting import RawProviderUsage
 from src.core.provider_evidence import (
     openrouter_cost_contract_required,
+    paid_openrouter_usage_within_budget,
     parse_provider_usd,
+    parse_stored_provider_usd,
     reject_provider_json_constant,
     unique_provider_json_object,
     verified_free_route,
+    verified_paid_route,
     safe_provider_generation_id,
     safe_provider_request_id,
 )
@@ -33,6 +36,7 @@ from src.core.provider_evidence import (
 _ISSUER = object()
 _MAX_BODY = 32 * 1024
 _GENERATION_ENDPOINT = "https://openrouter.ai/api/v1/generation"
+_PAID_TEST_GATEWAY = "https://eu.openrouter.ai/api/v1"
 _GENERATION_LOOKUP_RETRY_DELAYS = (0.5, 1.0, 2.0)
 _GENERATION_LOOKUP_TIMEOUT_SECONDS = 12.0
 
@@ -50,7 +54,7 @@ class OpenRouterGenerationIdentity:
     provider_cost_usd: str
     created_at: datetime
     provider_name: str | None
-    route_binding: tuple[tuple[str, str | bool], ...] | None = field(repr=False)
+    route_binding: tuple[tuple[str, str | bool | int], ...] | None = field(repr=False)
     _issuer: object = field(repr=False, compare=False)
 
 
@@ -84,6 +88,7 @@ def verify_openrouter_generation(
     attempt_created_at: datetime,
     expected_request_id: str | None,
     free_route: dict | None = None,
+    paid_route: dict | None = None,
 ) -> VerifiedOpenRouterGeneration:
     """Verify account-authenticated OpenRouter metadata against one attempt."""
     if (not safe_provider_generation_id(generation_id)
@@ -112,7 +117,16 @@ def verify_openrouter_generation(
         raise ProviderReconciliationUnavailable from None
     metadata = {"provider": "openrouter", "requested_model": requested_model}
     route = None
-    if free_route is not None:
+    if paid_route is not None:
+        route = verified_paid_route({
+            **metadata, "task_type": "simulator", "openrouter_paid_test_route": paid_route,
+        })
+        if (free_route is not None or route is None or data.get("model") != route["model"]
+                or data.get("provider_name") != route["provider_name"]
+                or data.get("is_byok") is not False or data.get("data_region") != "europe"
+                or data.get("endpoint_tag", route["upstream"]) != route["upstream"]):
+            raise ProviderReconciliationUnavailable
+    elif free_route is not None:
         metadata["openrouter_free_route"] = free_route
         route = verified_free_route(metadata)
         if (route is None or data.get("model") != route["model"]
@@ -149,7 +163,9 @@ def verify_openrouter_generation(
         "route_binding": tuple(sorted(route.items())) if route is not None else None,
         "_issuer": _ISSUER,
     }
-    if openrouter_cost_contract_required(metadata) and provider_cost_usd != 0:
+    if ((paid_route is not None
+             and not 0 < provider_cost_usd <= parse_stored_provider_usd(route["reserved_cost_usd"]))
+            or (openrouter_cost_contract_required(metadata) and provider_cost_usd != 0)):
         # A correlated charge is evidence of a conflict even when the receipt
         # cannot establish valid usage. Do not retain the unverified metrics.
         raise OpenRouterCostConflict(OpenRouterGenerationIdentity(**identity))
@@ -181,6 +197,16 @@ def verify_openrouter_generation(
             )):
         raise ProviderReconciliationUnavailable
 
+    if paid_route is not None and (
+        not paid_openrouter_usage_within_budget(route, provider_cost_usd, prompt_tokens, completion_tokens)
+        or data.get("cancelled", False) is not False
+        or any(type(data.get(name, 0)) is not int or data.get(name, 0) != 0 for name in (
+            "native_tokens_cached", "native_tokens_completion_images", "num_fetches",
+            "num_input_audio_prompt", "num_media_completion", "num_media_prompt", "num_search_results",
+        ))
+    ):
+        raise ProviderReconciliationUnavailable
+
     try:
         latency = parse_provider_usd(data.get("latency"))
     except ValueError:
@@ -203,11 +229,15 @@ def is_verified_openrouter_identity(value) -> bool:
     return type(value) in {OpenRouterGenerationIdentity, VerifiedOpenRouterGeneration} and value._issuer is _ISSUER
 
 
-async def fetch_openrouter_generation(api_key: str, generation_id: str) -> bytes:
+async def fetch_openrouter_generation(
+    api_key: str, generation_id: str, *, gateway: str | None = None,
+) -> bytes:
     """Read one OpenRouter generation, retrying only brief metadata-index 404s."""
     if (type(api_key) is not str or len(api_key) < 16
-            or not safe_provider_generation_id(generation_id)):
+            or not safe_provider_generation_id(generation_id)
+            or gateway not in (None, _PAID_TEST_GATEWAY)):
         raise ProviderReconciliationUnavailable
+    endpoint = _GENERATION_ENDPOINT if gateway is None else f"{_PAID_TEST_GATEWAY}/generation"
     try:
         # OpenRouter may index a completed generation a few seconds after the
         # completion response. A 404 is retried for a short fixed window only;
@@ -221,7 +251,7 @@ async def fetch_openrouter_generation(api_key: str, generation_id: str) -> bytes
         ):
             for attempt in range(len(_GENERATION_LOOKUP_RETRY_DELAYS) + 1):
                 async with client.stream(
-                    "GET", _GENERATION_ENDPOINT, params={"id": generation_id},
+                    "GET", endpoint, params={"id": generation_id},
                     headers={
                         "Authorization": f"Bearer {api_key}",
                         "Accept-Encoding": "identity",

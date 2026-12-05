@@ -13,6 +13,7 @@ import time
 from src.agents.responder_agent import crea_crew
 from src.core.llm_config import (
     LLM_CONCURRENCY_SEM,
+    LLMRoute,
     LLMRouteRequest,
     budget_ratio_from_billing,
     route_llm,
@@ -48,6 +49,14 @@ def _route_request_for_message(
         remaining_budget_ratio=budget_ratio_from_billing(billing),
         intent=intent,
     )
+
+
+def _execution_route(request, provider_context):
+    if getattr(provider_context, "paid_test", None) is None:
+        return route_llm(request)
+    from src.core.openrouter_paid_test import MODEL
+
+    return LLMRoute(f"openrouter/{MODEL}", "premium", "openrouter_paid_test", ())
 
 
 def _validate_output(risultato) -> RispostaOutput:
@@ -116,7 +125,7 @@ def genera_risposta(
     _execution_gate(messaggio, provider_context)
     billing = provider_context.billing_snapshot
     route_request = _route_request_for_message(messaggio, billing, intent)
-    route = route_llm(route_request)
+    route = _execution_route(route_request, provider_context)
     errors: list[str] = []
     for model_index, model in enumerate([route.model, *route.fallback_models][:3]):
         try:
@@ -156,7 +165,7 @@ async def genera_risposta_async(
     booking_catalog = await _published_booking_catalog(messaggio, profilo, provider_context)
     billing = provider_context.billing_snapshot
     route_request = _route_request_for_message(messaggio, billing, intent)
-    route = route_llm(route_request)
+    route = _execution_route(route_request, provider_context)
     errors: list[str] = []
     inizio = time.monotonic()
     async with LLM_CONCURRENCY_SEM:

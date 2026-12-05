@@ -13,6 +13,7 @@ import threading
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from decimal import Decimal
+from hmac import compare_digest
 from uuid import UUID, uuid4
 
 from src.core.billing.suspension import AIGenerationBlocked, assert_ai_generation_allowed
@@ -20,10 +21,13 @@ from src.core.ai_providers import PROVIDERS
 from src.core.provider_evidence import (
     openrouter_cost_contract_required,
     openrouter_key_binding,
+    openrouter_paid_contract_required,
     openrouter_route_sha256,
     parse_provider_usd,
+    parse_stored_provider_usd,
     safe_provider_generation_id,
     verified_free_route,
+    verified_paid_route,
 )
 
 _ISSUER = object()
@@ -61,6 +65,16 @@ def _json(value):
 
 def _object(value):
     return json.loads(value) if isinstance(value, str) else dict(value)
+
+
+def _paid_post_cost_observation(route, amount):
+    if amount is None:
+        return {}
+    amount = parse_provider_usd(amount)
+    return {
+        "observed_provider_cost_usd": format(amount, "f"),
+        "provider_cost_conflict": not 0 < amount <= parse_stored_provider_usd(route["reserved_cost_usd"]),
+    }
 
 
 def provider_model_matches(requested, actual):
@@ -130,7 +144,7 @@ class ProviderAccountingContext:
 
     def __init__(self, pool, organization_id, actor_auth_user_id, worker_message_id,
                  simulation_request_id, simulation_claim_token, task_type, context,
-                 billing_snapshot, quota_operation, quota_ticket, issuer):
+                 billing_snapshot, quota_operation, quota_ticket, issuer, paid_test=None):
         if issuer is not _ISSUER:
             _deny()
         self.pool = pool
@@ -144,6 +158,7 @@ class ProviderAccountingContext:
         self.billing_snapshot = dict(billing_snapshot)
         self._quota_operation = quota_operation
         self._quota_ticket = quota_ticket
+        self._paid_test = paid_test
         from src.core.billing.quota_reservations import QuotaLease
         self._caller_quota_lease = QuotaLease.current(quota_operation, quota_ticket)
         self.execution_id = uuid4()
@@ -174,11 +189,15 @@ class ProviderAccountingContext:
     def __reduce_ex__(self, protocol):
         raise TypeError("Provider accounting contexts cannot be serialized")
 
+    @property
+    def paid_test(self):
+        return self._paid_test
+
     @classmethod
     async def open(cls, pool, organization_id, *, task_type, actor_auth_user_id=None,
                    worker_message_id=None, simulation_request_id=None,
                    simulation_claim_token=None, context=None,
-                   quota_operation=None, quota_ticket=None):
+                   quota_operation=None, quota_ticket=None, paid_test=None):
         """Verify scope and current entitlement before constructing an LLM client.
 
         A04 paths must present an unforgeable reservation ticket. Preview and
@@ -232,6 +251,12 @@ class ProviderAccountingContext:
             _deny()
         if message_id is not None and task_type not in {"customer_message", "simulator"}:
             _deny()
+        if paid_test is not None:
+            from src.core.openrouter_paid_test import OpenRouterPaidTest
+
+            if (type(paid_test) is not OpenRouterPaidTest or not simulation_claimed
+                    or not paid_test.permits(org_id, actor_id, simulator=task_type == "simulator")):
+                _deny()
         context = dict(context or {})
         if (set(context) - {"message_id", "conversation_id", "trace_id", "simulation_request_id",
                             "quota_operation_id", "quota_claim_id", "quota_period_id"}
@@ -293,12 +318,14 @@ class ProviderAccountingContext:
                 state = await cls._unresolved_state(conn, org_id)
                 if state == "blocked":
                     _deny()
+                if paid_test is not None and await cls._verify_actor(conn, org_id, actor_id) != "owner":
+                    _deny()
         except ProviderAccountingError:
             raise
         except Exception:
             _deny()
         return cls(pool, org_id, actor_id, message_id, simulation_id, simulation_claim,
-                   task_type, context, billing, quota_operation, quota_ticket, _ISSUER)
+                   task_type, context, billing, quota_operation, quota_ticket, _ISSUER, paid_test)
 
     @staticmethod
     async def _verify_actor(conn, organization_id, auth_user_id):
@@ -321,6 +348,7 @@ class ProviderAccountingContext:
         )
         if membership is None:
             _deny()
+        return membership["ruolo"]
 
     @staticmethod
     async def _verify_inbound_message(conn, organization_id, message_id):
@@ -438,9 +466,15 @@ class ProviderAccountingContext:
     async def _recheck_scope_and_billing(self, conn):
         if self._quota_operation is not None:
             from src.core.billing.quota_reservations import QuotaReservations
-            return await QuotaReservations(self.pool).verify_ticket(
+            billing = await QuotaReservations(self.pool).verify_ticket(
                 conn, self._quota_operation, self._quota_ticket,
             )
+            if self._paid_test is not None:
+                if (not self._paid_test.permits(
+                    self.organization_id, self.actor_auth_user_id, simulator=self.task_type == "simulator",
+                ) or await self._verify_actor(conn, self.organization_id, self.actor_auth_user_id) != "owner"):
+                    _deny()
+            return billing
         inbound_message = None
         simulation_reservation = None
         if self.actor_auth_user_id is not None:
@@ -466,7 +500,7 @@ class ProviderAccountingContext:
         return self._authorize_billing(dict(row), inbound_message, simulation_reservation)
 
     async def begin(self, provider: str, model: str, reason: str, *,
-                    free_route=None, openrouter_api_key: str | None = None) -> ProviderAttempt:
+                    free_route=None, paid_route=None, openrouter_api_key: str | None = None) -> ProviderAttempt:
         if (provider not in PROVIDERS or type(model) is not str or not model or len(model) > 256
                 or type(reason) is not str or not reason or len(reason) > 128):
             _deny()
@@ -494,7 +528,27 @@ class ProviderAccountingContext:
             "failure_code": None,
         }
         route_sha256 = None
-        if openrouter_cost_contract_required(metadata):
+        if self._paid_test is not None:
+            from src.core.openrouter_paid_test import PaidOpenRouterRoute
+
+            if (type(paid_route) is not PaidOpenRouterRoute or free_route is not None
+                    or type(openrouter_api_key) is not str
+                    or not compare_digest(openrouter_api_key.encode(), self._paid_test.api_key.encode())):
+                _deny()
+            metadata["openrouter_paid_test_route"] = {
+                **paid_route.metadata(),
+                "key_binding": openrouter_key_binding(openrouter_api_key, attempt_id),
+                "workspace_id": self._paid_test.workspace_id,
+                "run_id": str(self._paid_test.run_id),
+                "owner_auth_user_id": str(self.actor_auth_user_id),
+            }
+            route = verified_paid_route(metadata)
+            if route is None:
+                _deny()
+            route_sha256 = openrouter_route_sha256(route)
+        elif paid_route is not None:
+            _deny()
+        elif openrouter_cost_contract_required(metadata):
             from src.core.cost_policy import FreeOpenRouterRoute
 
             if (type(free_route) is not FreeOpenRouterRoute
@@ -519,6 +573,17 @@ class ProviderAccountingContext:
                 # and before provider HTTP is dispatched.
                 async with self.pool.acquire() as conn, conn.transaction():
                     await self._recheck_scope_and_billing(conn)
+                    if self._paid_test is not None:
+                        if await conn.fetchval(
+                            "SELECT id FROM organizations WHERE id=$1 FOR UPDATE", self.organization_id,
+                        ) is None or await conn.fetchval(
+                            """SELECT EXISTS(SELECT 1 FROM usage_events
+                                 WHERE organization_id=$1 AND event_type=$2)""",
+                            self.organization_id, _ATTEMPT,
+                        ):
+                            # The isolated tenant has a single permanent slot, even
+                            # after failure or settlement. The inserted row is its reserve.
+                            _deny()
                     state = await self._unresolved_state(conn, self.organization_id)
                     if state == "blocked":
                         _deny()
@@ -587,10 +652,14 @@ class ProviderAccountingContext:
                          WHERE organization_id=$1 AND id=$2 AND event_type=$3 FOR UPDATE""",
                     self.organization_id, attempt.attempt_id, _ATTEMPT,
                 )
-                route = verified_free_route(_object(data)) if data is not None else None
+                metadata = _object(data) if data is not None else {}
+                route = (verified_paid_route(metadata) if self._paid_test is not None
+                         else verified_free_route(metadata))
                 if route is None or openrouter_route_sha256(route) != attempt.route_sha256:
                     _deny()
                 details["openrouter_route_sha256"] = attempt.route_sha256
+                if self._paid_test is not None:
+                    details["openrouter_paid_test"] = True
             row = await conn.fetchrow(
                 """UPDATE provider_attempt_runtime
                       SET dispatch_state='dispatching',updated_at=now()
@@ -796,6 +865,21 @@ class ProviderAccountingContext:
             provider_generation_id = provider_generation_id or lease["generation_id"]
             expected["provider_request_id"] = provider_request_id
             expected["provider_generation_id"] = provider_generation_id
+            if self._paid_test is not None or openrouter_paid_contract_required(metadata):
+                route = verified_paid_route(metadata)
+                if route is None or openrouter_route_sha256(route) != attempt.route_sha256:
+                    _deny()
+                amount = (usage.provider_cost_usd
+                          if usage.provider_name == route["provider_name"]
+                          and safe_provider_generation_id(provider_generation_id) else None)
+                # The paid Test reserve can only settle from the authenticated
+                # generation lookup. The live chat body never releases the hold.
+                await self._record_uncertain(
+                    conn, attempt, metadata, lease, "invalid_usage", latency_ms,
+                    usage.actual_model, None, provider_request_id, provider_generation_id,
+                    _paid_post_cost_observation(route, amount),
+                )
+                return False
             free_contract = openrouter_cost_contract_required(metadata)
             provider_observation = {}
             if free_contract:
@@ -968,14 +1052,20 @@ class ProviderAccountingContext:
             provider_generation_id = provider_generation_id or lease["generation_id"]
             observation = {}
             if provider_cost_usd is not None:
-                if not openrouter_cost_contract_required(metadata):
-                    _deny()
                 try:
                     amount = parse_provider_usd(provider_cost_usd)
+                    if openrouter_paid_contract_required(metadata):
+                        route = verified_paid_route(metadata)
+                        if route is None or openrouter_route_sha256(route) != attempt.route_sha256:
+                            _deny()
+                        observation = _paid_post_cost_observation(route, amount)
+                    elif openrouter_cost_contract_required(metadata):
+                        observation = {"provider_cost_usd": "0" if amount == 0 else format(amount, "f"),
+                                       "provider_cost_conflict": amount != 0}
+                    else:
+                        _deny()
                 except ValueError:
                     _deny()
-                observation = {"provider_cost_usd": "0" if amount == 0 else format(amount, "f"),
-                               "provider_cost_conflict": amount != 0}
             # A retry may be observing a commit that reached PostgreSQL despite
             # a connection failure. Preserve a new cost conflict separately.
             if (metadata.get("accounting_status") == "recorded"
@@ -1010,7 +1100,7 @@ class ProviderAccountingContext:
         if terminal and observation.get("provider_cost_conflict") is not True:
             return
         if terminal:
-            route = verified_free_route(metadata)
+            route = verified_paid_route(metadata) or verified_free_route(metadata)
             if (route is None or metadata.get("accounting_status") != "recorded"
                     or not safe_provider_generation_id(provider_generation_id)
                     or lease["generation_id"] != provider_generation_id
