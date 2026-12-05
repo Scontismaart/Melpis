@@ -65,10 +65,11 @@ async def _ledger(pool, organization_id):
     ("paid", "scenario"),
     [(False, "recover"), (True, "recover"), (True, "missing_permit"), (True, "revoked"),
      (True, "rollback"), (True, "uncertified"), (True, "changed_key"), (True, "over_budget"),
-     (True, "zero_cost"), (True, "wrong_region"), (True, "concurrent")],
+     (True, "zero_cost"), (True, "missing_cost"), (True, "wrong_region"),
+     (True, "wrong_endpoint"), (True, "concurrent")],
     ids=["free", "eu-paid-test", "eu-no-permit", "eu-revoked-owner", "eu-audit-rollback",
          "eu-uncertified-bound", "eu-changed-key", "eu-over-budget", "eu-zero-cost",
-         "eu-wrong-region", "eu-concurrent"],
+         "eu-missing-cost", "eu-wrong-region", "eu-wrong-endpoint", "eu-concurrent"],
 )
 async def test_openrouter_recovery_through_authenticated_simulator(
     pg_pool, repo, sample_org, other_org, monkeypatch, paid, scenario,
@@ -193,10 +194,12 @@ async def test_openrouter_recovery_through_authenticated_simulator(
                     "external_user": generation_requests[0]["user"], "model": wire_model,
                     "provider_name": provider_name,
                     "data_region": "global" if scenario == "wrong_region" else data_region,
+                    **({"endpoint_tag": "amazon-bedrock/us-east-1"} if scenario == "wrong_endpoint" else {}),
                     "is_byok": False,
                     "created_at": generation_created_at, "latency": 27, "finish_reason": "stop",
                     "native_tokens_prompt": 10, "native_tokens_completion": 4,
-                    "native_tokens_reasoning": 1, "total_cost": recovered_cost,
+                    "native_tokens_reasoning": 1,
+                    **({"total_cost": recovered_cost} if scenario != "missing_cost" else {}),
                 }})
         if request.method == "POST" and path == "/api/v1/chat/completions":
             assert request.headers.get("x-openrouter-metadata") == "enabled"

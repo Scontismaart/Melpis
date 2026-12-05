@@ -509,6 +509,8 @@ class BillingRepository(TenantScopedRepository):
                 return {"state": "unavailable"}
             metadata = json.loads(row["metadata"]) if isinstance(row["metadata"], str) else dict(row["metadata"])
             paid_route = verified_paid_route(metadata)
+            if paid_test is not None and not openrouter_paid_contract_required(metadata):
+                return {"state": "unavailable"}
             if openrouter_paid_contract_required(metadata) and (
                 member["ruolo"] != "owner" or not paid_openrouter_recovery_scope(
                     paid_test, paid_route, organization_id, actor_auth_user_id, attempt_id,
