@@ -103,7 +103,17 @@ def crea_llm(
     if selected_model is None and route_request is not None:
         selected_model = route_llm(route_request).model
     selected_model = selected_model or configured_model()
-    policy = resolve_llm_client_policy(selected_model)
+    paid_test = getattr(provider_context, "paid_test", None)
+    if paid_test is not None:
+        from src.core.openrouter_paid_test import MAX_COMPLETION_TOKENS
+
+        if provider_context.task_type != "simulator":
+            raise ProviderAccountingError("Paid OpenRouter scope requires authenticated simulator admission")
+        policy = resolve_llm_client_policy(selected_model, paid_test=paid_test)
+        if max_tokens is None:
+            max_tokens = MAX_COMPLETION_TOKENS
+    else:
+        policy = resolve_llm_client_policy(selected_model)
 
     if max_tokens is None:
         max_tokens = int(os.getenv("LLM_MAX_TOKENS", "250"))

@@ -71,9 +71,9 @@ def is_openrouter_free_model(model: str) -> bool:
     return bool(_FREE_OPENROUTER_MODEL.fullmatch(model))
 
 
-def _catalog_data(client: httpx.Client, path: str):
+def _catalog_data(client: httpx.Client, path: str, *, gateway: str = OPENROUTER_GATEWAY):
     deadline = time.monotonic() + _CATALOG_TIMEOUT_SECONDS
-    with client.stream("GET", f"{OPENROUTER_GATEWAY}{path}") as response:
+    with client.stream("GET", f"{gateway}{path}") as response:
         if response.status_code != 200:
             raise ValueError("Catalog request did not return a full response")
         if response.headers.get("content-encoding", "identity").lower() != "identity":

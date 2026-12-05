@@ -474,3 +474,82 @@ def test_wire_receipt_refuses_ambiguous_or_invalid_json(extra):
     wire = json.dumps(receipt).encode().replace(b'{"data": {', b'{"data": {' + extra, 1)
     with pytest.raises(recovery.ProviderReconciliationUnavailable):
         recovery.verify_openrouter_generation(wire, **options)
+
+
+@pytest.fixture
+def paid_receipt():
+    from src.core.openrouter_paid_test import PaidOpenRouterRoute
+
+    attempt_id = uuid.uuid4()
+    created = datetime(2026, 12, 5, tzinfo=timezone.utc)
+    route = PaidOpenRouterRoute("Amazon Bedrock", 2500, 1000, frozenset()).metadata()
+    route.update(key_binding="a" * 64, workspace_id="fixture-workspace",
+                 run_id=str(uuid.uuid4()), owner_auth_user_id=str(uuid.uuid4()))
+    data = {
+        "id": "gen-test-paid-001", "request_id": "req-test-paid-001",
+        "external_user": str(attempt_id), "model": route["model"], "data_region": "europe",
+        "is_byok": False, "provider_name": route["provider_name"], "endpoint_tag": route["upstream"],
+        "native_tokens_prompt": 10, "native_tokens_completion": 4, "native_tokens_reasoning": 1,
+        "total_cost": Decimal("0.00000460"), "latency": 27, "finish_reason": "stop",
+        "created_at": created.isoformat(),
+    }
+    return data, dict(generation_id=data["id"], attempt_id=attempt_id,
+                      requested_model="openrouter/" + route["model"], attempt_created_at=created,
+                      expected_request_id=data["request_id"], paid_route=route)
+
+
+def test_paid_receipt_preserves_exact_usd_and_native_reasoning(paid_receipt):
+    data, options = paid_receipt
+    result = recovery.verify_openrouter_generation({"data": data}, **options)
+    assert result.provider_cost_usd == "0.00000460"
+    assert result.route_binding == tuple(sorted(options["paid_route"].items()))
+    assert (result.prompt_tokens, result.completion_tokens, result.total_tokens, result.reasoning_tokens) == (10, 4, 14, 1)
+
+
+@pytest.mark.parametrize("value", [Decimal("0"), Decimal("0.001151"), Decimal("0.01000000000001")])
+def test_paid_receipt_preserves_authenticated_spend_conflict(paid_receipt, value):
+    data, options = paid_receipt
+    data["total_cost"] = value
+    del data["native_tokens_completion"]
+    with pytest.raises(recovery.OpenRouterCostConflict) as error:
+        recovery.verify_openrouter_generation({"data": data}, **options)
+    assert Decimal(error.value.evidence.provider_cost_usd) == value
+    assert not recovery.is_verified_openrouter_generation(error.value.evidence)
+
+
+@pytest.mark.parametrize(("field", "value"), [
+    ("total_cost", None), ("total_cost", "0.00000460"), ("total_cost", Decimal("-0.000001")),
+    ("data_region", "global"), ("endpoint_tag", "amazon-bedrock/us-east-1"), ("provider_name", "Different Provider"),
+    ("model", "openai/gpt-oss-20b"), ("external_user", "different-attempt"), ("request_id", "req-different-1"),
+    ("is_byok", True), ("native_tokens_prompt", 2501), ("native_tokens_completion", 1001),
+    ("native_tokens_reasoning", None), ("native_tokens_reasoning", 5),
+    ("native_tokens_cached", 1), ("num_media_prompt", 1), ("cancelled", True),
+])
+def test_paid_receipt_rejects_mismatches_and_missing_or_invalid_metrics(paid_receipt, field, value):
+    data, options = paid_receipt
+    data[field] = value
+    with pytest.raises(recovery.ProviderReconciliationUnavailable):
+        recovery.verify_openrouter_generation({"data": data}, **options)
+
+
+@pytest.mark.parametrize(("field", "value"), [
+    ("reserved_cost_usd", "0"), ("reserved_cost_usd", "0.01"), ("max_prompt_tokens", 2501),
+    ("max_completion_tokens", 1001), ("gateway", "https://openrouter.ai/api/v1"),
+])
+def test_paid_receipt_rejects_inconsistent_dispatch_binding(paid_receipt, field, value):
+    data, options = paid_receipt
+    options["paid_route"][field] = value
+    with pytest.raises(recovery.ProviderReconciliationUnavailable):
+        recovery.verify_openrouter_generation({"data": data}, **options)
+
+
+@pytest.mark.asyncio
+async def test_paid_recovery_rejects_other_gateways_without_network(monkeypatch):
+    _Client.calls = []
+    monkeypatch.setattr(recovery.httpx, "AsyncClient", _Client)
+    for gateway in ("https://openrouter.ai/api/v1", "https://eu.openrouter.ai.example.test/api/v1"):
+        with pytest.raises(recovery.ProviderReconciliationUnavailable):
+            await recovery.fetch_openrouter_generation(
+                "synthetic-test-key-not-a-secret", "gen-test-paid-001", gateway=gateway,
+            )
+    assert _Client.calls == []

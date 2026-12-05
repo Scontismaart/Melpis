@@ -26,7 +26,8 @@ from src.core.guardrails import faq_cache
 from src.core.guardrails.intent_classifier import classifica_intent, modello_intent
 from src.core.guardrails.validator import applica_guardrail, valida_risposta
 from src.core.llm_config import budget_ratio_from_billing
-from src.core.provider_accounting import ProviderAccountingContext
+from src.core.openrouter_paid_test import OpenRouterPaidTest
+from src.core.provider_accounting import ProviderAccountingContext, ProviderAccountingError
 from src.core.receptionist.models import OrchestrationInput, OrchestrationOutput
 from src.core.verticals import get_vertical_strategy
 from src.models.schemas import (
@@ -86,6 +87,7 @@ class ConversationOrchestrator:
         fast_path_matcher: Callable | None = None,
         booking_svc=None,
         airtable_tool_factory: Callable | None = None,
+        paid_test: OpenRouterPaidTest | None = None,
     ):
         self.org_repo = org_repo
         self.doc_repo = doc_repo
@@ -96,6 +98,9 @@ class ConversationOrchestrator:
         # Factory per-request (org_id) -> list[BaseTool] Airtable Fase A (no delete).
         # None = AI Airtable disabilitata (comportamento storico invariato).
         self.airtable_tool_factory = airtable_tool_factory
+        if paid_test is not None and type(paid_test) is not OpenRouterPaidTest:
+            raise TypeError("Invalid paid Test composition")
+        self._paid_test = paid_test
 
     async def orchestrate(self, req: OrchestrationInput) -> OrchestrationOutput:
         """Esegue l'intero workflow decisionale dell'AI Receptionist per un messaggio."""
@@ -106,6 +111,13 @@ class ConversationOrchestrator:
                 org_id = uuid.UUID(org_id)
             except Exception:
                 pass
+        if self._paid_test is not None:
+            try:
+                authenticated_actor = uuid.UUID(str(req.auth_user_id))
+            except (TypeError, ValueError):
+                raise ProviderAccountingError("Paid Test simulator scope is unavailable") from None
+            if not self._paid_test.permits(org_id, authenticated_actor, simulator=req.is_simulation):
+                raise ProviderAccountingError("Paid Test simulator scope is unavailable")
 
         # Anonymous demo requests may use deterministic application behavior,
         # but cannot create a provider capability or call an LLM.
@@ -290,6 +302,7 @@ class ConversationOrchestrator:
                 "conversation_id": req.conversation_id or None,
                 "trace_id": req.trace_id or None,
             },
+            **({"paid_test": self._paid_test} if self._paid_test is not None else {}),
         )
         try:
             canale_enum = (

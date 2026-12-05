@@ -19,6 +19,7 @@ from src.core.ai_providers import PROVIDERS
 from src.core.cost_policy import assert_model_allowed
 from src.core.crewai_runtime import BaseLLM
 from src.core.llm_client_policy import LLMClientPolicy
+from src.core.openrouter_paid_test import PaidOpenRouterRoute, paid_provider_options
 from src.core.provider_accounting import (
     ProviderAccountingError,
     ProviderAccountingContext,
@@ -69,7 +70,7 @@ def _decode_provider_response(body: bytes) -> dict:
     return payload
 
 
-def _validate_provider_usage(payload: dict, requested_model: str, free_route=None):
+def _validate_provider_usage(payload: dict, requested_model: str, route=None):
     """Preserve missing versus explicit zero before any SDK normalization."""
     raw_model = payload.get("model")
     actual_model = (raw_model if type(raw_model) is str and raw_model
@@ -83,9 +84,11 @@ def _validate_provider_usage(payload: dict, requested_model: str, free_route=Non
         raise ProviderResponseVerificationError(actual_model, True) from None
     observation = {}
     amount = None
+    paid = type(route) is PaidOpenRouterRoute
     try:
-        if free_route is not None:
-            amount = parse_provider_usd(usage.get("cost"))
+        if route is not None:
+            if not paid:
+                amount = parse_provider_usd(usage.get("cost"))
             routing = payload.get("openrouter_metadata")
             if routing is not None and type(routing) is not dict:
                 raise ValueError("Invalid routing metadata")
@@ -93,20 +96,31 @@ def _validate_provider_usage(payload: dict, requested_model: str, free_route=Non
                           if "is_byok" in record]
             if not byok_flags or any(flag is not False for flag in byok_flags):
                 raise ValueError("Shared OpenRouter billing cannot be verified")
+            provider = payload.get("provider")
+            if paid:
+                if (actual_model != route.model or provider != route.provider_name
+                        or (routing or {}).get("endpoint_tag", route.upstream) != route.upstream
+                        or (routing or {}).get("data_region", "europe") != "europe"):
+                    raise ValueError("Paid Test response does not match the authorized route")
+                amount = parse_provider_usd(usage.get("cost"))
             details = usage.get("completion_tokens_details")
             if details is not None and type(details) is not dict:
                 raise ValueError("Invalid completion metrics")
             reasoning = details.get("reasoning_tokens") if details is not None else None
-            provider = payload.get("provider")
-            if (actual_model != free_route.model or provider != free_route.provider_name
-                    or (free_route.reasoning_required and reasoning is None)):
+            if (actual_model != route.model or provider != route.provider_name
+                    or (route.reasoning_required and reasoning is None)):
                 raise ValueError("Unexpected provider usage")
-            observation = {"provider_name": free_route.provider_name, "provider_cost_usd": amount,
+            observation = {"provider_name": route.provider_name, "provider_cost_usd": amount,
                            "reasoning_tokens": reasoning}
         if actual_model is None:
             raise ValueError("Unexpected provider model")
         verified = RawProviderUsage(actual_model, usage["prompt_tokens"],
                                     usage["completion_tokens"], usage["total_tokens"], **observation)
+        if paid and (
+            verified.prompt_tokens > route.max_prompt_tokens
+            or verified.completion_tokens > route.max_completion_tokens
+        ):
+            raise ValueError("Reported use exceeds the paid Test contract")
     except (KeyError, TypeError, ValueError, ProviderAccountingError):
         raise ProviderResponseVerificationError(actual_model, True, amount) from None
     return payload, verified
@@ -165,7 +179,7 @@ def _with_provider_correlation(body: bytes, attempt):
     return encoded
 
 
-def _content(payload):
+def _content(payload, *, strict_model=None):
     try:
         choices = payload["choices"]
         if type(choices) is not list or len(choices) != 1:
@@ -175,8 +189,11 @@ def _content(payload):
         if (not isinstance(text, str) or not text.strip()
                 or message.get("tool_calls") or message.get("function_call")):
             _error()
+        if strict_model is not None:
+            parsed = _decode_provider_response(text.encode("utf-8"))
+            strict_model.model_validate(parsed, strict=True, extra="forbid")
         return text
-    except (AttributeError, KeyError, TypeError):
+    except (AttributeError, KeyError, TypeError, ValueError):
         _error()
 
 
@@ -196,7 +213,10 @@ class ObservedChatLLM(BaseLLM):
             _error()
         if policy.provider is not PROVIDERS.get(policy.provider.name):
             _error()
-        assert_model_allowed(policy.model)
+        if policy.paid_test is None:
+            assert_model_allowed(policy.model)
+        elif getattr(session, "paid_test", None) is not policy.paid_test:
+            _error("Paid OpenRouter scope requires authenticated simulator admission")
         params = policy.client_params()
         super().__init__(model=params["model"], temperature=temperature,
                          max_tokens=max(1, min(int(max_tokens), 1000)), stream=False)
@@ -214,7 +234,11 @@ class ObservedChatLLM(BaseLLM):
     def _parameters(self, messages, tools, available_functions, response_model):
         if type(self._session) is not ProviderAccountingContext or tools or available_functions:
             _error()
-        assert_model_allowed(self._policy.model)
+        paid_test = self._policy.paid_test
+        if paid_test is None:
+            assert_model_allowed(self._policy.model)
+        elif getattr(self._session, "paid_test", None) is not paid_test:
+            _error("Paid OpenRouter scope requires authenticated simulator admission")
         self._session.assert_http_admission()
         if isinstance(messages, str):
             messages = [{"role": "user", "content": messages}]
@@ -231,30 +255,36 @@ class ObservedChatLLM(BaseLLM):
         if response_model is not None:
             if not isinstance(response_model, type) or not issubclass(response_model, BaseModel):
                 _error()
-            body["response_format"] = {"type": "json_object"}
+            if paid_test is None:
+                body["response_format"] = {"type": "json_object"}
             body["messages"] = [{"role": "system", "content": "Return one JSON object matching: "
                                  + json.dumps(response_model.model_json_schema())}, *body["messages"]]
+        elif paid_test is not None:
+            _error("Paid OpenRouter scope requires locally validated structured output")
         extra = parameters.get("additional_params", {}).get("extra_body", {})
         try:
-            free_route = self._policy.verify_free_dispatch()
+            route = (
+                self._policy.verify_paid_dispatch(body["messages"], body["max_tokens"])
+                if paid_test is not None else self._policy.verify_free_dispatch()
+            )
         except RuntimeError:
             _error("OpenRouter endpoint could not be verified")
-        if self._policy.requires_openrouter_free_route and free_route is None:
+        if (paid_test is not None or self._policy.requires_openrouter_free_route) and route is None:
             _error("OpenRouter endpoint could not be verified")
-        if free_route is not None:
+        if route is not None:
             try:
-                free_route.require_parameters(
+                route.require_parameters(
                     *(name for name in body if name in {"temperature", "max_tokens", "stop", "response_format"}),
                 )
             except RuntimeError:
                 _error("OpenRouter endpoint parameters could not be verified")
-            required_provider = {
-                "only": [free_route.upstream], "data_collection": "deny", "zdr": True,
+            required_provider = paid_provider_options() if paid_test is not None else {
+                "only": [route.upstream], "data_collection": "deny", "zdr": True,
                 "allow_fallbacks": False, "require_parameters": True,
                 "max_price": {"prompt": 0, "completion": 0, "request": 0, "image": 0},
             }
             if (set(extra) != {"provider"} or extra["provider"] != required_provider
-                    or body["model"] != free_route.model or parameters.get("base_url") != free_route.gateway):
+                    or body["model"] != route.model or parameters.get("base_url") != route.gateway):
                 _error("OpenRouter dispatch policy could not be verified")
         body.update(extra)
         encoded = json.dumps(body, allow_nan=False, ensure_ascii=False).encode("utf-8")
@@ -268,12 +298,17 @@ class ObservedChatLLM(BaseLLM):
             _error()
         headers = {"Authorization": "Bearer " + self._policy.api_key,
                    "Content-Type": "application/json", "Accept-Encoding": "identity"}
-        if free_route is not None:
+        if route is not None:
             headers["X-OpenRouter-Metadata"] = "enabled"
-        return endpoint.rstrip("/") + "/chat/completions", headers, encoded, free_route
+        return endpoint.rstrip("/") + "/chat/completions", headers, encoded, route
 
     def _begin_binding(self, route):
-        return {"free_route": route, "openrouter_api_key": self._policy.api_key} if route else {}
+        if route is None:
+            return {}
+        return {
+            "paid_route" if type(route) is PaidOpenRouterRoute else "free_route": route,
+            "openrouter_api_key": self._policy.api_key,
+        }
 
     def _remaining(self, deadline_at=None):
         self._session.assert_http_admission()
@@ -317,12 +352,12 @@ class ObservedChatLLM(BaseLLM):
         output_valid = None
         finish_latency_ms = None
         try:
-            url, headers, body, free_route = self._parameters(
+            url, headers, body, route = self._parameters(
                 messages, tools, available_functions, response_model,
             )
             attempt = self._session.bridge(
                 self._session.begin, self._policy.provider.name, self.model, self._reason,
-                **self._begin_binding(free_route),
+                **self._begin_binding(route),
             )
             body = _with_provider_correlation(body, attempt)
             self._session.assert_http_admission()
@@ -387,9 +422,9 @@ class ObservedChatLLM(BaseLLM):
                     generation_id=provider_generation_id,
                     provider_request_id=provider_request_id,
                 )
-            payload, usage = _validate_provider_usage(payload, self.model, free_route)
+            payload, usage = _validate_provider_usage(payload, self.model, route)
             try:
-                content = _content(payload)
+                content = _content(payload, strict_model=response_model if self._policy.paid_test else None)
             except ProviderAccountingError:
                 output_valid = False
                 finish_latency_ms = int((time.monotonic() - started) * 1000)
@@ -502,13 +537,13 @@ class ObservedChatLLM(BaseLLM):
         finish_latency_ms = None
         try:
             arguments = (messages, tools, available_functions, response_model)
-            if self._policy.requires_openrouter_free_route:
+            if self._policy.paid_test is not None or self._policy.requires_openrouter_free_route:
                 # The exact route lookup performs bounded blocking catalog reads.
-                url, headers, body, free_route = await asyncio.to_thread(self._parameters, *arguments)
+                url, headers, body, route = await asyncio.to_thread(self._parameters, *arguments)
             else:
-                url, headers, body, free_route = self._parameters(*arguments)
+                url, headers, body, route = self._parameters(*arguments)
             attempt = await self._session.begin(
-                self._policy.provider.name, self.model, self._reason, **self._begin_binding(free_route),
+                self._policy.provider.name, self.model, self._reason, **self._begin_binding(route),
             )
             body = _with_provider_correlation(body, attempt)
             self._session.assert_http_admission()
@@ -545,9 +580,9 @@ class ObservedChatLLM(BaseLLM):
                     attempt, generation_id=provider_generation_id,
                     provider_request_id=provider_request_id,
                 )
-            payload, usage = _validate_provider_usage(payload, self.model, free_route)
+            payload, usage = _validate_provider_usage(payload, self.model, route)
             try:
-                content = _content(payload)
+                content = _content(payload, strict_model=response_model if self._policy.paid_test else None)
             except ProviderAccountingError:
                 output_valid = False
                 finish_latency_ms = int((time.monotonic() - started) * 1000)

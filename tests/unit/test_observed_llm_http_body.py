@@ -5,12 +5,61 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
+from pydantic import BaseModel
 
 import src.core.observed_llm as observed_llm
 from src.core.ai_providers import OPENROUTER_GATEWAY, PROVIDERS
 from src.core.cost_policy import FreeOpenRouterRoute
 from src.core.llm_client_policy import LLMClientPolicy
 from src.core.observed_llm import ObservedChatLLM
+from src.core.openrouter_paid_test import PaidOpenRouterRoute
+
+
+class _PaidOutput(BaseModel):
+    risposta: str
+    richiede_umano: bool
+
+
+@pytest.mark.parametrize("text", [
+    "not-json",
+    '{"risposta":"prima","risposta":"dopo","richiede_umano":false}',
+    '{"risposta":"ok","richiede_umano":false,"conferma":true}',
+    '{"risposta":"ok","richiede_umano":"false"}',
+])
+def test_paid_local_schema_rejects_malformed_ambiguous_or_coerced_output(text):
+    with pytest.raises(observed_llm.ProviderAccountingError):
+        observed_llm._content({"choices": [{"message": {"content": text}}]}, strict_model=_PaidOutput)
+
+
+def test_paid_local_schema_accepts_only_the_expected_shape():
+    text = '{"risposta":"Gli orari sono disponibili.","richiede_umano":false}'
+    assert observed_llm._content(
+        {"choices": [{"message": {"content": text}}]}, strict_model=_PaidOutput,
+    ) == text
+
+
+@pytest.mark.parametrize("field", ["provider", "model", "region", "endpoint", "byok"])
+def test_paid_post_cost_is_not_attributed_to_unproven_routing(field):
+    route = PaidOpenRouterRoute("Amazon Bedrock", 2500, 1000, frozenset())
+    payload = {
+        "provider": "Amazon Bedrock", "model": route.model,
+        "usage": {"is_byok": False, "cost": Decimal("0.02"), "prompt_tokens": 10,
+                  "completion_tokens": 4, "total_tokens": 14,
+                  "completion_tokens_details": {"reasoning_tokens": 1}},
+    }
+    if field == "provider":
+        payload["provider"] = "Unexpected"
+    elif field == "model":
+        payload["model"] = "other/model"
+    elif field == "region":
+        payload["openrouter_metadata"] = {"data_region": "global"}
+    elif field == "endpoint":
+        payload["openrouter_metadata"] = {"endpoint_tag": "amazon-bedrock/us-east-1"}
+    else:
+        payload["usage"]["is_byok"] = True
+    with pytest.raises(observed_llm.ProviderResponseVerificationError) as error:
+        observed_llm._validate_provider_usage(payload, f"openrouter/{route.model}", route)
+    assert error.value.provider_cost_usd is None
 
 
 class _HttpAccountingSession:

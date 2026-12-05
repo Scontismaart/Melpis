@@ -95,10 +95,13 @@ class BillingRepository(TenantScopedRepository):
 
     @staticmethod
     def _provider_evidence_matches_attempt(metadata, evidence, attempt_id, created_at) -> bool:
-        from src.core.provider_evidence import openrouter_cost_contract_required, safe_provider_request_id
+        from src.core.provider_evidence import (
+            openrouter_cost_contract_required, openrouter_paid_contract_required, safe_provider_request_id,
+        )
 
-        # Manual v1 receipts cannot attest a pinned Free endpoint or exact USD spend.
+        # Manual v1 receipts cannot attest a pinned endpoint or exact USD spend.
         if (openrouter_cost_contract_required(metadata)
+                or openrouter_paid_contract_required(metadata)
                 or evidence.provider not in {"groq", "openrouter"}
                 or metadata.get("provider") != evidence.provider
                 or metadata.get("correlation_contract") != "openai_user"
@@ -457,7 +460,7 @@ class BillingRepository(TenantScopedRepository):
 
     async def recover_provider_attempt(
         self, organization_id: uuid.UUID | str, attempt_id: uuid.UUID | str, *,
-        actor_auth_user_id: uuid.UUID | str, aal: str, auth_time: int,
+        actor_auth_user_id: uuid.UUID | str, aal: str, auth_time: int, paid_test=None,
     ) -> dict:
         """Fence an expired attempt, resolve only pre-dispatch or verified evidence.
 
@@ -466,8 +469,8 @@ class BillingRepository(TenantScopedRepository):
         generation ID was durably observed from its authenticated response.
         """
         from src.core.provider_evidence import (
-            openrouter_cost_contract_required, safe_provider_generation_id,
-            safe_provider_request_id, verified_free_route,
+            openrouter_cost_contract_required, openrouter_paid_contract_required, paid_openrouter_recovery_scope,
+            safe_provider_generation_id, safe_provider_request_id, verified_free_route, verified_paid_route,
         )
 
         try:
@@ -505,6 +508,15 @@ class BillingRepository(TenantScopedRepository):
                     or row["quantity"] != 1 or runtime is None):
                 return {"state": "unavailable"}
             metadata = json.loads(row["metadata"]) if isinstance(row["metadata"], str) else dict(row["metadata"])
+            paid_route = verified_paid_route(metadata)
+            if paid_test is not None and not openrouter_paid_contract_required(metadata):
+                return {"state": "unavailable"}
+            if openrouter_paid_contract_required(metadata) and (
+                member["ruolo"] != "owner" or not paid_openrouter_recovery_scope(
+                    paid_test, paid_route, organization_id, actor_auth_user_id, attempt_id,
+                )
+            ):
+                return {"state": "uncertain"}
             if metadata.get("accounting_status") in {"recorded", "resolved"}:
                 if metadata.get("accounting_status") == "resolved":
                     state = "not_sent" if metadata.get("dispatch_state") == "not_sent" else "resolved"
@@ -585,6 +597,18 @@ class BillingRepository(TenantScopedRepository):
             ):
                 await self._refresh_provider_accounting_block(conn, organization_id)
                 return {"state": "uncertain"}
+            if paid_route is not None and (
+                await self._openrouter_cost_conflicted(conn, organization_id, attempt_id, metadata)
+                or not await self._openrouter_route_authorized(conn, organization_id, attempt_id, paid_route)
+                or await conn.fetchval(
+                    """SELECT EXISTS(SELECT 1 FROM provider_attempt_evidence
+                         WHERE organization_id=$1 AND attempt_id=$2 AND event_type='recovery_claimed')""",
+                    organization_id, attempt_id,
+                )
+            ):
+                # This authorization admits one recovery window for one POST.
+                await self._refresh_provider_accounting_block(conn, organization_id)
+                return {"state": "uncertain"}
 
             # Fence the expired sender. A replacement can only reconcile, never POST.
             next_epoch = runtime["lease_epoch"] + 1
@@ -633,7 +657,7 @@ class BillingRepository(TenantScopedRepository):
                     ORDER BY created_at,id LIMIT 1""",
                 organization_id, attempt_id,
             )
-            if response_evidence is not None:
+            if response_evidence is not None and paid_route is None:
                 dispatch_proof = await conn.fetchval(
                     """SELECT EXISTS(SELECT 1 FROM provider_attempt_evidence
                          WHERE organization_id=$1 AND attempt_id=$2 AND worker_id=$3
@@ -710,17 +734,20 @@ class BillingRepository(TenantScopedRepository):
                 "requested_model": metadata["requested_model"],
                 "attempt_created_at": row["created_at"],
                 "free_route": free_route,
+                **({"paid_route": paid_route} if paid_route is not None else {}),
             }
 
     async def finalize_openrouter_recovery(
         self, organization_id: uuid.UUID | str, attempt_id: uuid.UUID | str, *,
         actor_auth_user_id: uuid.UUID | str, aal: str, auth_time: int,
-        recovery_worker_id: uuid.UUID, lease_epoch: int, evidence,
+        recovery_worker_id: uuid.UUID, lease_epoch: int, evidence, paid_test=None,
     ) -> bool:
         from src.core.llm_routing import stima_costo_eur
         from src.core.provider_recovery import is_verified_openrouter_generation, is_verified_openrouter_identity
         from src.core.provider_evidence import (
-            openrouter_cost_contract_required, parse_stored_provider_usd, verified_free_route,
+            openrouter_cost_contract_required, openrouter_paid_contract_required,
+            paid_openrouter_recovery_scope, paid_openrouter_usage_within_budget,
+            parse_stored_provider_usd, verified_free_route, verified_paid_route,
         )
         from src.core.openrouter_recovery_models import (
             recovery_model_matches, reviewed_recovery_binding,
@@ -773,17 +800,32 @@ class BillingRepository(TenantScopedRepository):
                 return False
             try:
                 cost_usd = parse_stored_provider_usd(evidence.provider_cost_usd)
+                prior_observation = metadata.get("observed_provider_cost_usd")
+                if prior_observation is not None:
+                    prior_observation = parse_stored_provider_usd(prior_observation)
             except ValueError:
                 return False
             free_route = verified_free_route(metadata)
-            if openrouter_cost_contract_required(metadata):
-                if (free_route is None or evidence.route_binding != tuple(sorted(free_route.items()))
-                        or evidence.actual_model != free_route["model"]
-                        or evidence.provider_name != free_route["provider_name"]
-                        or not await self._openrouter_route_authorized(conn, organization_id, attempt_id, free_route)
+            paid_route = verified_paid_route(metadata)
+            if openrouter_paid_contract_required(metadata) and (
+                member["ruolo"] != "owner" or not paid_openrouter_recovery_scope(
+                    paid_test, paid_route, organization_id, actor_auth_user_id, attempt_id,
+                )
+            ):
+                return False
+            contract_route = paid_route or free_route
+            if openrouter_cost_contract_required(metadata) or openrouter_paid_contract_required(metadata):
+                if (contract_route is None or evidence.route_binding != tuple(sorted(contract_route.items()))
+                        or evidence.actual_model != contract_route["model"]
+                        or evidence.provider_name != contract_route["provider_name"]
+                        or not await self._openrouter_route_authorized(conn, organization_id, attempt_id, contract_route)
                         or await self._openrouter_cost_conflicted(conn, organization_id, attempt_id, metadata)):
                     return False
-                if cost_usd != 0:
+                cost_matches = (cost_usd == 0 if paid_route is None else (
+                    0 < cost_usd <= parse_stored_provider_usd(paid_route["reserved_cost_usd"])
+                    and prior_observation in (None, cost_usd)
+                ))
+                if not cost_matches:
                     metadata.update(provider_cost_conflict=True, provider_cost_usd=evidence.provider_cost_usd)
                     await conn.execute(
                         "UPDATE usage_events SET metadata=$3::jsonb WHERE organization_id=$1 AND id=$2",
@@ -805,24 +847,29 @@ class BillingRepository(TenantScopedRepository):
                 return False
             if not is_verified_openrouter_generation(evidence):
                 return False
-            if free_route is not None and (
-                (evidence.reasoning_tokens is None and free_route["reasoning_required"])
+            if paid_route is not None and not paid_openrouter_usage_within_budget(
+                paid_route, cost_usd, evidence.prompt_tokens, evidence.completion_tokens,
+            ):
+                return False
+            if contract_route is not None and (
+                (evidence.reasoning_tokens is None and contract_route["reasoning_required"])
                 or (evidence.reasoning_tokens is not None and (
                     type(evidence.reasoning_tokens) is not int
                     or not 0 <= evidence.reasoning_tokens <= evidence.completion_tokens
                 ))
             ):
                 return False
-            binding = reviewed_recovery_binding(
-                metadata["requested_model"], evidence.actual_model, evidence.provider_cost_usd,
-            )
-            # A mapped model is priced from this authenticated receipt, never
-            # from today's catalog or the requested alias alone.
-            cost = 0.0 if free_route is not None or binding is not None else stima_costo_eur(
-                metadata["requested_model"], evidence.prompt_tokens, evidence.completion_tokens,
-            )
-            if cost is None:
-                return False
+            binding = {}
+            cost = None
+            if paid_route is None:
+                binding = reviewed_recovery_binding(
+                    metadata["requested_model"], evidence.actual_model, evidence.provider_cost_usd,
+                )
+                cost = 0.0 if free_route is not None or binding is not None else stima_costo_eur(
+                    metadata["requested_model"], evidence.prompt_tokens, evidence.completion_tokens,
+                )
+                if cost is None:
+                    return False
             now = datetime.now(timezone.utc).isoformat()
             metadata.update({
                 "dispatch_state": "verified", "outcome": "provider_usage_reconciled",
@@ -839,7 +886,7 @@ class BillingRepository(TenantScopedRepository):
                 "reconciliation_source": "openrouter_generation_api",
             })
             metadata.update(binding or {})
-            if free_route is not None:
+            if contract_route is not None:
                 metadata.update(provider_name=evidence.provider_name,
                                 native_tokens_reasoning=evidence.reasoning_tokens)
             fenced = await conn.fetchval(
@@ -868,9 +915,12 @@ class BillingRepository(TenantScopedRepository):
                 "recovery_worker_id": str(recovery_worker_id), "lease_epoch": lease_epoch,
             }
             details.update(binding or {})
-            if free_route is not None:
-                details.update(provider_name=evidence.provider_name, upstream=free_route["upstream"],
+            if contract_route is not None:
+                details.update(provider_name=evidence.provider_name, upstream=contract_route["upstream"],
                                native_tokens_reasoning=evidence.reasoning_tokens)
+            if paid_route is not None:
+                details.update(reserved_cost_usd=paid_route["reserved_cost_usd"], gateway=paid_route["gateway"],
+                               cost_currency="USD")
             await self._append_provider_attempt_evidence(
                 conn, organization_id, attempt_id, recovery_worker_id, lease_epoch,
                 "openrouter_generation_verified", details,
@@ -892,11 +942,13 @@ class BillingRepository(TenantScopedRepository):
     ) -> bool:
         from src.core.provider_accounting import RawProviderUsage, provider_model_matches
         from src.core.provider_evidence import (
-            openrouter_cost_contract_required, parse_stored_provider_usd,
+            openrouter_cost_contract_required, openrouter_paid_contract_required, parse_stored_provider_usd,
             safe_provider_generation_id, verified_free_route,
         )
         from src.core.llm_routing import stima_costo_eur
 
+        if openrouter_paid_contract_required(metadata):
+            return False
         try:
             details = json.loads(evidence_row["details"]) if isinstance(evidence_row["details"], str) else dict(evidence_row["details"])
             usage = RawProviderUsage(

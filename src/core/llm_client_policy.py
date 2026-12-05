@@ -5,12 +5,20 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass, field
 
-from src.core.ai_providers import ProviderAdapter, provider_for_model, validate_openrouter_upstream
+from src.core.ai_providers import PROVIDERS, ProviderAdapter, provider_for_model, validate_openrouter_upstream
 from src.core.cost_policy import (
     FreeOpenRouterRoute,
     assert_model_allowed,
     assert_openrouter_catalog_free,
     free_only,
+)
+from src.core.openrouter_paid_test import (
+    GATEWAY as PAID_TEST_GATEWAY,
+    MODEL as PAID_TEST_MODEL,
+    UPSTREAM as PAID_TEST_UPSTREAM,
+    OpenRouterPaidTest,
+    paid_provider_options,
+    verify_paid_dispatch,
 )
 
 
@@ -38,10 +46,11 @@ class LLMClientPolicy:
     base_url: str | None = field(repr=False)
     approved_upstream: str | None = None
     free_route: FreeOpenRouterRoute | None = None
+    paid_test: OpenRouterPaidTest | None = field(default=None, repr=False)
 
     @property
     def requires_openrouter_free_route(self) -> bool:
-        return self.provider.name == "openrouter" and (
+        return self.paid_test is None and self.provider.name == "openrouter" and (
             free_only() or self.model.endswith(":free") or self.free_route is not None
         )
 
@@ -58,14 +67,38 @@ class LLMClientPolicy:
 
     def client_params(self) -> dict[str, object]:
         """Return the provider's constructor arguments, including its secret key."""
+        if self.paid_test is not None:
+            if (type(self.paid_test) is not OpenRouterPaidTest
+                    or self.provider is not PROVIDERS["openrouter"]
+                    or self.model != f"openrouter/{PAID_TEST_MODEL}"
+                    or self.api_key != self.paid_test.api_key
+                    or self.base_url != PAID_TEST_GATEWAY
+                    or self.approved_upstream != PAID_TEST_UPSTREAM
+                    or self.free_route is not None):
+                raise RuntimeError("Invalid paid Test client policy")
+            self.paid_test.assert_test_process()
+            return {"model": self.model, "api_key": self.api_key, "base_url": PAID_TEST_GATEWAY,
+                    "additional_params": {"extra_body": {"provider": paid_provider_options()}}}
         return self.provider.client_params(
             self.model, self.api_key, self.base_url, approved_upstream=self.approved_upstream,
             zero_cost=self.requires_openrouter_free_route,
         )
 
+    def verify_paid_dispatch(self, messages, max_tokens):
+        return verify_paid_dispatch(self.paid_test, messages, max_tokens)
 
-def resolve_llm_client_policy(model: str) -> LLMClientPolicy:
+
+def resolve_llm_client_policy(model: str, *, paid_test: OpenRouterPaidTest | None = None) -> LLMClientPolicy:
     """Validate and resolve existing environment-backed generation policy."""
+    if paid_test is not None:
+        if type(paid_test) is not OpenRouterPaidTest or model != f"openrouter/{PAID_TEST_MODEL}":
+            raise RuntimeError("Model is not authorized by the paid Test scope")
+        policy = LLMClientPolicy(
+            provider=PROVIDERS["openrouter"], model=model, api_key=paid_test.api_key,
+            base_url=PAID_TEST_GATEWAY, approved_upstream=PAID_TEST_UPSTREAM, paid_test=paid_test,
+        )
+        policy.client_params()
+        return policy
     assert_model_allowed(model)
 
     configured_provider = os.getenv("AI_PROVIDER", "").strip().lower()

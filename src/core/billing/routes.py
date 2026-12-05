@@ -83,10 +83,12 @@ async def recover_provider_attempt(
     actor = user.get("auth_user_id")
     aal = mfa_user.get("aal")
     mfa_verified_at = mfa_user.get("mfa_verified_at")
+    paid_test = getattr(request.app.state, "openrouter_paid_test", None)
+    test_scope = {"paid_test": paid_test} if paid_test is not None else {}
     try:
         result = await billing_repo.recover_provider_attempt(
             user["organization_id"], attempt_uuid,
-            actor_auth_user_id=actor, aal=aal, auth_time=mfa_verified_at,
+            actor_auth_user_id=actor, aal=aal, auth_time=mfa_verified_at, **test_scope,
         )
         if result.get("state") == "lookup_required":
             from src.core.provider_recovery import (
@@ -97,19 +99,23 @@ async def recover_provider_attempt(
             from hmac import compare_digest
             from src.core.provider_evidence import openrouter_key_binding
 
-            api_key = configured_openrouter_key()
             free_route = result.get("free_route")
-            if free_route is not None and not compare_digest(
-                free_route["key_binding"], openrouter_key_binding(api_key, result["attempt_id"]),
+            paid_route = result.get("paid_route")
+            api_key = paid_test.api_key if paid_route is not None else configured_openrouter_key()
+            contract_route = paid_route or free_route
+            if contract_route is not None and not compare_digest(
+                contract_route["key_binding"], openrouter_key_binding(api_key, result["attempt_id"]),
             ):
                 raise ProviderReconciliationUnavailable
-            raw = await fetch_openrouter_generation(api_key, result["generation_id"])
+            gateway = {"gateway": paid_route["gateway"]} if paid_route is not None else {}
+            raw = await fetch_openrouter_generation(api_key, result["generation_id"], **gateway)
             try:
                 evidence = verify_openrouter_generation(
                     raw, generation_id=result["generation_id"],
                     attempt_id=result["attempt_id"], requested_model=result["requested_model"],
                     attempt_created_at=result["attempt_created_at"],
                     expected_request_id=result["provider_request_id"], free_route=free_route,
+                    **({"paid_route": paid_route} if paid_route is not None else {}),
                 )
             except OpenRouterCostConflict as conflict:
                 # The transactional boundary preserves a correlated discrepant
@@ -120,6 +126,7 @@ async def recover_provider_attempt(
                 actor_auth_user_id=actor, aal=aal, auth_time=mfa_verified_at,
                 recovery_worker_id=result["recovery_worker_id"],
                 lease_epoch=result["lease_epoch"], evidence=evidence,
+                **test_scope,
             )
             if reconciled:
                 return {"state": "verified", "provider": "openrouter"}

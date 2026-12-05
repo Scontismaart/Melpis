@@ -148,6 +148,68 @@ def openrouter_cost_contract_required(metadata: dict) -> bool:
     )
 
 
+def openrouter_paid_contract_required(metadata: dict) -> bool:
+    return "openrouter_paid_test_route" in metadata
+
+
+def verified_paid_route(metadata: dict) -> dict | None:
+    """Validate the stored one-shot budget and route without current configuration."""
+    from src.core.openrouter_paid_test import GATEWAY, MAX_COMPLETION_TOKENS, MAX_PROMPT_TOKENS, MODEL, UPSTREAM
+
+    route = metadata.get("openrouter_paid_test_route")
+    if (metadata.get("provider") != "openrouter" or metadata.get("task_type") != "simulator"
+            or metadata.get("requested_model") != f"openrouter/{MODEL}"
+            or type(route) is not dict or set(route) != {
+                "model", "upstream", "provider_name", "gateway", "max_cost_usd",
+                "reserved_cost_usd", "prompt_price_usd", "completion_price_usd",
+                "max_prompt_tokens", "max_completion_tokens", "reasoning_required",
+                "key_binding", "workspace_id", "run_id", "owner_auth_user_id",
+            }):
+        return None
+    if (route["model"] != MODEL or route["upstream"] != UPSTREAM
+            or route["provider_name"] != "Amazon Bedrock"
+            or route["gateway"] != GATEWAY
+            or route["max_cost_usd"] != "0.01" or route["reasoning_required"] is not True
+            or type(route["max_prompt_tokens"]) is not int or not 1 <= route["max_prompt_tokens"] <= MAX_PROMPT_TOKENS
+            or type(route["max_completion_tokens"]) is not int
+            or not 1 <= route["max_completion_tokens"] <= MAX_COMPLETION_TOKENS
+            or type(route["key_binding"]) is not str or not _SHA256.fullmatch(route["key_binding"])
+            or type(route["workspace_id"]) is not str
+            or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{2,127}", route["workspace_id"])):
+        return None
+    try:
+        for field in ("run_id", "owner_auth_user_id"):
+            identifier = uuid.UUID(route[field])
+            if not identifier.int or str(identifier) != route[field]:
+                return None
+        prices = [parse_stored_provider_usd(route[key]) for key in ("prompt_price_usd", "completion_price_usd")]
+        reserved = parse_stored_provider_usd(route["reserved_cost_usd"])
+        if any(not 0 < price <= 1 or price.as_tuple().exponent < -12 for price in prices):
+            return None
+        expected = prices[0] * route["max_prompt_tokens"] + prices[1] * route["max_completion_tokens"]
+        if not 0 < reserved == expected <= Decimal("0.01"):
+            return None
+    except (AttributeError, TypeError, ValueError):
+        return None
+    return route.copy()
+
+
+def paid_openrouter_usage_within_budget(route: dict, cost: Decimal, prompt: int, completion: int) -> bool:
+    return (0 < cost <= parse_stored_provider_usd(route["reserved_cost_usd"])
+            and 0 < prompt <= route["max_prompt_tokens"]
+            and 0 < completion <= route["max_completion_tokens"])
+
+
+def paid_openrouter_recovery_scope(permit, route, organization_id, actor_id, attempt_id) -> bool:
+    from src.core.openrouter_paid_test import OpenRouterPaidTest
+
+    return (type(permit) is OpenRouterPaidTest and route is not None
+            and permit.permits(organization_id, actor_id, simulator=True)
+            and str(actor_id) == route["owner_auth_user_id"] and str(permit.run_id) == route["run_id"]
+            and permit.workspace_id == route["workspace_id"]
+            and hmac.compare_digest(route["key_binding"], openrouter_key_binding(permit.api_key, attempt_id)))
+
+
 def verified_free_route(metadata: dict) -> dict | None:
     """Read the immutable authorization snapshot. Never reconstruct legacy bindings."""
     route = metadata.get("openrouter_free_route")
