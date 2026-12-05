@@ -196,7 +196,10 @@ const server = http.createServer((req, res) => {
     if (viewStates && SCENARIOS.has(scenario)) res.setHeader("Set-Cookie", `dashboard_qa_case=${scenario}; Path=/; HttpOnly; SameSite=Strict`);
   } else if (url.pathname.startsWith("/app/")) { relative = url.pathname.slice(5); }
   else if (interactions && url.pathname === "/accedi/") { relative = "accedi/index.html"; }
-  else if (interactions && ["/auth.css", "/auth.js", "/login.js"].includes(url.pathname)) { relative = url.pathname.slice(1); }
+  else if (interactions && ["/auth.css", "/auth-v2.css", "/auth.js", "/login.js"].includes(url.pathname)) { relative = url.pathname.slice(1); }
+  else if (interactions && /^\/landing-v2\/assets\/(?:mv2-symbol\.svg|fonts\/mv2-(?:newsreader|inter-variable)\.woff2)$/.test(url.pathname)) {
+    relative = url.pathname.replace("/landing-v2/", "landing-v2/public/");
+  }
   else if (/^\/(brand|fonts|locales)\//.test(url.pathname) || url.pathname === "/i18n-client.js") { relative = url.pathname.slice(1); }
   else { res.writeHead(404).end(); return; }
   const target = path.resolve(root, relative);
