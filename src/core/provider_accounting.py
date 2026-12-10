@@ -532,6 +532,7 @@ class ProviderAccountingContext:
             from src.core.openrouter_paid_test import PaidOpenRouterRoute
 
             if (type(paid_route) is not PaidOpenRouterRoute or free_route is not None
+                    or paid_route.experimental is not self._paid_test.experimental
                     or type(openrouter_api_key) is not str
                     or not compare_digest(openrouter_api_key.encode(), self._paid_test.api_key.encode())):
                 _deny()

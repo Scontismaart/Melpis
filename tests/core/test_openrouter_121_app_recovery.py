@@ -9,6 +9,7 @@ import json
 import time
 import uuid
 from dataclasses import replace
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 
 import httpx
@@ -66,10 +67,12 @@ async def _ledger(pool, organization_id):
     [(False, "recover"), (True, "recover"), (True, "missing_permit"), (True, "revoked"),
      (True, "rollback"), (True, "uncertified"), (True, "changed_key"), (True, "over_budget"),
      (True, "zero_cost"), (True, "missing_cost"), (True, "wrong_region"),
-     (True, "wrong_endpoint"), (True, "concurrent")],
+     (True, "wrong_endpoint"), (True, "missing_endpoint"), (True, "wrong_tier"),
+     (True, "wrong_provider_organization"), (True, "concurrent")],
     ids=["free", "eu-paid-test", "eu-no-permit", "eu-revoked-owner", "eu-audit-rollback",
          "eu-uncertified-bound", "eu-changed-key", "eu-over-budget", "eu-zero-cost",
-         "eu-missing-cost", "eu-wrong-region", "eu-wrong-endpoint", "eu-concurrent"],
+         "eu-missing-cost", "eu-wrong-region", "eu-wrong-endpoint", "eu-missing-endpoint",
+         "eu-wrong-tier", "eu-wrong-provider-organization", "eu-concurrent"],
 )
 async def test_openrouter_recovery_through_authenticated_simulator(
     pg_pool, repo, sample_org, other_org, monkeypatch, paid, scenario,
@@ -81,6 +84,8 @@ async def test_openrouter_recovery_through_authenticated_simulator(
     from src.core.receptionist.conversation_orchestrator import ConversationOrchestrator
 
     org_id = sample_org["id"]
+    workspace_id = str(uuid.uuid4())
+    provider_organization_id = "org_fixture_121"
     auth_user_id = uuid.uuid4()
     outsider_id = uuid.uuid4()
     for member_org, member_id in [(org_id, auth_user_id), (other_org["id"], outsider_id)]:
@@ -98,8 +103,11 @@ async def test_openrouter_recovery_through_authenticated_simulator(
                   trial_start=now()-interval '1 hour', trial_end=now()+interval '6 days',
                   messages_limit=500, messages_used_this_period=7, business_profile=$2::jsonb
             WHERE id=$1""",
-        org_id, json.dumps({"nome_attivita": "Pizzeria sintetica", "tipo_attivita": "ristorante",
-                            "citta": "Roma", "orari_apertura": "18:00–22:00"}),
+        org_id, json.dumps({
+            "nome": "Centro estetico sintetico", "tipo_attivita": "centro_estetico",
+            "verticale": "centro_estetico", "orari": "09:00-18:00",
+        } if paid else {"nome_attivita": "Pizzeria sintetica", "tipo_attivita": "ristorante",
+                       "citta": "Roma", "orari_apertura": "18:00–22:00"}),
     )
     config = {
         "SUPABASE_URL": "https://auth.example.test",
@@ -153,7 +161,7 @@ async def test_openrouter_recovery_through_authenticated_simulator(
     prices = {
         "prompt": "0.00000018" if paid else "0",
         "completion": "0.00000070" if paid else "0",
-        "request": "0",
+        **({} if paid else {"request": "0"}),
     }
     endpoint = {
         "model_id": wire_model, "tag": upstream, "provider_name": provider_name, "status": 0,
@@ -177,6 +185,17 @@ async def test_openrouter_recovery_through_authenticated_simulator(
             raise AssertionError("Unexpected external request in offline rehearsal")
         path = request.url.path
         if request.method == "GET":
+            if paid and path == "/api/v1/key":
+                catalog_requests.append(path)
+                return _wire_response({"data": {
+                    "workspace_id": workspace_id,
+                    "organization_id": ("org_other" if scenario == "wrong_provider_organization"
+                                        else provider_organization_id),
+                    "limit_reset": None, "limit": 0.01,
+                    "limit_remaining": 0.01, "usage": 0, "byok_usage": 0,
+                    "is_management_key": False, "is_free_tier": False,
+                    "expires_at": (datetime.now(timezone.utc) + timedelta(days=1)).isoformat(),
+                }})
             if path == "/api/v1/models/user":
                 catalog_requests.append(path)
                 return _wire_response({"data": [model]})
@@ -194,7 +213,9 @@ async def test_openrouter_recovery_through_authenticated_simulator(
                     "external_user": generation_requests[0]["user"], "model": wire_model,
                     "provider_name": provider_name,
                     "data_region": "global" if scenario == "wrong_region" else data_region,
-                    **({"endpoint_tag": "amazon-bedrock/us-east-1"} if scenario == "wrong_endpoint" else {}),
+                    **({"endpoint_tag": "amazon-bedrock/us-east-1" if scenario == "wrong_endpoint" else upstream}
+                       if paid and scenario != "missing_endpoint" else {}),
+                    **({"service_tier": "priority" if scenario == "wrong_tier" else "default"} if paid else {}),
                     "is_byok": False,
                     "created_at": generation_created_at, "latency": 27, "finish_reason": "stop",
                     "native_tokens_prompt": 10, "native_tokens_completion": 4,
@@ -203,6 +224,7 @@ async def test_openrouter_recovery_through_authenticated_simulator(
                 }})
         if request.method == "POST" and path == "/api/v1/chat/completions":
             assert request.headers.get("x-openrouter-metadata") == "enabled"
+            assert request.headers.get("x-openrouter-cache") == ("false" if paid else None)
             generation_requests.append(json.loads(request.content))
             assert len(generation_requests) == 1
             return _wire_response({
@@ -238,9 +260,10 @@ async def test_openrouter_recovery_through_authenticated_simulator(
 
     async def interrupt_after_durable_identity(context, attempt, **ids):
         result = await saved_identity(context, attempt, **ids)
-        if ids.get("generation_id") == _GENERATION_ID:
+        if ids.get("generation_id") == _GENERATION_ID and (not interruptions or not paid):
             interruptions.append(attempt.attempt_id)
-            raise RuntimeError("offline rehearsal interruption after durable generation identity")
+            if not paid:
+                raise RuntimeError("offline rehearsal interruption after durable generation identity")
         return result
 
     monkeypatch.setattr(provider_accounting.ProviderAccountingContext, "record_provider_ids",
@@ -252,13 +275,11 @@ async def test_openrouter_recovery_through_authenticated_simulator(
     if paid:
         from src.core import openrouter_paid_test
 
-        # A provider-certified input bound is an independent operational gate.
-        # This offline fixture makes the bound available only to this test.
-        if scenario != "uncertified":
-            monkeypatch.setattr(openrouter_paid_test, "_certified_dispatch_input_bound", lambda *_: 10_000)
         contract = openrouter_paid_test.OpenRouterPaidTest(
             organization_id=org_id, owner_auth_user_id=auth_user_id,
-            run_id=uuid.uuid4(), workspace_id="fixture-workspace-121", api_key=provider_key,
+            run_id=uuid.uuid4(), workspace_id=workspace_id, api_key=provider_key,
+            experimental=scenario != "uncertified",
+            provider_organization_id=provider_organization_id,
         )
         app.state.openrouter_paid_test = contract
         app.state.orchestrator = ConversationOrchestrator(billing_repo=repo.billing_repo, paid_test=contract)
@@ -290,8 +311,9 @@ async def test_openrouter_recovery_through_authenticated_simulator(
         else:
             initial = await submit_message()
             assert initial.status_code == 502, initial.text
-        if scenario == "uncertified":
-            assert generation_requests == recovery_requests == catalog_requests == interruptions == unexpected_requests == []
+        if scenario in {"uncertified", "wrong_provider_organization"}:
+            assert generation_requests == recovery_requests == interruptions == unexpected_requests == []
+            assert catalog_requests == ([] if scenario == "uncertified" else ["/api/v1/key"])
             attempt, quota, organization = await _ledger(pg_pool, org_id)
             assert attempt is None and quota["state"] == "released" and quota["response"] is None
             assert dict(organization) == {"ai_accounting_blocked": False, "messages_used_this_period": 7}
@@ -329,7 +351,8 @@ async def test_openrouter_recovery_through_authenticated_simulator(
         assert provider_key not in prior["metadata"]
         if paid:
             assert route["owner_auth_user_id"] == str(auth_user_id)
-            assert route["workspace_id"] == "fixture-workspace-121"
+            assert route["workspace_id"] == workspace_id
+            assert route["experimental"] is True
             assert route["run_id"] == str(contract.run_id)
             assert route["max_cost_usd"] == "0.01"
             reserve = Decimal(route["reserved_cost_usd"])

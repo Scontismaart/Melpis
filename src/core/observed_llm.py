@@ -302,6 +302,8 @@ class ObservedChatLLM(BaseLLM):
                    "Content-Type": "application/json", "Accept-Encoding": "identity"}
         if route is not None:
             headers["X-OpenRouter-Metadata"] = "enabled"
+        if paid_test is not None and paid_test.experimental:
+            headers["X-OpenRouter-Cache"] = "false"
         return endpoint.rstrip("/") + "/chat/completions", headers, encoded, route
 
     def _begin_binding(self, route):
@@ -324,6 +326,9 @@ class ObservedChatLLM(BaseLLM):
     def _headers(self, response):
         if not 200 <= response.status_code < 300:
             _error("Provider returned an unsuccessful HTTP status")
+        if (self._policy.paid_test is not None and self._policy.paid_test.experimental
+                and response.headers.get("X-OpenRouter-Cache-Status", "").strip().lower() == "hit"):
+            _error("Cached provider response is ineligible for the Test rehearsal")
         if response.headers.get("content-encoding", "identity").strip().lower() not in {"", "identity"}:
             _error("Provider response encoding is unsupported")
         length = response.headers.get("content-length")
@@ -424,6 +429,8 @@ class ObservedChatLLM(BaseLLM):
                     generation_id=provider_generation_id,
                     provider_request_id=provider_request_id,
                 )
+            if self._policy.paid_test is not None and self._policy.paid_test.experimental:
+                _error("Experimental Test response held for recovery")
             payload, usage = _validate_provider_usage(payload, self.model, route)
             try:
                 content = _content(payload, strict_model=response_model if self._policy.paid_test else None)
@@ -582,6 +589,8 @@ class ObservedChatLLM(BaseLLM):
                     attempt, generation_id=provider_generation_id,
                     provider_request_id=provider_request_id,
                 )
+            if self._policy.paid_test is not None and self._policy.paid_test.experimental:
+                _error("Experimental Test response held for recovery")
             payload, usage = _validate_provider_usage(payload, self.model, route)
             try:
                 content = _content(payload, strict_model=response_model if self._policy.paid_test else None)

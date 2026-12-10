@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import re
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 from uuid import UUID
 
@@ -38,6 +39,8 @@ class OpenRouterPaidTest:
     run_id: UUID
     workspace_id: str
     api_key: str = field(repr=False)
+    experimental: bool = False
+    provider_organization_id: str | None = None
 
     def __post_init__(self):
         self.assert_test_process()
@@ -46,6 +49,9 @@ class OpenRouterPaidTest:
             ))
                 or type(self.workspace_id) is not str
                 or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{2,127}", self.workspace_id)
+                or type(self.experimental) is not bool
+                or (self.experimental and (type(self.provider_organization_id) is not str
+                    or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{2,127}", self.provider_organization_id)))
                 or type(self.api_key) is not str
                 or not re.fullmatch(r"[!-~]{16,256}", self.api_key)):
             raise RuntimeError("Invalid paid Test scope")
@@ -67,6 +73,7 @@ class PaidOpenRouterRoute:
     max_prompt_tokens: int
     max_completion_tokens: int
     supported_parameters: frozenset[str]
+    experimental: bool = False
     model: str = field(default=MODEL, init=False)
     upstream: str = field(default=UPSTREAM, init=False)
     gateway: str = field(default=GATEWAY, init=False)
@@ -77,7 +84,7 @@ class PaidOpenRouterRoute:
             self.max_prompt_tokens * PROMPT_PRICE_USD
             + self.max_completion_tokens * COMPLETION_PRICE_USD
         )
-        return {
+        metadata = {
             "model": MODEL, "upstream": UPSTREAM, "provider_name": self.provider_name,
             "gateway": GATEWAY, "max_cost_usd": format(MAX_COST_USD, "f"),
             "reserved_cost_usd": format(reserve, "f"),
@@ -86,6 +93,9 @@ class PaidOpenRouterRoute:
             "max_prompt_tokens": self.max_prompt_tokens,
             "max_completion_tokens": self.max_completion_tokens, "reasoning_required": True,
         }
+        if self.experimental:
+            metadata["experimental"] = True
+        return metadata
 
     def require_parameters(self, *names: str) -> None:
         if not self.supported_parameters.issuperset(names):
@@ -112,9 +122,10 @@ def _catalog_price(value) -> Decimal:
     return result
 
 
-def _verify_prices(row: dict, *, pin_exact: bool) -> None:
+def _verify_prices(row: dict, *, pin_exact: bool, experimental: bool = False) -> None:
     raw = row["pricing"]
-    if type(raw) is not dict or not {"prompt", "completion", "request"} <= raw.keys():
+    required = {"prompt", "completion"} if experimental else {"prompt", "completion", "request"}
+    if type(raw) is not dict or not required <= raw.keys():
         raise ValueError("Missing pricing")
     prices = {key: _catalog_price(value) for key, value in raw.items()}
     if any(value != 0 for key, value in prices.items() if key not in {"prompt", "completion"}):
@@ -133,13 +144,35 @@ def _certified_dispatch_input_bound(_messages: list[dict[str, str]], _max_tokens
     raise RuntimeError("Paid Test token and cost limits are not certified for this upstream")
 
 
+def _verify_experimental_key(client: httpx.Client, scope: OpenRouterPaidTest) -> None:
+    key = _catalog_data(client, "/key", gateway=GATEWAY)
+    expires = datetime.fromisoformat(key["expires_at"])
+    if (str(UUID(scope.workspace_id)) != scope.workspace_id or key["workspace_id"] != scope.workspace_id
+            or key["organization_id"] != scope.provider_organization_id
+            or key["is_management_key"] is not False or key["is_free_tier"] is not False
+            or key["limit_reset"] is not None or expires.tzinfo is None or expires <= datetime.now(timezone.utc)
+            or _catalog_price(key["limit"]) != MAX_COST_USD
+            or _catalog_price(key["limit_remaining"]) != MAX_COST_USD
+            or _catalog_price(key["usage"]) != 0 or _catalog_price(key["byok_usage"]) != 0):
+        raise ValueError("Paid Test key is outside its authorized workspace, lifetime or budget")
+
+
 def verify_paid_dispatch(
     scope: OpenRouterPaidTest, messages: list[dict[str, str]], max_tokens: int,
 ) -> PaidOpenRouterRoute:
     if type(scope) is not OpenRouterPaidTest:
         raise RuntimeError("Invalid paid Test scope")
     scope.assert_test_process()
-    bound = _certified_dispatch_input_bound(messages, max_tokens)
+    if scope.experimental:
+        # Dedicated synthetic input only. Use a conservative byte-based estimate
+        # plus framing allowance, and reserve the full threshold independently.
+        message_bytes = sum(len(message["content"].encode("utf-8")) for message in messages)
+        estimated = (message_bytes + 1) // 2 + 2048
+        if estimated > MAX_PROMPT_TOKENS or max_tokens != MAX_COMPLETION_TOKENS:
+            raise RuntimeError("Synthetic payload exceeds the experimental dispatch envelope")
+        bound = MAX_PROMPT_TOKENS
+    else:
+        bound = _certified_dispatch_input_bound(messages, max_tokens)
     if (type(bound) is not int or not 1 <= bound <= MAX_PROMPT_TOKENS
             or type(max_tokens) is not int or not 1 <= max_tokens <= MAX_COMPLETION_TOKENS
             or bound * PROMPT_PRICE_USD + max_tokens * COMPLETION_PRICE_USD > MAX_COST_USD):
@@ -151,14 +184,18 @@ def verify_paid_dispatch(
             headers={"Authorization": f"Bearer {scope.api_key}", "Accept": "application/json",
                      "Accept-Encoding": "identity", "Cache-Control": "no-cache"},
         ) as client:
+            if scope.experimental:
+                _verify_experimental_key(client, scope)
             models = _catalog_rows(_catalog_data(client, "/models/user", gateway=GATEWAY))
+            if scope.experimental and len(models) != 1:
+                raise ValueError("Paid Test key exposes more than the authorized model")
             entry = _single_catalog_row([row for row in models if row.get("id") == MODEL])
             if (entry.get("canonical_slug", MODEL) != MODEL
                     or "/api/v1/chat/completions" not in _catalog_strings(entry, "endpoints")
                     or "text" not in _catalog_strings(entry["architecture"], "input_modalities")
                     or "text" not in _catalog_strings(entry["architecture"], "output_modalities")):
                 raise ValueError("Paid Test model is not the authorized text chat SKU")
-            _verify_prices(entry, pin_exact=False)
+            _verify_prices(entry, pin_exact=False, experimental=scope.experimental)
             endpoints = _catalog_data(client, f"/models/{MODEL}/endpoints", gateway=GATEWAY)
             if endpoints["id"] != MODEL:
                 raise ValueError("Endpoint catalog names another model")
@@ -171,9 +208,10 @@ def verify_paid_dispatch(
             ])
         for row in (endpoint, zdr_endpoint):
             if (row["tag"] != UPSTREAM or row.get("model_id") != MODEL
-                    or type(row.get("status")) is not int or row["status"] != 0):
+                    or type(row.get("status")) is not int or row["status"] != 0
+                    or (scope.experimental and row.get("service_tier") not in (None, "default"))):
                 raise ValueError("Endpoint is not the authorized exact pin")
-            _verify_prices(row, pin_exact=True)
+            _verify_prices(row, pin_exact=True, experimental=scope.experimental)
         provider_name = endpoint.get("provider_name")
         if (type(provider_name) is not str or not re.fullmatch(r"[ -~]{1,128}", provider_name)
                 or not provider_name.strip() or provider_name != zdr_endpoint.get("provider_name")
@@ -184,7 +222,7 @@ def verify_paid_dispatch(
             _catalog_strings(endpoint, "supported_parameters")
             & _catalog_strings(zdr_endpoint, "supported_parameters")
         )
-        route = PaidOpenRouterRoute(provider_name, bound, max_tokens, supported)
+        route = PaidOpenRouterRoute(provider_name, bound, max_tokens, supported, scope.experimental)
         route.require_parameters("temperature", "max_tokens")
         return route
     except (httpx.HTTPError, OSError, ValueError, KeyError, TypeError, InvalidOperation, RecursionError):
