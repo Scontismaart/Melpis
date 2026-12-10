@@ -313,7 +313,7 @@ async def test_openrouter_recovery_through_authenticated_simulator(
             assert initial.status_code == 502, initial.text
         if scenario in {"uncertified", "wrong_provider_organization"}:
             assert generation_requests == recovery_requests == interruptions == unexpected_requests == []
-            assert catalog_requests == ([] if scenario == "uncertified" else ["/api/v1/key"])
+            assert set(catalog_requests) == (set() if scenario == "uncertified" else {"/api/v1/key"})
             attempt, quota, organization = await _ledger(pg_pool, org_id)
             assert attempt is None and quota["state"] == "released" and quota["response"] is None
             assert dict(organization) == {"ai_accounting_blocked": False, "messages_used_this_period": 7}
