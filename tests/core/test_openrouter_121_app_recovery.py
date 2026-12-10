@@ -149,7 +149,7 @@ async def test_openrouter_recovery_through_authenticated_simulator(
     provider_host = "eu.openrouter.ai" if paid else "openrouter.ai"
     data_region = "europe" if paid else "global"
     reported_cost = 0.0000046 if paid else 0
-    recovered_cost = {"over_budget": 0.02, "zero_cost": 0}.get(scenario, reported_cost)
+    recovered_cost = {"over_budget": 0.002501, "zero_cost": 0}.get(scenario, reported_cost)
     prices = {
         "prompt": "0.00000018" if paid else "0",
         "completion": "0.00000070" if paid else "0",
@@ -255,7 +255,7 @@ async def test_openrouter_recovery_through_authenticated_simulator(
         # A provider-certified input bound is an independent operational gate.
         # This offline fixture makes the bound available only to this test.
         if scenario != "uncertified":
-            monkeypatch.setattr(openrouter_paid_test, "_certified_dispatch_input_bound", lambda *_: 2400)
+            monkeypatch.setattr(openrouter_paid_test, "_certified_dispatch_input_bound", lambda *_: 10_000)
         contract = openrouter_paid_test.OpenRouterPaidTest(
             organization_id=org_id, owner_auth_user_id=auth_user_id,
             run_id=uuid.uuid4(), workspace_id="fixture-workspace-121", api_key=provider_key,
@@ -312,7 +312,11 @@ async def test_openrouter_recovery_through_authenticated_simulator(
         }
         if paid:
             assert "response_format" not in sent
+            assert sent["service_tier"] == "default"
+            assert not {"tools", "plugins", "web_search_options"} & sent.keys()
             assert 0 < sent["max_tokens"] <= 1000
+        else:
+            assert "service_tier" not in sent
         assert recovery_requests == []
         prior, quota, org = await _ledger(pg_pool, org_id)
         assert prior["id"] == interruptions[0] and prior["generation_id"] == _GENERATION_ID
@@ -329,8 +333,9 @@ async def test_openrouter_recovery_through_authenticated_simulator(
             assert route["run_id"] == str(contract.run_id)
             assert route["max_cost_usd"] == "0.01"
             reserve = Decimal(route["reserved_cost_usd"])
-            assert reserve == Decimal("0.00000018") * 2400 + Decimal("0.00000070") * sent["max_tokens"]
-            assert 0 < reserve <= Decimal("0.001132")
+            assert route["max_prompt_tokens"] == 10_000
+            assert reserve == Decimal("0.0018") + Decimal("0.00000070") * sent["max_tokens"]
+            assert 0 < reserve <= Decimal("0.00250")
         assert dict(org) == {"ai_accounting_blocked": True, "messages_used_this_period": 7}
         assert quota["state"] == "reserved" and quota["status"] == "reserved" and quota["response"] is None
 

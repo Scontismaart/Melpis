@@ -287,6 +287,8 @@ class ObservedChatLLM(BaseLLM):
                     or body["model"] != route.model or parameters.get("base_url") != route.gateway):
                 _error("OpenRouter dispatch policy could not be verified")
         body.update(extra)
+        if paid_test is not None:
+            body["service_tier"] = "default"
         encoded = json.dumps(body, allow_nan=False, ensure_ascii=False).encode("utf-8")
         if len(encoded) > 262_144:
             _error()

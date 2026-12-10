@@ -22,7 +22,7 @@ from src.core.cost_policy import (
 MODEL = "openai/gpt-oss-120b"
 UPSTREAM = "amazon-bedrock/eu-west-1"
 GATEWAY = "https://eu.openrouter.ai/api/v1"
-MAX_PROMPT_TOKENS = 2500
+MAX_PROMPT_TOKENS = 10_000
 MAX_COMPLETION_TOKENS = 1000
 MAX_COST_USD = Decimal("0.01")
 PROMPT_PRICE_USD = Decimal("0.00000018")
