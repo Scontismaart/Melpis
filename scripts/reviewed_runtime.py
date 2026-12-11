@@ -336,7 +336,7 @@ def audit_runtime(audit_python, report_path, manifest_path):
     inventory_path = report_path.with_suffix('.inventory.json')
     inventory_path.write_bytes(canonical_json({'installed': before, 'audited': before,
                                                'service': 'osv', 'exact_versions': True,
-                                               'provenance_sha256': PROVENANCE_SHA256}))
+                                               'provenance_sha256': sha256(manifest_path.read_bytes())}))
 
 
 def main():

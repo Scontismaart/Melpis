@@ -217,7 +217,12 @@ RECORD. Pip risolve le dipendenze dichiarate e verifica il grafo con
 gli artefatti installati e l'assenza del pacchetto orjson.
 
 Il runtime usa la wheel ufficiale meteorjson 3.13.0 con hash distinto per
-piattaforma. La mitigazione copre le cinque vulnerabilità del disclosure di
+piattaforma. PyPI espone le attestazioni del publisher Trail of Bits per
+queste wheel. Per ChromaDB 1.1.1 sono disponibili gli hash ufficiali PyPI,
+mentre le attestazioni del publisher non risultano pubblicate. Usare un
+ambiente dedicato per l'installazione.
+
+La mitigazione copre le cinque vulnerabilità del disclosure di
 dicembre 2026 (CVE-2026-111182, CVE-2026-111186, CVE-2026-111189,
 CVE-2026-120505 e CVE-2026-120506). L'audit dell'intero inventario resta
 obbligatorio sia in CI sia nel build API.

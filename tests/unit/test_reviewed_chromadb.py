@@ -15,10 +15,10 @@ SPEC.loader.exec_module(reviewed_chromadb)
 
 @pytest.fixture
 def provenance():
-    path = Path(".runtime/reviewed-dependencies/chromadb-meteorjson.json")
+    path = Path(os.getenv("REVIEWED_RUNTIME_MANIFEST", ".runtime/reviewed-dependencies/manifest.json"))
     if not path.is_file() and not os.getenv("CI"):
         pytest.skip("Install the reviewed runtime to exercise its actual wheels")
-    return json.loads(path.read_bytes())
+    return json.loads(path.read_bytes())["chromadb_meteorjson"]
 
 
 def test_installed_wheels_and_chromadb_http_codec(provenance):
