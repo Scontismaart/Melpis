@@ -15,6 +15,7 @@ RUN --mount=type=cache,target=/root/.cache/pip \
 
 COPY requirements.txt .
 COPY scripts/reviewed_runtime.py scripts/reviewed_runtime.py
+COPY scripts/reviewed_chromadb.py scripts/reviewed_chromadb.py
 RUN --mount=type=cache,target=/root/.cache/pip \
     python scripts/reviewed_runtime.py install --user
 COPY scripts/check_dependency_audit.py scripts/check_dependency_audit.py
