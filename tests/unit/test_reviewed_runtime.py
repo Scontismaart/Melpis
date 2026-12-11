@@ -10,6 +10,7 @@ import subprocess
 import sys
 import zipfile
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import pytest
 
@@ -36,7 +37,8 @@ def load_builder():
     assert path.exists(), 'Reviewed runtime builder is required'
     spec = importlib.util.spec_from_file_location('reviewed_runtime', path)
     module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    with patch.object(sys, 'path', [str(path.parent), *sys.path]):
+        spec.loader.exec_module(module)
     return module
 
 
@@ -384,6 +386,7 @@ def test_runtime_verifier_accepts_exact_reviewed_otel_versions(tmp_path, monkeyp
     monkeypatch.setattr(module.metadata, 'distribution', lambda _name: SimpleNamespace(locate_file=lambda _path: tmp_path))
     monkeypatch.setattr(module, 'verify_cli_tools_absent', lambda: None)
     monkeypatch.setattr(module, 'verify_installed_files', lambda *_args: None)
+    monkeypatch.setattr(module, 'verify_chromadb', lambda _manifest: None)
 
     module.verify_runtime(manifest_path)
 
