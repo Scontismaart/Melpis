@@ -38,6 +38,13 @@ def test_paid_local_schema_accepts_only_the_expected_shape():
     ) == text
 
 
+def test_experimental_transport_rejects_openrouter_response_cache_hit():
+    llm = SimpleNamespace(_policy=SimpleNamespace(paid_test=SimpleNamespace(experimental=True)))
+    response = httpx.Response(200, headers={"X-OpenRouter-Cache-Status": "HIT"})
+    with pytest.raises(observed_llm.ProviderAccountingError, match="Cached provider response"):
+        ObservedChatLLM._headers(llm, response)
+
+
 @pytest.mark.parametrize("field", ["provider", "model", "region", "endpoint", "byok"])
 def test_paid_post_cost_is_not_attributed_to_unproven_routing(field):
     route = PaidOpenRouterRoute("Amazon Bedrock", 2500, 1000, frozenset())

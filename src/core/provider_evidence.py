@@ -159,12 +159,12 @@ def verified_paid_route(metadata: dict) -> dict | None:
     route = metadata.get("openrouter_paid_test_route")
     if (metadata.get("provider") != "openrouter" or metadata.get("task_type") != "simulator"
             or metadata.get("requested_model") != f"openrouter/{MODEL}"
-            or type(route) is not dict or set(route) != {
+            or type(route) is not dict or (set(route) - {"experimental"}) != {
                 "model", "upstream", "provider_name", "gateway", "max_cost_usd",
                 "reserved_cost_usd", "prompt_price_usd", "completion_price_usd",
                 "max_prompt_tokens", "max_completion_tokens", "reasoning_required",
                 "key_binding", "workspace_id", "run_id", "owner_auth_user_id",
-            }):
+            } or ("experimental" in route and route["experimental"] is not True)):
         return None
     if (route["model"] != MODEL or route["upstream"] != UPSTREAM
             or route["provider_name"] != "Amazon Bedrock"
@@ -207,6 +207,7 @@ def paid_openrouter_recovery_scope(permit, route, organization_id, actor_id, att
             and permit.permits(organization_id, actor_id, simulator=True)
             and str(actor_id) == route["owner_auth_user_id"] and str(permit.run_id) == route["run_id"]
             and permit.workspace_id == route["workspace_id"]
+            and permit.experimental is route.get("experimental", False)
             and hmac.compare_digest(route["key_binding"], openrouter_key_binding(permit.api_key, attempt_id)))
 
 

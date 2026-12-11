@@ -482,7 +482,7 @@ def paid_receipt():
 
     attempt_id = uuid.uuid4()
     created = datetime(2026, 12, 5, tzinfo=timezone.utc)
-    route = PaidOpenRouterRoute("Amazon Bedrock", 2500, 1000, frozenset()).metadata()
+    route = PaidOpenRouterRoute("Amazon Bedrock", 10_000, 1000, frozenset()).metadata()
     route.update(key_binding="a" * 64, workspace_id="fixture-workspace",
                  run_id=str(uuid.uuid4()), owner_auth_user_id=str(uuid.uuid4()))
     data = {
@@ -506,7 +506,28 @@ def test_paid_receipt_preserves_exact_usd_and_native_reasoning(paid_receipt):
     assert (result.prompt_tokens, result.completion_tokens, result.total_tokens, result.reasoning_tokens) == (10, 4, 14, 1)
 
 
-@pytest.mark.parametrize("value", [Decimal("0"), Decimal("0.001151"), Decimal("0.01000000000001")])
+def test_paid_receipt_at_reserved_limit(paid_receipt):
+    data, options = paid_receipt
+    data.update(native_tokens_prompt=10_000, native_tokens_completion=1_000,
+                native_tokens_reasoning=1_000, total_cost=Decimal("0.00250"))
+    result = recovery.verify_openrouter_generation({"data": data}, **options)
+    assert result.provider_cost_usd == "0.00250"
+    assert result.total_tokens == 11_000
+    assert result.reasoning_tokens == 1_000
+
+
+def test_paid_receipt_still_enforces_original_attempt_limit(paid_receipt):
+    data, options = paid_receipt
+    options["paid_route"].update(max_prompt_tokens=2_500, reserved_cost_usd="0.00115000")
+    data["native_tokens_prompt"] = 2_500
+    result = recovery.verify_openrouter_generation({"data": data}, **options)
+    assert result.prompt_tokens == 2_500
+    data["native_tokens_prompt"] += 1
+    with pytest.raises(recovery.ProviderReconciliationUnavailable):
+        recovery.verify_openrouter_generation({"data": data}, **options)
+
+
+@pytest.mark.parametrize("value", [Decimal("0"), Decimal("0.002501"), Decimal("0.01000000000001")])
 def test_paid_receipt_preserves_authenticated_spend_conflict(paid_receipt, value):
     data, options = paid_receipt
     data["total_cost"] = value
@@ -521,7 +542,7 @@ def test_paid_receipt_preserves_authenticated_spend_conflict(paid_receipt, value
     ("total_cost", None), ("total_cost", "0.00000460"), ("total_cost", Decimal("-0.000001")),
     ("data_region", "global"), ("endpoint_tag", "amazon-bedrock/us-east-1"), ("provider_name", "Different Provider"),
     ("model", "openai/gpt-oss-20b"), ("external_user", "different-attempt"), ("request_id", "req-different-1"),
-    ("is_byok", True), ("native_tokens_prompt", 2501), ("native_tokens_completion", 1001),
+    ("is_byok", True), ("native_tokens_prompt", 10_001), ("native_tokens_completion", 1001),
     ("native_tokens_reasoning", None), ("native_tokens_reasoning", 5),
     ("native_tokens_cached", 1), ("num_media_prompt", 1), ("cancelled", True),
 ])
@@ -533,7 +554,7 @@ def test_paid_receipt_rejects_mismatches_and_missing_or_invalid_metrics(paid_rec
 
 
 @pytest.mark.parametrize(("field", "value"), [
-    ("reserved_cost_usd", "0"), ("reserved_cost_usd", "0.01"), ("max_prompt_tokens", 2501),
+    ("reserved_cost_usd", "0"), ("reserved_cost_usd", "0.01"), ("max_prompt_tokens", 10_001),
     ("max_completion_tokens", 1001), ("gateway", "https://openrouter.ai/api/v1"),
 ])
 def test_paid_receipt_rejects_inconsistent_dispatch_binding(paid_receipt, field, value):

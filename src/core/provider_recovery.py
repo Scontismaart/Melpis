@@ -198,7 +198,11 @@ def verify_openrouter_generation(
         raise ProviderReconciliationUnavailable
 
     if paid_route is not None and (
-        not paid_openrouter_usage_within_budget(route, provider_cost_usd, prompt_tokens, completion_tokens)
+        (route.get("experimental") is True
+         and (data.get("endpoint_tag") != route["upstream"] or data.get("service_tier") != "default"
+              or data.get("workspace_id", route["workspace_id"]) != route["workspace_id"]
+              or data.get("response_cache_source_id") is not None))
+        or not paid_openrouter_usage_within_budget(route, provider_cost_usd, prompt_tokens, completion_tokens)
         or data.get("cancelled", False) is not False
         or any(type(data.get(name, 0)) is not int or data.get(name, 0) != 0 for name in (
             "native_tokens_cached", "native_tokens_completion_images", "num_fetches",
