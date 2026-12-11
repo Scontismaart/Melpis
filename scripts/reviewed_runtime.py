@@ -2,8 +2,8 @@
 
 CrewAI code/version/license stay identical to its official 1.15.4 wheel. This
 internal derivative updates the MCP/OTel metadata contracts and omits the unused CLI
-edge from the server runtime. It is not an upstream release or endorsement. No
-fork, dependency override, --no-deps or new advisory exception.
+edge from the server runtime. The reviewed ChromaDB build imports meteorjson.
+These are internal derivatives. Pip resolves their declared dependencies normally.
 """
 import argparse
 import base64
@@ -20,6 +20,11 @@ import sys
 import tempfile
 import urllib.request
 import zipfile
+
+if __package__:
+    from .reviewed_chromadb import prepare_chromadb, verify_chromadb
+else:
+    from reviewed_chromadb import prepare_chromadb, verify_chromadb
 
 SOURCE_URL = 'https://files.pythonhosted.org/packages/a2/69/efea134272b7ca3e9cf19d5561b95c106faca7d8555af5cfc4e497ed0225/crewai-1.15.4-py3-none-any.whl'
 SOURCE_SHA256 = 'bb7210ccbac3c75c231966fb5dd8d77797945c5ddb220ca3b54b50bf0a31a711'
@@ -204,9 +209,16 @@ def prepare(requirements, output, source_wheel=None, core_source_wheel=None):
     wheel_path = output / WHEEL_NAME
     core_wheel_path = output / CORE_WHEEL_NAME
     rendered = render_requirements(requirements.read_text(encoding='utf-8'), wheel_path, core_wheel_path)
+    chroma_wheel, meteor_requirement, chroma_manifest = prepare_chromadb(output)
+    rendered = rendered.rstrip() + '\n' + '\n'.join((
+        'chromadb @ ' + chroma_wheel.resolve().as_uri() + '#sha256=' + chroma_manifest['derived_sha256'],
+        meteor_requirement,
+    )) + '\n'
     wheel_path.write_bytes(wheel)
     core_wheel_path.write_bytes(core_wheel)
-    (output / 'manifest.json').write_bytes(manifest)
+    (output / 'manifest.json').write_bytes(canonical_json({
+        **json.loads(manifest), 'chromadb_meteorjson': chroma_manifest,
+    }))
     (output / 'requirements.txt').write_text(rendered, encoding='utf-8', newline='\n')
     return output / 'requirements.txt'
 
@@ -233,9 +245,11 @@ def verify_cli_tools_absent():
 
 def verify_runtime(manifest_path):
     content = manifest_path.read_bytes()
-    if sha256(content) != PROVENANCE_SHA256:
-        raise ValueError('Provenance manifest SHA mismatch')
     manifest = json.loads(content)
+    chroma_manifest = manifest.pop('chromadb_meteorjson', None)
+    original_provenance = canonical_json(manifest) if chroma_manifest is not None else content
+    if sha256(original_provenance) != PROVENANCE_SHA256:
+        raise ValueError('Provenance manifest SHA mismatch')
     for name, version in (('crewai', '1.15.4'), ('crewai-core', '1.15.4'), ('mcp', '1.30.0'),
                           *((name, TELEMETRY_VERSION) for name in TELEMETRY_PACKAGES)):
         if metadata.version(name) != version:
@@ -245,6 +259,7 @@ def verify_runtime(manifest_path):
     verify_installed_files(manifest, distribution.locate_file(''))
     core_distribution = metadata.distribution('crewai-core')
     verify_installed_files(manifest['core'], core_distribution.locate_file(''))
+    verify_chromadb(chroma_manifest)
 
 
 def canonical_name(name):
