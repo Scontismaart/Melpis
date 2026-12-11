@@ -5,11 +5,9 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Crear cuenta · Prueba gratuita | Melpis</title>
 <meta name="description" content="Prueba Melpis hasta 7 días o 150 respuestas de IA, lo que ocurra primero. No necesitas tarjeta de crédito para empezar.">
-<meta name="theme-color" content="#08090c">
+<meta name="theme-color" content="#ffffff">
 <link rel="icon" href="/brand/melpis-symbol-dark.svg" type="image/svg+xml">
-<link rel="preload" href="/fonts/outfit-latin.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="preload" href="/fonts/inter-latin.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="/auth.css?v=dark-luxury-v1">
+<link rel="stylesheet" href="/auth-v2.css">
     <script id="auth-translations" type="application/json">{"empty_fields":"Por favor, completa ambos campos.","google_error":"El inicio de sesión con Google falló o fue cancelado. Inténtalo de nuevo o usa email y contraseña.","invalid_credentials":"Email o contraseña incorrectos.","enter_business_name":"Por favor, introduce el nombre de tu negocio.","invalid_email":"Introduce un correo electrónico válido.","password_too_short":"La contraseña debe tener al menos 10 caracteres.","password_special":"La contraseña debe incluir al menos un carácter especial (ej. ! @ # $ %).","accept_terms":"Debes aceptar la Política de Privacidad y los Términos de Servicio.","register_failed":"El registro no se completó. Inténtalo de nuevo en unos momentos.","new_password_title":"Nueva contraseña","new_password_help":"Elige una nueva contraseña para tu cuenta.","enter_new_password":"Introduce la nueva contraseña.","password_updated":"Contraseña actualizada. Ahora puedes iniciar sesión con tu nueva contraseña.","login_title":"Inicia sesión en Melpis","login_help":"Gestiona tu asistente, reservas y documentos desde un único panel.","forgot_password_title":"Recuperar contraseña","forgot_password_help":"Te enviaremos un enlace para restablecer tu contraseña.","enter_email":"Introduce tu correo electrónico.","recovery_sent":"Si el email está registrado, recibirás un enlace de recuperación.","update_failed":"La actualización falló. Inténtalo de nuevo."}</script>
     <link rel="canonical" href="https://melpis.it/es/registro/">
     <link rel="alternate" hreflang="it" href="https://melpis.it/registrati/">
@@ -19,26 +17,27 @@
     <link rel="alternate" hreflang="de" href="https://melpis.it/de/registrieren/">
     <link rel="alternate" hreflang="x-default" href="https://melpis.it/en/signup/">
 </head>
-<body>
+<body class="mv2-auth-page">
 
-<main class="accedi-page">
+<div class="mv2-auth-shell mv2-auth-shell--register">
+  <aside class="mv2-auth-story">
+    <div class="mv2-auth-story-copy">
+      <p class="mv2-auth-story-title"><span>Atención al cliente con IA.</span> <span>Automatización para tu negocio.</span></p>
+      <p class="mv2-auth-story-text">Melpis te ayuda a gestionar clientes, automatizar reservas y simplificar tu trabajo diario.</p>
+    </div>
+  </aside>
+
+<main class="mv2-auth-panel">
   <div class="accedi-card">
-    <div class="accedi-brand">
-      <img src="/brand/melpis-symbol-dark.svg" alt="Melpis Logo" width="28" height="28" class="is-1a7584936aed">
-      <span class="accedi-brand-name">Melpis</span>
+    <div class="mv2-auth-brand">
+      <span class="mv2-auth-brand-mark" aria-hidden="true"></span>
+      <span class="mv2-auth-brand-text">melpis</span>
     </div>
 
     <h1 id="register-title">Crea tu cuenta</h1>
     <p class="accesso-help" id="register-help">Asistente de IA para WhatsApp Business. Respuestas a clientes, solicitudes de reserva y traspaso al equipo. Prueba gratuita de hasta 7 días o 150 respuestas de IA, lo que ocurra primero. No se requiere tarjeta de crédito. Los cargos requieren la aceptación expresa de una suscripción.</p>
 
     <p class="accedi-error" id="accedi-error" role="alert"></p>
-
-    <a class="google-btn" id="google-btn" href="#">
-      <svg viewBox="0 0 48 48" aria-hidden="true"><path fill="#FFC107" d="M43.611 20.083H42V20H24v8h11.303c-1.649 4.657-6.08 8-11.303 8-6.627 0-12-5.373-12-12s5.373-12 12-12c3.059 0 5.842 1.154 7.961 3.039l5.657-5.657C34.046 6.053 29.268 4 24 4 12.955 4 4 12.955 4 24s8.955 20 20 20 20-8.955 20-20c0-1.341-.138-2.65-.389-3.917z"/><path fill="#FF3D00" d="M6.306 14.691l6.571 4.819C14.655 15.108 18.961 12 24 12c3.059 0 5.842 1.154 7.961 3.039l5.657-5.657C34.046 6.053 29.268 4 24 4 16.318 4 9.656 8.337 6.306 14.691z"/><path fill="#4CAF50" d="M24 44c5.166 0 9.86-1.977 13.409-5.192l-6.19-5.238A11.91 11.91 0 0 1 24 36c-5.202 0-9.619-3.317-11.283-7.946l-6.522 5.025C9.505 39.556 16.227 44 24 44z"/><path fill="#1976D2" d="M43.611 20.083H42V20H24v8h11.303a12.04 12.04 0 0 1-4.087 5.571l.003-.002 6.19 5.238C36.971 39.205 44 34 44 24c0-1.341-.138-2.65-.389-3.917z"/></svg>
-      Continuar con Google
-    </a>
-
-    <div class="accedi-divider">o con correo electrónico</div>
 
     <form id="form-register" novalidate>
       <label for="reg-nome">Nombre del negocio</label>
@@ -67,10 +66,17 @@
       </p>
     </form>
 
+    <div class="accedi-divider">o</div>
+    <a class="google-btn" id="google-btn" href="#">
+      <svg viewBox="0 0 48 48" aria-hidden="true"><path fill="#FFC107" d="M43.611 20.083H42V20H24v8h11.303c-1.649 4.657-6.08 8-11.303 8-6.627 0-12-5.373-12-12s5.373-12 12-12c3.059 0 5.842 1.154 7.961 3.039l5.657-5.657C34.046 6.053 29.268 4 24 4 12.955 4 4 12.955 4 24s8.955 20 20 20 20-8.955 20-20c0-1.341-.138-2.65-.389-3.917z"/><path fill="#FF3D00" d="M6.306 14.691l6.571 4.819C14.655 15.108 18.961 12 24 12c3.059 0 5.842 1.154 7.961 3.039l5.657-5.657C34.046 6.053 29.268 4 24 4 16.318 4 9.656 8.337 6.306 14.691z"/><path fill="#4CAF50" d="M24 44c5.166 0 9.86-1.977 13.409-5.192l-6.19-5.238A11.91 11.91 0 0 1 24 36c-5.202 0-9.619-3.317-11.283-7.946l-6.522 5.025C9.505 39.556 16.227 44 24 44z"/><path fill="#1976D2" d="M43.611 20.083H42V20H24v8h11.303a12.04 12.04 0 0 1-4.087 5.571l.003-.002 6.19 5.238C36.971 39.205 44 34 44 24c0-1.341-.138-2.65-.389-3.917z"/></svg>
+      Continuar con Google
+    </a>
+
     <p class="accedi-foot">¿Ya tienes una cuenta? <a id="link-accedi" href="/es/iniciar-sesion/">Inicia sesión</a></p>
     <p class="accedi-foot"><a href="/es/">← Back to home</a></p>
   </div>
 </main>
+</div>
 
 <script src="/config.js"></script>
 <script src="/auth.js?v=2"></script>

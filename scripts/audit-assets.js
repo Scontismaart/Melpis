@@ -2,8 +2,9 @@ const fs = require("fs");
 const path = require("path");
 
 const root = path.join(process.cwd(), "web");
-// V2 assets are resolved from the Astro output by its container tests.
 const landingV2Root = path.join(root, "landing-v2");
+const landingV2AssetPrefix = "/landing-v2/assets/";
+const landingV2Assets = path.join(landingV2Root, "public", "assets");
 const excluded = new Set([
   path.join(root, "landing", "hero-glassmorphism.html"),
   path.join(root, "landing", "knowledge-hero.html"),
@@ -42,6 +43,14 @@ function check(file) {
   for (const value of values) {
     if (!assetExtension.test(value) || /^(?:data:|https?:|\/\/)/i.test(value)) continue;
     const clean = value.replace(/[?#].*$/, "");
+    // Astro copies these public assets unchanged into the V2 Nginx prefix.
+    if (clean.startsWith(landingV2AssetPrefix)) {
+      const candidate = path.resolve(landingV2Assets, clean.slice(landingV2AssetPrefix.length));
+      if (!candidate.startsWith(landingV2Assets + path.sep) || !fs.existsSync(candidate)) {
+        missing.push(`${path.relative(process.cwd(), file)} -> ${value}`);
+      }
+      continue;
+    }
     // Dockerfile publishes web/landing as the document root, while dashboard
     // files remain under /app. Resolve absolute landing references accordingly.
     const landingDocumentRoot = file.startsWith(path.join(root, "landing") + path.sep)
@@ -53,7 +62,7 @@ function check(file) {
     // A few landing routes intentionally share dashboard/auth root assets and
     // the content-addressed CSP assets; Dockerfile publishes those from web/.
     const dashboardAppAsset = clean.startsWith("/app/");
-    const sharedRootAsset = dashboardAppAsset || /^\/(?:inline-assets\/|auth(?:\.css|\.js)|login\.js|register\.js|config\.js|design-tokens\.css)/.test(clean);
+    const sharedRootAsset = dashboardAppAsset || /^\/(?:inline-assets\/|auth(?:\.css|\.js|-v2\.css)|login\.js|register\.js|config\.js|design-tokens\.css)/.test(clean);
     let candidate = clean.startsWith("/")
       ? path.join(sharedRootAsset ? root : documentRoot, dashboardAppAsset ? clean.slice("/app/".length) : clean.slice(1))
       : path.resolve(isComposedCssSource ? root : path.dirname(file), clean);
