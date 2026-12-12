@@ -576,25 +576,35 @@ async def test_paid_recovery_rejects_other_gateways_without_network(monkeypatch)
     assert _Client.calls == []
 
 
-@pytest.mark.parametrize("case", [
-    "valid", "chat", "no_tier", "wrong_chat", "wrong_get", "two_attempts", "no_attempts",
-    "wrong_uuid", "bad_status", "byok", "foreign_model", "foreign_workspace", "legacy_pin",
-    "item_error", "data_error", "envelope_error", "failed", "cached", "missing_count", "null_count",
-    "wrong_tag", "upstream_conflict", "routed_priority", "tampered_pin",
-])
-def test_experimental_receipt_contract(paid_receipt, case):
+@pytest.fixture
+def experimental_receipt(paid_receipt):
     from src.core.openrouter_paid_test import BEDROCK_ENDPOINT_ID
 
     data, options = paid_receipt
     route = options["paid_route"]
     route.update(experimental=True, endpoint_id=BEDROCK_ENDPOINT_ID)
     del data["endpoint_tag"]
-    item = dict(endpoint_id=BEDROCK_ENDPOINT_ID, provider_name="Amazon Bedrock", status=200,
-                model_permaslug=route["model"], is_byok=False, id="upstream")
+    item = {"endpoint_id": BEDROCK_ENDPOINT_ID, "provider_name": "Amazon Bedrock", "status": 200,
+            "model_permaslug": route["model"], "is_byok": False, "id": "upstream"}
     data.update(workspace_id=route["workspace_id"], service_tier="default", provider_responses=[item],
                 streamed=False, cancelled=False, upstream_id="upstream", native_tokens_cached=0,
                 native_tokens_completion_images=0, num_fetches=0, num_input_audio_prompt=0,
                 num_media_completion=0, num_media_prompt=0, num_search_results=0)
+    return data, options
+
+
+@pytest.mark.parametrize("case", [
+    "valid", "chat", "no_tier", "wrong_chat", "wrong_get", "two_attempts", "no_attempts",
+    "wrong_uuid", "bad_status", "byok", "foreign_model", "foreign_workspace", "legacy_pin",
+    "item_error", "data_error", "envelope_error", "failed", "cached", "missing_count", "null_count",
+    "wrong_tag", "upstream_conflict", "routed_priority", "tampered_pin",
+])
+def test_experimental_receipt_contract(experimental_receipt, case):
+    from src.core.openrouter_paid_test import BEDROCK_ENDPOINT_ID
+
+    data, options = experimental_receipt
+    route = options["paid_route"]
+    item = data["provider_responses"][0]
     envelope = {"data": data}
     item.update({
         "wrong_uuid": {"endpoint_id": str(uuid.uuid4())}, "bad_status": {"status": 400},
@@ -635,5 +645,90 @@ def test_lookup_diagnostics_never_copy_untrusted_keys_or_values():
     assert "private" not in repr(diagnostics)
     assert diagnostics["null"] == ["service_tier"]
     assert diagnostics["endpoint_matches"] is False
+    assert diagnostics["upstream_success"] is False and diagnostics["byok_excluded"] is False
     recovery._describe_lookup(b'{"data":{},"data":{}}', diagnostics)
     assert diagnostics["malformed"] is True
+
+
+_NULLABLE = (
+    "native_tokens_completion_images", "num_fetches", "num_input_audio_prompt",
+    "num_media_prompt", "num_search_results",
+)
+
+
+@pytest.mark.parametrize(("tier", "chat", "source"), [
+    (None, None, "unreported"), (None, "default", "chat"), ("default", None, "generation"),
+])
+def test_text_cost_preserves_unknowns_without_double_billing_reasoning(experimental_receipt, tier, chat, source):
+    data, options = experimental_receipt
+    data.update(dict.fromkeys(_NULLABLE))
+    data.update(service_tier=tier, cache_discount=None, web_search_engine=None, usage=data["total_cost"],
+                upstream_inference_prompt_cost=Decimal("0.00000180"),
+                upstream_inference_completions_cost=Decimal("0.00000280"))
+    with pytest.raises(recovery.ProviderReconciliationUnavailable):
+        recovery.verify_openrouter_generation({"data": data}, **options, chat_tier=chat)
+    result = recovery.verify_openrouter_generation({"data": data}, **options, chat_tier=chat, text_cost=True)
+    assert result.receipt_policy == "text-cost-v1"
+    assert result.unreported_counters == _NULLABLE
+    assert result.service_tier == (tier or chat) and result.tier_source == source
+    assert result.total_tokens == 14 and result.reasoning_tokens == 1
+    assert result.provider_cost_usd == "0.00000460"
+
+
+@pytest.mark.parametrize("field", [*_NULLABLE, "service_tier", "native_tokens_cached", "num_media_completion"])
+def test_text_cost_never_synthesizes_missing_fields(experimental_receipt, field):
+    data, options = experimental_receipt
+    del data[field]
+    with pytest.raises(recovery.ProviderReconciliationUnavailable):
+        recovery.verify_openrouter_generation({"data": data}, **options, text_cost=True)
+
+
+@pytest.mark.parametrize(("name", "value"), [
+    *((key, 1) for key in _NULLABLE), ("num_fetches", False), ("num_media_completion", None),
+    ("native_tokens_cached", None), ("native_tokens_cached", 1), ("native_tokens_reasoning", None),
+    ("service_tier", "priority"), ("cache_discount", Decimal("0.000001")), ("billed_duration_ms", 1),
+    ("web_search_engine", "external"), ("preset_id", "synthetic"), ("upstream_inference_request_cost", 1),
+    ("upstream_inference_prompt_cost", 0), ("upstream_inference_completions_cost", 0),
+    ("usage", 0), ("usage", False), ("upstream_inference_cost", 1),
+    ("total_cost", Decimal("0.000004600000000000000000001")),
+    ("native_tokens_prompt", True), ("native_tokens_completion", "4"), ("native_tokens_prompt", 10 ** 30),
+])
+def test_text_cost_rejects_extras_and_conflicts(experimental_receipt, name, value):
+    data, options = experimental_receipt
+    data[name] = value
+    with pytest.raises(recovery.ProviderReconciliationUnavailable):
+        recovery.verify_openrouter_generation({"data": data}, **options, text_cost=True)
+
+
+def test_text_cost_requires_experimental_pin_and_original_prices(experimental_receipt):
+    data, options = experimental_receipt
+    route = options["paid_route"]
+    assert recovery.text_cost_matches(route, Decimal("0.00250"), 10000, 1000)
+    for changed in ({"prompt_price_usd": "0.00000019"}, {"completion_price_usd": "0.00000071"},
+                    {"max_prompt_tokens": 9}, {"experimental": False}, {"endpoint_id": "foreign"}):
+        assert not recovery.text_cost_matches({**route, **changed}, data["total_cost"], 10, 4)
+    with pytest.raises(recovery.ProviderReconciliationUnavailable):
+        recovery.verify_openrouter_generation({"data": data}, **options, text_cost=True, chat_tier="priority")
+    del route["endpoint_id"]
+    data["endpoint_tag"] = route["upstream"]
+    with pytest.raises(recovery.ProviderReconciliationUnavailable):
+        recovery.verify_openrouter_generation({"data": data}, **options, text_cost=True)
+    free, free_options = _bound_receipt()
+    with pytest.raises(recovery.ProviderReconciliationUnavailable):
+        recovery.verify_openrouter_generation(free, **free_options, text_cost=True)
+
+
+@pytest.mark.asyncio
+async def test_single_lookup_does_not_retry_even_on_404(monkeypatch):
+    monkeypatch.setattr(recovery.httpx, "AsyncClient", _Client)
+    monkeypatch.setattr(_Client, "calls", [])
+    monkeypatch.setattr(_Client, "response_sequence", [_StreamingResponse(b"ignored", status=404)])
+    monkeypatch.setattr(recovery.asyncio, "sleep", lambda _: pytest.fail("No retry delay permitted"))
+    diagnostics = {}
+    with pytest.raises(recovery.ProviderReconciliationUnavailable):
+        await recovery.fetch_openrouter_generation(
+            "synthetic-test-key-not-a-secret", "gen-test-paid-001", gateway="https://eu.openrouter.ai/api/v1",
+            diagnostics=diagnostics, single_get=True,
+        )
+    assert len(_Client.calls) == 1
+    assert diagnostics == {"statuses": [404]}

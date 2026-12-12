@@ -83,3 +83,22 @@ def test_runner_reports_observed_evidence_only_and_distinguishes_http_errors():
     assert failed["controlled_fault"] is False
     assert failed["provider_http_error"]["status"] == 400
     assert "authenticated_endpoint_id" not in failed and "authenticated_service_tier" not in failed
+
+
+def test_text_cost_report_never_invents_tier_or_echoes_untrusted_fields():
+    metadata = {
+        "openrouter_paid_test_route": {
+            "experimental": True, "upstream": UPSTREAM, "endpoint_id": BEDROCK_ENDPOINT_ID,
+        },
+        "controlled_fault": True, "accounting_status": "recorded",
+        "reconciliation_source": "openrouter_generation_api",
+        "endpoint_id": BEDROCK_ENDPOINT_ID, "service_tier": None, "tier_source": "unreported",
+        "receipt_policy": "text-cost-v1", "unreported_counters": ["num_fetches"],
+    }
+    proof = runner.receipt_evidence(metadata, "verified")
+    assert proof["authenticated_service_tier"] is None and proof["tier_source"] == "unreported"
+    assert proof["unreported_counters"] == ["num_fetches"]
+    for change in ({"service_tier": "default"}, {"chat_service_tier": "priority"},
+                   {"receipt_policy": None}, {"unreported_counters": ["untrusted"]}):
+        with pytest.raises(runner.ExperimentError):
+            runner.receipt_evidence({**metadata, **change}, "verified")

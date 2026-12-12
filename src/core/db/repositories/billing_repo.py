@@ -485,7 +485,7 @@ class BillingRepository(TenantScopedRepository):
 
         async with self.pool.acquire() as conn, conn.transaction():
             org = await conn.fetchrow(
-                "SELECT id FROM organizations WHERE id=$1 FOR UPDATE", organization_id,
+                "SELECT id,ai_accounting_blocked FROM organizations WHERE id=$1 FOR UPDATE", organization_id,
             )
             if org is None:
                 return {"state": "unavailable"}
@@ -517,6 +517,13 @@ class BillingRepository(TenantScopedRepository):
                 )
             ):
                 return {"state": "uncertain"}
+            renewal = paid_test.recovery_only if paid_route is not None else None
+            if paid_route is not None and (renewal is not None or paid_test.receipt_policy is not None):
+                if (paid_test.receipt_policy != "text-cost-v1"
+                        or renewal != (attempt_id, runtime["generation_id"])
+                        or not safe_provider_generation_id(runtime["generation_id"])
+                        or runtime["dispatch_state"] not in {"uncertain", "verified"}):
+                    return {"state": "uncertain"}
             if metadata.get("accounting_status") in {"recorded", "resolved"}:
                 if metadata.get("accounting_status") == "resolved":
                     state = "not_sent" if metadata.get("dispatch_state") == "not_sent" else "resolved"
@@ -597,16 +604,33 @@ class BillingRepository(TenantScopedRepository):
             ):
                 await self._refresh_provider_accounting_block(conn, organization_id)
                 return {"state": "uncertain"}
+            # A separate, recovery-only authorization for the two exhausted Test claims.
+            if renewal is not None and (
+                not paid_route.get("endpoint_id") or not paid_test.experimental
+                or not org["ai_accounting_blocked"] or runtime["lease_expires_at"] is None
+                or runtime["dispatch_state"] != "uncertain" or runtime["lease_epoch"] != 3
+                or metadata.get("controlled_fault") is not True
+                or metadata.get("provider_generation_id") != runtime["generation_id"]
+                or not await conn.fetchval(
+                    """SELECT count(*)=2 AND count(*) FILTER (WHERE lease_epoch=2)=1
+                              AND count(*) FILTER (WHERE lease_epoch=3 AND worker_id=$3
+                                  AND details @> '{"recovery_only":true,"prior_epoch":2}'::jsonb)=1
+                       FROM provider_attempt_evidence
+                       WHERE organization_id=$1 AND attempt_id=$2 AND event_type='recovery_claimed'""",
+                    organization_id, attempt_id, runtime["worker_id"],
+                )
+            ):
+                return {"state": "uncertain"}
             if paid_route is not None and (
                 await self._openrouter_cost_conflicted(conn, organization_id, attempt_id, metadata)
                 or not await self._openrouter_route_authorized(conn, organization_id, attempt_id, paid_route)
-                or await conn.fetchval(
+                or (renewal is None and await conn.fetchval(
                     """SELECT EXISTS(SELECT 1 FROM provider_attempt_evidence
                          WHERE organization_id=$1 AND attempt_id=$2 AND event_type='recovery_claimed')""",
                     organization_id, attempt_id,
-                )
+                ))
             ):
-                # This authorization admits one recovery window for one POST.
+                # The original permit still admits only one window.
                 await self._refresh_provider_accounting_block(conn, organization_id)
                 return {"state": "uncertain"}
 
@@ -644,7 +668,9 @@ class BillingRepository(TenantScopedRepository):
             )
             await self._append_provider_attempt_evidence(
                 conn, organization_id, attempt_id, recovery_worker_id,
-                next_epoch, "recovery_claimed", {"provider": metadata.get("provider")},
+                next_epoch, "recovery_claimed", {"provider": metadata.get("provider"),
+                    **({"recovery_only": True, "prior_epoch": 3, "receipt_policy": "text-cost-v1",
+                        "generation_id": runtime["generation_id"]} if renewal is not None else {})},
             )
 
             # A stale worker may have durably appended the exact response after
@@ -814,6 +840,20 @@ class BillingRepository(TenantScopedRepository):
                 )
             ):
                 return False
+            text_cost = paid_route is not None and paid_test.receipt_policy == "text-cost-v1"
+            if paid_route is not None and (text_cost or paid_test.recovery_only is not None
+                                           or paid_test.receipt_policy is not None or lease_epoch == 4):
+                if (not text_cost or paid_test.recovery_only != (attempt_id, evidence.generation_id)
+                        or not paid_route.get("endpoint_id") or lease_epoch != 4
+                        or not await conn.fetchval(
+                            """SELECT EXISTS(SELECT 1 FROM provider_attempt_evidence
+                                WHERE organization_id=$1 AND attempt_id=$2 AND worker_id=$3 AND lease_epoch=4
+                                  AND event_type='recovery_claimed' AND details @> $4::jsonb)""",
+                            organization_id, attempt_id, recovery_worker_id,
+                            json.dumps({"receipt_policy": "text-cost-v1", "generation_id": evidence.generation_id,
+                                        "recovery_only": True, "prior_epoch": 3}),
+                        )):
+                    return False
             contract_route = paid_route or free_route
             if openrouter_cost_contract_required(metadata) or openrouter_paid_contract_required(metadata):
                 if (contract_route is None or evidence.route_binding != tuple(sorted(contract_route.items()))
@@ -850,8 +890,20 @@ class BillingRepository(TenantScopedRepository):
                 return False
             proof = {}
             if paid_route is not None and "endpoint_id" in paid_route:
-                if (evidence.endpoint_id != paid_route["endpoint_id"] or evidence.service_tier != "default"
-                        or evidence.tier_source not in ("chat", "generation")
+                reported = evidence.service_tier == "default" and evidence.tier_source in ("chat", "generation")
+                if text_cost:
+                    from src.core.provider_recovery import text_cost_matches
+
+                    if (evidence.receipt_policy != "text-cost-v1"
+                            or not text_cost_matches(paid_route, cost_usd, evidence.prompt_tokens, evidence.completion_tokens)):
+                        return False
+                    proof.update(receipt_policy=evidence.receipt_policy,
+                                 unreported_counters=list(evidence.unreported_counters))
+                elif evidence.receipt_policy is not None:
+                    return False
+                unreported = (text_cost and evidence.service_tier is None and evidence.tier_source == "unreported"
+                              and metadata.get("chat_service_tier") is None)
+                if (evidence.endpoint_id != paid_route["endpoint_id"] or not (reported or unreported)
                         or metadata.get("controlled_fault") is not True or prior_observation != cost_usd
                         or (evidence.tier_source == "chat" and metadata.get("chat_service_tier") != "default")
                         or not await conn.fetchval(

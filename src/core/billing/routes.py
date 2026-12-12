@@ -108,6 +108,9 @@ async def recover_provider_attempt(
             ):
                 raise ProviderReconciliationUnavailable
             gateway = {"gateway": paid_route["gateway"]} if paid_route is not None else {}
+            text_cost = paid_route is not None and paid_test.receipt_policy == "text-cost-v1"
+            if text_cost:
+                gateway["single_get"] = True
             if paid_route is not None and "endpoint_id" in paid_route:
                 gateway["diagnostics"] = paid_test.lookup_diagnostics
             raw = await fetch_openrouter_generation(api_key, result["generation_id"], **gateway)
@@ -117,12 +120,18 @@ async def recover_provider_attempt(
                     attempt_id=result["attempt_id"], requested_model=result["requested_model"],
                     attempt_created_at=result["attempt_created_at"],
                     expected_request_id=result["provider_request_id"], free_route=free_route,
-                    **({"paid_route": paid_route, "chat_tier": result.get("chat_tier")} if paid_route is not None else {}),
+                    **({"paid_route": paid_route, "chat_tier": result.get("chat_tier"),
+                        "text_cost": text_cost, "diagnostics": gateway.get("diagnostics")}
+                       if paid_route is not None else {}),
                 )
             except OpenRouterCostConflict as conflict:
                 # The transactional boundary preserves a correlated discrepant
                 # amount, without treating it as authorized usage.
                 evidence = conflict.evidence
+            if text_cost:
+                paid_test.lookup_diagnostics["receipt_verified"] = (
+                    getattr(evidence, "receipt_policy", None) == "text-cost-v1"
+                )
             reconciled = await billing_repo.finalize_openrouter_recovery(
                 user["organization_id"], attempt_uuid,
                 actor_auth_user_id=actor, aal=aal, auth_time=mfa_verified_at,

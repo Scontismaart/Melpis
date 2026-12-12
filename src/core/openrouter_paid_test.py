@@ -43,6 +43,8 @@ class OpenRouterPaidTest:
     api_key: str = field(repr=False)
     experimental: bool = False
     provider_organization_id: str | None = None
+    recovery_only: tuple[UUID, str] | None = field(default=None, repr=False)
+    receipt_policy: str | None = None
     # In-memory, single-run diagnostics. Never an input to authorization.
     lookup_diagnostics: dict = field(default_factory=dict, repr=False, compare=False, init=False)
 
@@ -164,7 +166,7 @@ def _verify_experimental_key(client: httpx.Client, scope: OpenRouterPaidTest) ->
 def verify_paid_dispatch(
     scope: OpenRouterPaidTest, messages: list[dict[str, str]], max_tokens: int,
 ) -> PaidOpenRouterRoute:
-    if type(scope) is not OpenRouterPaidTest:
+    if type(scope) is not OpenRouterPaidTest or scope.recovery_only is not None or scope.receipt_policy is not None:
         raise RuntimeError("Invalid paid Test scope")
     scope.assert_test_process()
     if scope.experimental:
