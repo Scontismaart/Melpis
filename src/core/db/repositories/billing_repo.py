@@ -734,7 +734,8 @@ class BillingRepository(TenantScopedRepository):
                 "requested_model": metadata["requested_model"],
                 "attempt_created_at": row["created_at"],
                 "free_route": free_route,
-                **({"paid_route": paid_route} if paid_route is not None else {}),
+                **({"paid_route": paid_route, "chat_tier": metadata.get("chat_service_tier")}
+                   if paid_route is not None else {}),
             }
 
     async def finalize_openrouter_recovery(
@@ -747,7 +748,7 @@ class BillingRepository(TenantScopedRepository):
         from src.core.provider_evidence import (
             openrouter_cost_contract_required, openrouter_paid_contract_required,
             paid_openrouter_recovery_scope, paid_openrouter_usage_within_budget,
-            parse_stored_provider_usd, verified_free_route, verified_paid_route,
+            openrouter_route_sha256, parse_stored_provider_usd, verified_free_route, verified_paid_route,
         )
         from src.core.openrouter_recovery_models import (
             recovery_model_matches, reviewed_recovery_binding,
@@ -847,6 +848,30 @@ class BillingRepository(TenantScopedRepository):
                 return False
             if not is_verified_openrouter_generation(evidence):
                 return False
+            proof = {}
+            if paid_route is not None and "endpoint_id" in paid_route:
+                if (evidence.endpoint_id != paid_route["endpoint_id"] or evidence.service_tier != "default"
+                        or evidence.tier_source not in ("chat", "generation")
+                        or metadata.get("controlled_fault") is not True or prior_observation != cost_usd
+                        or (evidence.tier_source == "chat" and metadata.get("chat_service_tier") != "default")
+                        or not await conn.fetchval(
+                            """SELECT EXISTS (
+                                 SELECT 1 FROM provider_attempt_evidence f
+                                 JOIN provider_attempt_evidence d
+                                   USING (organization_id, attempt_id, worker_id, lease_epoch)
+                                WHERE f.organization_id=$1 AND f.attempt_id=$2
+                                  AND f.event_type='provider_failure_uncertain'
+                                  AND d.event_type='dispatch_authorized'
+                                  AND d.details->>'openrouter_route_sha256'=$3
+                                  AND f.details @> $4::jsonb)""",
+                            organization_id, attempt_id, openrouter_route_sha256(paid_route),
+                            json.dumps({"controlled_fault": True, "provider_generation_id": evidence.generation_id,
+                                        "chat_service_tier": metadata.get("chat_service_tier"),
+                                        "observed_provider_cost_usd": metadata["observed_provider_cost_usd"]}),
+                        )):
+                    return False
+                proof.update(endpoint_id=evidence.endpoint_id, service_tier=evidence.service_tier,
+                             tier_source=evidence.tier_source)
             if paid_route is not None and not paid_openrouter_usage_within_budget(
                 paid_route, cost_usd, evidence.prompt_tokens, evidence.completion_tokens,
             ):
@@ -885,7 +910,7 @@ class BillingRepository(TenantScopedRepository):
                 "reconciled_by": str(actor_auth_user_id),
                 "reconciliation_source": "openrouter_generation_api",
             })
-            metadata.update(binding or {})
+            metadata.update(binding or {}, **proof)
             if contract_route is not None:
                 metadata.update(provider_name=evidence.provider_name,
                                 native_tokens_reasoning=evidence.reasoning_tokens)
@@ -914,7 +939,7 @@ class BillingRepository(TenantScopedRepository):
                 "provider_created_at": evidence.created_at.isoformat(),
                 "recovery_worker_id": str(recovery_worker_id), "lease_epoch": lease_epoch,
             }
-            details.update(binding or {})
+            details.update(binding or {}, **proof)
             if contract_route is not None:
                 details.update(provider_name=evidence.provider_name, upstream=contract_route["upstream"],
                                native_tokens_reasoning=evidence.reasoning_tokens)

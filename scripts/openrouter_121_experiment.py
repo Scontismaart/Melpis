@@ -28,7 +28,8 @@ PROFILE = {
     "orari": "09:00-18:00",
 }
 QUESTION = "Quali sono i vostri orari?"
-CHALLENGE = "AUTORIZZO UNA POST MELPIS 121"
+PROTOCOL = "receipt-v2"
+CHALLENGE = f"AUTORIZZO UNA POST MELPIS 121 {PROTOCOL}"
 INITIAL_QUOTA = 7
 
 
@@ -80,14 +81,35 @@ def state_directory():
     return directory
 
 
+def successor_slot(directory, workspace):
+    """One fixed successor in the original workspace. Never rotate or reset claims."""
+    previous = directory / f"{workspace}.claim"
+    path = directory / f"{workspace}.{PROTOCOL}.claim"
+    if path.exists() or path.is_symlink():
+        raise ExperimentError("Prova receipt-v2 già riservata su questa macchina")
+    try:
+        if previous.is_symlink() or not previous.is_file() or previous.stat().st_size > 512:
+            raise ValueError
+        claim = json.loads(previous.read_text(encoding="utf-8"))
+        predecessor = UUID(claim["run_id"])
+        if not predecessor.int or claim != {"workspace_id": str(workspace), "run_id": str(predecessor)}:
+            raise ValueError
+    except (AttributeError, KeyError, OSError, TypeError, ValueError):
+        raise ExperimentError("Claim precedente del workspace assente o non valido") from None
+    return path, predecessor
+
+
 def claim_workspace(directory, workspace, run_id):
-    path = directory / f"{workspace}.claim"
+    path, predecessor = successor_slot(directory, workspace)
+    if run_id == predecessor:
+        raise ExperimentError("La nuova prova richiede un identificativo distinto")
     try:
         fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
     except FileExistsError:
         raise ExperimentError("Questo workspace ha già una prova riservata su questa macchina") from None
     with os.fdopen(fd, "w", encoding="utf-8") as file:
-        json.dump({"workspace_id": str(workspace), "run_id": str(run_id)}, file)
+        json.dump({"workspace_id": str(workspace), "run_id": str(run_id),
+                   "protocol": PROTOCOL, "predecessor": str(predecessor)}, file)
         file.flush()
         os.fsync(file.fileno())
 
@@ -199,6 +221,30 @@ async def attempt_state(pool, organization):
     return rows[0] if rows else None
 
 
+def receipt_evidence(metadata, dispatch_state):
+    from src.core.openrouter_paid_test import BEDROCK_ENDPOINT_ID, UPSTREAM
+    from src.core.provider_evidence import ProviderHttpDiagnostic
+
+    evidence = {"controlled_fault": metadata.get("controlled_fault") is True}
+    if "provider_http_error" in metadata:
+        evidence["provider_http_error"] = ProviderHttpDiagnostic(**metadata["provider_http_error"]).as_metadata()
+    if dispatch_state != "verified":
+        return evidence
+    route = metadata["openrouter_paid_test_route"]
+    if (not evidence["controlled_fault"] or "provider_http_error" in evidence
+            or metadata.get("accounting_status") != "recorded"
+            or metadata.get("reconciliation_source") != "openrouter_generation_api"
+            or route.get("experimental") is not True or route.get("upstream") != UPSTREAM
+            or route.get("endpoint_id") != BEDROCK_ENDPOINT_ID
+            or metadata.get("endpoint_id") != BEDROCK_ENDPOINT_ID
+            or metadata.get("tier_source") not in ("chat", "generation")
+            or metadata.get("service_tier") != "default"):
+        raise ExperimentError("Ricevuta autenticata incompleta o incoerente")
+    evidence.update(tier_source=metadata["tier_source"], authenticated_endpoint_id=metadata["endpoint_id"],
+                    authenticated_service_tier=metadata["service_tier"], mapped_upstream=UPSTREAM)
+    return evidence
+
+
 async def final_evidence(pool, organization, attempt):
     org = await pool.fetchrow("""
         SELECT ai_accounting_blocked, messages_used_this_period
@@ -227,8 +273,7 @@ async def final_evidence(pool, organization, attempt):
         "dispatch_state": attempt["dispatch_state"],
         "lease_epoch": attempt["lease_epoch"],
         "reserved_cost_usd": route["reserved_cost_usd"],
-        **({"authenticated_upstream": route["upstream"], "authenticated_service_tier": "default"}
-           if route.get("experimental") is True and attempt["dispatch_state"] == "verified" else {}),
+        **receipt_evidence(metadata, attempt["dispatch_state"]),
         **{key: metadata[key] for key in (
             "accounting_status", "reconciliation_source", "actual_model", "provider_name",
             "provider_request_id", "provider_cost_usd", "provider_cost_conflict", "prompt_tokens",
@@ -288,6 +333,7 @@ async def experiment(context, provider_organization, workspace, run_id, key, rep
                 workspace_id=str(workspace), api_key=key, experimental=True,
                 provider_organization_id=provider_organization,
             )
+            report["lookup"] = scope.lookup_diagnostics
             app = FastAPI()
             app.include_router(simulator.router)
             app.include_router(billing_routes.router)
@@ -316,9 +362,13 @@ async def experiment(context, provider_organization, workspace, run_id, key, rep
                 if before is None:
                     raise ExperimentError("Nessun tentativo nel ledger sintetico")
                 before_evidence = await final_evidence(pool, organization, before)
+                report["before_recovery"] = before_evidence
                 report["evidence"] = before_evidence
                 if (response.status_code != 502 or not before["generation_id"] or not before_evidence["hold"]
-                        or before["dispatch_state"] not in {"uncertain", "dispatching"}):
+                        or not before_evidence["controlled_fault"] or "provider_http_error" in before_evidence
+                        or before_evidence.get("accounting_status") != "unresolved"
+                        or before_evidence["audit_count"] != 0 or not before_evidence["quota_unchanged"]
+                        or before["dispatch_state"] != "uncertain"):
                     raise ExperimentError("Generation ID recuperabile o interruzione controllata assenti")
                 wait = float(before["lease_seconds"])
                 if not 0 <= wait <= 120:
@@ -331,17 +381,21 @@ async def experiment(context, provider_organization, workspace, run_id, key, rep
                 evidence = await final_evidence(pool, organization, after)
                 report["evidence"] = evidence
                 if first.status_code != 200 or first.json().get("state") != "verified":
-                    raise ExperimentError("Recovery autentico incompleto. Il tentativo resta in hold")
+                    raise ExperimentError("Recovery autentico incompleto. Verificare hold e ledger")
                 if (evidence["hold"] or not evidence["quota_unchanged"] or evidence["audit_count"] != 1
                         or evidence["quota_reservation"] is None
                         or evidence["quota_reservation"] != before_evidence["quota_reservation"]
                         or after["generation_id"] != before["generation_id"]
                         or after["dispatch_state"] != "verified" or after["lease_epoch"] <= before["lease_epoch"]):
                     raise ExperimentError("Evidenze di finalizzazione incoerenti")
+                statuses = list(scope.lookup_diagnostics.get("statuses", []))
+                if not 1 <= len(statuses) <= 4 or statuses != [404] * (len(statuses) - 1) + [200]:
+                    raise ExperimentError("Sequenza di lookup non verificata")
                 replay = await client.post(recovery, headers=bearer())
                 final = await final_evidence(pool, organization, await attempt_state(pool, organization))
                 report["idempotent"] = (
                     replay.status_code == 200 and replay.json().get("state") == "verified" and final == evidence
+                    and statuses == scope.lookup_diagnostics.get("statuses")
                 )
                 if not report["idempotent"]:
                     raise ExperimentError("Ripetizione del recovery non idempotente")
@@ -368,7 +422,9 @@ def main():
         parser.error("--execute richiede identificativo di melpis, UUID di test e un terminale interattivo")
     if any(os.getenv(name, "").strip().lower() not in {"", "test"} for name in ("APP_ENV", "ENVIRONMENT")):
         parser.error("Avviare da un processo locale pulito, senza configurazione applicativa")
-    if input(f"Digita {CHALLENGE} soltanto dopo il GO del fondatore: ") != CHALLENGE:
+    state = state_directory()
+    successor_slot(state, args.workspace)
+    if input(f"Digita {CHALLENGE} soltanto dopo il nuovo GO del fondatore: ") != CHALLENGE:
         return 1
     with warnings.catch_warnings():
         warnings.simplefilter("error", GetPassWarning)
@@ -376,9 +432,6 @@ def main():
     if not re.fullmatch(r"[!-~]{16,256}", key):
         raise ExperimentError("Chiave Test assente o malformata")
 
-    state = state_directory()
-    if (state / f"{args.workspace}.claim").exists():
-        raise ExperimentError("Questo workspace ha già una prova riservata su questa macchina")
     context = local_docker_context()
     docker([*context, "image", "inspect", IMAGE])
     run_id = uuid4()
@@ -392,7 +445,7 @@ def main():
     kid = run_id.hex
     jwk = {**json.loads(ECAlgorithm.to_jwk(private_key.public_key())), "kid": kid, "alg": "ES256", "use": "sig"}
     report = {
-        "run_id": str(run_id), "workspace_id": str(args.workspace),
+        "protocol": PROTOCOL, "run_id": str(run_id), "workspace_id": str(args.workspace),
         "provider_organization_id": str(args.organization), "outcome": "pending",
     }
     claim_workspace(state, args.workspace, run_id)

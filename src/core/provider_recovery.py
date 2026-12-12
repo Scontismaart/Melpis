@@ -66,6 +66,9 @@ class VerifiedOpenRouterGeneration(OpenRouterGenerationIdentity):
     latency_ms: int
     finish_reason: str
     reasoning_tokens: int | None = None
+    endpoint_id: str | None = None
+    service_tier: str | None = None
+    tier_source: str | None = None
 
     def __repr__(self):
         return "VerifiedOpenRouterGeneration(<verified>)"
@@ -79,6 +82,34 @@ class OpenRouterCostConflict(ProviderReconciliationUnavailable):
         self.evidence = evidence
 
 
+def _experimental_receipt(data, route, chat_tier):
+    # A provider attempt is not a request ID. Never derive geography from the edge.
+    responses = data.get("provider_responses")
+    if (type(responses) is not list or len(responses) != 1 or type(responses[0]) is not dict
+            or data.get("workspace_id") != route["workspace_id"]
+            or data.get("response_cache_source_id") is not None
+            or data.get("finish_reason") not in ("stop", "length")
+            or "error" in data or data.get("cancelled") is not False
+            or data.get("streamed") is not False):
+        raise ProviderReconciliationUnavailable
+    item = responses[0]
+    if ("error" in item or type(item.get("status")) is not int or item["status"] != 200
+            or item.get("endpoint_id") != route["endpoint_id"]
+            or item.get("provider_name") != route["provider_name"]
+            or item.get("is_byok") is not False
+            or item.get("model_permaslug", route["model"]) != route["model"]
+            or item.get("routed_service_tier") not in (None, "default")
+            or (item.get("id") is not None and data.get("upstream_id") is not None
+                and item["id"] != data["upstream_id"])):
+        raise ProviderReconciliationUnavailable
+    tier = data.get("service_tier")
+    if (tier not in (None, "default") or chat_tier not in (None, "default")
+            or (tier is None and chat_tier is None)):
+        raise ProviderReconciliationUnavailable
+    return {"endpoint_id": item["endpoint_id"], "service_tier": tier or chat_tier,
+            "tier_source": "generation" if tier else "chat"}
+
+
 def verify_openrouter_generation(
     payload: bytes | dict,
     *,
@@ -89,6 +120,7 @@ def verify_openrouter_generation(
     expected_request_id: str | None,
     free_route: dict | None = None,
     paid_route: dict | None = None,
+    chat_tier: str | None = None,
 ) -> VerifiedOpenRouterGeneration:
     """Verify account-authenticated OpenRouter metadata against one attempt."""
     if (not safe_provider_generation_id(generation_id)
@@ -197,14 +229,20 @@ def verify_openrouter_generation(
             )):
         raise ProviderReconciliationUnavailable
 
+    receipt = {}
+    if paid_route is not None and "endpoint_id" in route:
+        if "error" in payload:
+            raise ProviderReconciliationUnavailable
+        receipt = _experimental_receipt(data, route, chat_tier)
+    counter_default = None if receipt else 0
     if paid_route is not None and (
-        (route.get("experimental") is True
+        (route.get("experimental") is True and "endpoint_id" not in route
          and (data.get("endpoint_tag") != route["upstream"] or data.get("service_tier") != "default"
               or data.get("workspace_id", route["workspace_id"]) != route["workspace_id"]
               or data.get("response_cache_source_id") is not None))
         or not paid_openrouter_usage_within_budget(route, provider_cost_usd, prompt_tokens, completion_tokens)
         or data.get("cancelled", False) is not False
-        or any(type(data.get(name, 0)) is not int or data.get(name, 0) != 0 for name in (
+        or any(type(data.get(name, counter_default)) is not int or data.get(name, 0) != 0 for name in (
             "native_tokens_cached", "native_tokens_completion_images", "num_fetches",
             "num_input_audio_prompt", "num_media_completion", "num_media_prompt", "num_search_results",
         ))
@@ -221,7 +259,7 @@ def verify_openrouter_generation(
         completion_tokens=usage.completion_tokens,
         total_tokens=usage.total_tokens,
         latency_ms=int(round(latency)),
-        finish_reason=finish_reason, reasoning_tokens=reasoning,
+        finish_reason=finish_reason, reasoning_tokens=reasoning, **receipt,
     )
 
 
@@ -233,8 +271,35 @@ def is_verified_openrouter_identity(value) -> bool:
     return type(value) in {OpenRouterGenerationIdentity, VerifiedOpenRouterGeneration} and value._issuer is _ISSUER
 
 
+def _describe_lookup(body, diagnostics):
+    """Fixed labels only. Never copy provider-supplied values, names or error messages."""
+    try:
+        envelope = json.loads(body, object_pairs_hook=unique_provider_json_object,
+                              parse_constant=reject_provider_json_constant, parse_float=Decimal)
+        data = envelope["data"]
+        if type(data) is not dict:
+            return
+        fields = (
+            "external_user", "request_id", "workspace_id", "service_tier", "total_cost",
+            "native_tokens_cached", "native_tokens_completion_images", "native_tokens_reasoning",
+            "native_tokens_prompt", "native_tokens_completion", "num_fetches", "num_media_prompt",
+            "num_input_audio_prompt", "num_media_completion", "num_search_results", "provider_responses",
+        )
+        diagnostics["missing"] = [key for key in fields if key not in data]
+        diagnostics["null"] = [key for key in fields if key in data and data[key] is None]
+        attempts = data.get("provider_responses")
+        if type(attempts) is list:
+            diagnostics["single_attempt"] = len(attempts) == 1
+            if len(attempts) == 1 and type(attempts[0]) is dict:
+                from src.core.openrouter_paid_test import BEDROCK_ENDPOINT_ID
+
+                diagnostics["endpoint_matches"] = attempts[0].get("endpoint_id") == BEDROCK_ENDPOINT_ID
+    except (ValueError, KeyError, TypeError, InvalidOperation, RecursionError):
+        diagnostics["malformed"] = True
+
+
 async def fetch_openrouter_generation(
-    api_key: str, generation_id: str, *, gateway: str | None = None,
+    api_key: str, generation_id: str, *, gateway: str | None = None, diagnostics: dict | None = None,
 ) -> bytes:
     """Read one OpenRouter generation, retrying only brief metadata-index 404s."""
     if (type(api_key) is not str or len(api_key) < 16
@@ -261,6 +326,8 @@ async def fetch_openrouter_generation(
                         "Accept-Encoding": "identity",
                     },
                 ) as response:
+                    if diagnostics is not None:
+                        diagnostics.setdefault("statuses", []).append(response.status_code)
                     if response.status_code != 404:
                         if response.status_code != 200:
                             raise ProviderReconciliationUnavailable
@@ -279,6 +346,8 @@ async def fetch_openrouter_generation(
                             if len(chunks) + len(chunk) > _MAX_BODY:
                                 raise ProviderReconciliationUnavailable
                             chunks.extend(chunk)
+                        if diagnostics is not None:
+                            _describe_lookup(chunks, diagnostics)
                         return bytes(chunks)
 
                 if attempt >= len(_GENERATION_LOOKUP_RETRY_DELAYS):

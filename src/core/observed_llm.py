@@ -260,6 +260,35 @@ def _observe_error_body(response, data, diagnostic):
     ), request_id, generation_id
 
 
+def _controlled_response(payload, route, generation_id, status):
+    """Only mark the deliberate interruption after a successful, correlated chat."""
+    choices = payload.get("choices")
+    routing = payload.get("openrouter_metadata", {})
+    usage = payload.get("usage")
+    if (status != 200 or not generation_id or payload.get("id") != generation_id
+            or payload.get("model") != route.model or payload.get("provider") != route.provider_name
+            or payload.get("service_tier") not in (None, "default")
+            or type(choices) is not list or len(choices) != 1 or type(choices[0]) is not dict
+            or choices[0].get("finish_reason") not in ("stop", "length")
+            or type(choices[0].get("message")) is not dict
+            or type(usage) is not dict or type(routing) is not dict
+            or routing.get("attempt", 1) != 1
+            or routing.get("endpoint_tag", route.upstream) != route.upstream
+            or routing.get("data_region", "europe") != "europe"
+            or any(item.get("is_byok", False) is not False for item in (usage, routing))):
+        _error("Experimental response cannot prove successful dispatch")
+    attempts = routing.get("attempts")
+    details = usage.get("prompt_tokens_details")
+    if ((details is not None and (type(details) is not dict or details.get("cached_tokens", 0) != 0))
+            or (attempts is not None and (
+                type(attempts) is not list or len(attempts) != 1 or type(attempts[0]) is not dict
+                or attempts[0].get("provider") != route.provider_name
+                or attempts[0].get("model") != route.model or attempts[0].get("status") != 200))):
+        _error("Experimental response conflicts with dispatch policy")
+    return {"controlled_fault": True, "chat_service_tier": payload.get("service_tier"),
+            "provider_cost_usd": parse_provider_usd(usage.get("cost"))}
+
+
 def _reject_openrouter_chat_error(payload, provider):
     if provider != "openrouter":
         return
@@ -465,6 +494,7 @@ class ObservedChatLLM(BaseLLM):
         usage = None
         provider_request_id = None
         provider_generation_id = None
+        controlled = {}
         http_diagnostic = None
         content = None
         output_valid = None
@@ -555,6 +585,7 @@ class ObservedChatLLM(BaseLLM):
                 )
             _reject_openrouter_chat_error(payload, attempt.provider)
             if self._policy.paid_test is not None and self._policy.paid_test.experimental:
+                controlled = _controlled_response(payload, route, provider_generation_id, response.status_code)
                 _error("Experimental Test response held for recovery")
             payload, usage = _validate_provider_usage(payload, self.model, route)
             try:
@@ -628,6 +659,7 @@ class ObservedChatLLM(BaseLLM):
                                 self._session.fail, attempt, outcome, elapsed,
                                 actual_model, usage_present, provider_request_id=provider_request_id,
                                 provider_generation_id=provider_generation_id,
+                                **controlled,
                                 **({"provider_cost_usd": provider_cost} if provider_cost is not None else {}),
                                 **({"http_diagnostic": http_diagnostic} if http_diagnostic is not None else {}),
                             )
@@ -667,6 +699,7 @@ class ObservedChatLLM(BaseLLM):
         usage = None
         provider_request_id = None
         provider_generation_id = None
+        controlled = {}
         http_diagnostic = None
         content = None
         output_valid = None
@@ -730,6 +763,7 @@ class ObservedChatLLM(BaseLLM):
                 )
             _reject_openrouter_chat_error(payload, attempt.provider)
             if self._policy.paid_test is not None and self._policy.paid_test.experimental:
+                controlled = _controlled_response(payload, route, provider_generation_id, response.status_code)
                 _error("Experimental Test response held for recovery")
             payload, usage = _validate_provider_usage(payload, self.model, route)
             try:
@@ -797,6 +831,7 @@ class ObservedChatLLM(BaseLLM):
                                 attempt, outcome, elapsed, actual_model, usage_present,
                                 provider_request_id=provider_request_id,
                                 provider_generation_id=provider_generation_id,
+                                **controlled,
                                 **({"provider_cost_usd": provider_cost} if provider_cost is not None else {}),
                                 **({"http_diagnostic": http_diagnostic} if http_diagnostic is not None else {}),
                             )
