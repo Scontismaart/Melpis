@@ -31,9 +31,9 @@ _GENERATION_ID = "gen-fixture-121"
 _REQUEST_ID = "req-fixture-121"
 
 
-def _wire_response(payload, *, headers=None):
+def _wire_response(payload, *, headers=None, status=200):
     return httpx.Response(
-        200, stream=httpx.ByteStream(json.dumps(payload).encode()), headers=headers,
+        status, stream=httpx.ByteStream(json.dumps(payload).encode()), headers=headers,
     )
 
 
@@ -68,11 +68,11 @@ async def _ledger(pool, organization_id):
      (True, "rollback"), (True, "uncertified"), (True, "changed_key"), (True, "over_budget"),
      (True, "zero_cost"), (True, "missing_cost"), (True, "wrong_region"),
      (True, "wrong_endpoint"), (True, "missing_endpoint"), (True, "wrong_tier"),
-     (True, "wrong_provider_organization"), (True, "concurrent")],
+     (True, "wrong_provider_organization"), (True, "concurrent"), (True, "http_400")],
     ids=["free", "eu-paid-test", "eu-no-permit", "eu-revoked-owner", "eu-audit-rollback",
          "eu-uncertified-bound", "eu-changed-key", "eu-over-budget", "eu-zero-cost",
          "eu-missing-cost", "eu-wrong-region", "eu-wrong-endpoint", "eu-missing-endpoint",
-         "eu-wrong-tier", "eu-wrong-provider-organization", "eu-concurrent"],
+         "eu-wrong-tier", "eu-wrong-provider-organization", "eu-concurrent", "eu-http-400"],
 )
 async def test_openrouter_recovery_through_authenticated_simulator(
     pg_pool, repo, sample_org, other_org, monkeypatch, paid, scenario,
@@ -208,6 +208,11 @@ async def test_openrouter_recovery_through_authenticated_simulator(
             if path == "/api/v1/generation":
                 recovery_requests.append(request.url.params.get("id"))
                 assert recovery_requests == [_GENERATION_ID]
+                if scenario == "http_400":
+                    return _wire_response({"data": {
+                        "id": _GENERATION_ID, "finish_reason": "error",
+                        "provider_name": provider_name,
+                    }})
                 return _wire_response({"data": {
                     "id": _GENERATION_ID, "request_id": _REQUEST_ID,
                     "external_user": generation_requests[0]["user"], "model": wire_model,
@@ -227,6 +232,15 @@ async def test_openrouter_recovery_through_authenticated_simulator(
             assert request.headers.get("x-openrouter-cache") == ("false" if paid else None)
             generation_requests.append(json.loads(request.content))
             assert len(generation_requests) == 1
+            if scenario == "http_400":
+                return _wire_response({
+                    "id": _GENERATION_ID,
+                    "error": {"code": 400, "message": "synthetic@example.test",
+                              "metadata": {"error_type": "invalid_request", "raw": "private provider text"}},
+                    "openrouter_metadata": {"attempt": 1, "pipeline": [{"data": "private pipeline text"}]},
+                }, status=400, headers={
+                    "content-type": "application/json", "x-request-id": _REQUEST_ID,
+                })
             return _wire_response({
                 "id": _GENERATION_ID, "request_id": _REQUEST_ID, "model": wire_model,
                 "provider": provider_name, "choices": [{"message": {
@@ -318,10 +332,11 @@ async def test_openrouter_recovery_through_authenticated_simulator(
             assert attempt is None and quota["state"] == "released" and quota["response"] is None
             assert dict(organization) == {"ai_accounting_blocked": False, "messages_used_this_period": 7}
             return
-        assert interruptions and len(interruptions) == 1
+        assert len(interruptions) == (0 if scenario == "http_400" else 1)
+        prior, quota, org = await _ledger(pg_pool, org_id)
         sent, = generation_requests
         assert sent["model"] == wire_model
-        assert sent["user"] == str(interruptions[0])
+        assert sent["user"] == str(prior["id"])
         assert "models" not in sent
         preferences = sent["provider"]
         assert preferences["only"] == [upstream]
@@ -333,18 +348,37 @@ async def test_openrouter_recovery_through_authenticated_simulator(
             "prompt": 0.18 if paid else 0, "completion": 0.70 if paid else 0, "request": 0, "image": 0,
         }
         if paid:
-            assert "response_format" not in sent
+            assert not {"response_format", "stop"} & sent.keys()
+            assert [message["role"] for message in sent["messages"]] == ["system", "system", "user"]
+            assert sent["messages"][0]["content"].startswith("Return one JSON object matching: ")
+            assert "RispostaOutput" in sent["messages"][0]["content"]
             assert sent["service_tier"] == "default"
             assert not {"tools", "plugins", "web_search_options"} & sent.keys()
             assert 0 < sent["max_tokens"] <= 1000
         else:
             assert "service_tier" not in sent
         assert recovery_requests == []
-        prior, quota, org = await _ledger(pg_pool, org_id)
-        assert prior["id"] == interruptions[0] and prior["generation_id"] == _GENERATION_ID
+        assert prior["generation_id"] == _GENERATION_ID
+        if interruptions:
+            assert prior["id"] == interruptions[0]
         assert prior["dispatch_state"] == "uncertain"
         prior_metadata = json.loads(prior["metadata"])
         assert prior_metadata["accounting_status"] == "unresolved"
+        if scenario == "http_400":
+            assert prior_metadata["provider_request_id"] == _REQUEST_ID
+            assert prior_metadata["provider_http_error"] == {
+                "status": 400, "body_state": "json", "error_status": 400,
+                "reason": None, "identifier_conflict": False, "error_type": "invalid_request",
+                "routing_attempt": 1,
+            }
+            details = await pg_pool.fetchval(
+                """SELECT details FROM provider_attempt_evidence
+                   WHERE organization_id=$1 AND attempt_id=$2 AND event_type='provider_failure_uncertain'""",
+                org_id, prior["id"],
+            )
+            assert json.loads(details)["provider_http_error"] == prior_metadata["provider_http_error"]
+            for secret in ("synthetic@example.test", "private provider text", "private pipeline text"):
+                assert secret not in prior["metadata"] and secret not in details
         route_key = "openrouter_paid_test_route" if paid else "openrouter_free_route"
         route = prior_metadata[route_key]
         assert route["upstream"] == upstream
