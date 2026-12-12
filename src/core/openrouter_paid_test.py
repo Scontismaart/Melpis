@@ -22,6 +22,8 @@ from src.core.cost_policy import (
 
 MODEL = "openai/gpt-oss-120b"
 UPSTREAM = "amazon-bedrock/eu-west-1"
+# Reviewed OpenRouter model endpoint record, not a user-configurable routing hint.
+BEDROCK_ENDPOINT_ID = "eda49f69-50b8-4385-9ecd-8452c15a8253"
 GATEWAY = "https://eu.openrouter.ai/api/v1"
 MAX_PROMPT_TOKENS = 10_000
 MAX_COMPLETION_TOKENS = 1000
@@ -41,6 +43,8 @@ class OpenRouterPaidTest:
     api_key: str = field(repr=False)
     experimental: bool = False
     provider_organization_id: str | None = None
+    # In-memory, single-run diagnostics. Never an input to authorization.
+    lookup_diagnostics: dict = field(default_factory=dict, repr=False, compare=False, init=False)
 
     def __post_init__(self):
         self.assert_test_process()
@@ -94,7 +98,7 @@ class PaidOpenRouterRoute:
             "max_completion_tokens": self.max_completion_tokens, "reasoning_required": True,
         }
         if self.experimental:
-            metadata["experimental"] = True
+            metadata.update(experimental=True, endpoint_id=BEDROCK_ENDPOINT_ID)
         return metadata
 
     def require_parameters(self, *names: str) -> None:

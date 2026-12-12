@@ -392,3 +392,37 @@ async def test_openrouter_http_400_evidence_is_bounded_and_nonterminal(
     for private in ("synthetic@example.test", "keymaterialexample", "Private prompt", "private output",
                     "unstructuredpersonname", "gen-must-not-be-inferred"):
         assert private not in serialized
+
+
+@pytest.mark.parametrize("case", [
+    "ok", "wrong_id", "error", "cache", "fallback", "tier", "bad_status", "foreign", "no_message",
+])
+def test_controlled_fault_is_distinct_from_error_with_id(case):
+    route = PaidOpenRouterRoute("Amazon Bedrock", 10000, 1000, frozenset(), experimental=True)
+    item = dict(provider=route.provider_name, model=route.model, status=200)
+    choice = dict(message={}, finish_reason="stop")
+    routing = dict(attempt=1, attempts=[item], is_byok=False)
+    usage = dict(cost=Decimal("0.00000460"))
+    payload = dict(id="gen-proof-121", provider=route.provider_name, model=route.model,
+                   usage=usage, openrouter_metadata=routing, choices=[choice], service_tier="default")
+    if case == "wrong_id":
+        payload["id"] = "gen-other"
+    if case == "error":
+        choice["finish_reason"] = "error"
+    if case == "cache":
+        usage["prompt_tokens_details"] = {"cached_tokens": 1}
+    if case == "fallback":
+        routing["attempts"].append(item)
+    if case == "tier":
+        payload["service_tier"] = "priority"
+    if case == "foreign":
+        item["provider"] = "Other"
+    if case == "no_message":
+        del choice["message"]
+    if case == "ok":
+        assert observed_llm._controlled_response(payload, route, "gen-proof-121", 200) == {
+            "controlled_fault": True, "chat_service_tier": "default", "provider_cost_usd": usage["cost"],
+        }
+    else:
+        with pytest.raises(observed_llm.ProviderAccountingError):
+            observed_llm._controlled_response(payload, route, "gen-proof-121", 400 if case == "bad_status" else 200)

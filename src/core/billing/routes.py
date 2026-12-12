@@ -108,6 +108,8 @@ async def recover_provider_attempt(
             ):
                 raise ProviderReconciliationUnavailable
             gateway = {"gateway": paid_route["gateway"]} if paid_route is not None else {}
+            if paid_route is not None and "endpoint_id" in paid_route:
+                gateway["diagnostics"] = paid_test.lookup_diagnostics
             raw = await fetch_openrouter_generation(api_key, result["generation_id"], **gateway)
             try:
                 evidence = verify_openrouter_generation(
@@ -115,7 +117,7 @@ async def recover_provider_attempt(
                     attempt_id=result["attempt_id"], requested_model=result["requested_model"],
                     attempt_created_at=result["attempt_created_at"],
                     expected_request_id=result["provider_request_id"], free_route=free_route,
-                    **({"paid_route": paid_route} if paid_route is not None else {}),
+                    **({"paid_route": paid_route, "chat_tier": result.get("chat_tier")} if paid_route is not None else {}),
                 )
             except OpenRouterCostConflict as conflict:
                 # The transactional boundary preserves a correlated discrepant

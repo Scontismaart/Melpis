@@ -1014,7 +1014,8 @@ class ProviderAccountingContext:
                    *, provider_request_id: str | None = None,
                    provider_generation_id: str | None = None,
                    provider_cost_usd: Decimal | None = None,
-                   http_diagnostic: ProviderHttpDiagnostic | None = None):
+                   http_diagnostic: ProviderHttpDiagnostic | None = None,
+                   controlled_fault: bool = False, chat_service_tier: str | None = None):
         from src.core.provider_evidence import safe_provider_generation_id, safe_provider_request_id
 
         self._validate_attempt(attempt)
@@ -1061,6 +1062,14 @@ class ProviderAccountingContext:
                 _deny()
             provider_request_id = provider_request_id or lease["provider_request_id"]
             provider_generation_id = provider_generation_id or lease["generation_id"]
+            if controlled_fault:
+                route = verified_paid_route(metadata)
+                if (not route or not route.get("endpoint_id") or http_diagnostic is not None
+                        or not provider_generation_id or provider_generation_id != lease["generation_id"]
+                        or chat_service_tier not in (None, "default") or provider_cost_usd is None
+                        or openrouter_route_sha256(route) != attempt.route_sha256):
+                    _deny()
+                observation.update(controlled_fault=True, chat_service_tier=chat_service_tier)
             if provider_cost_usd is not None:
                 try:
                     amount = parse_provider_usd(provider_cost_usd)

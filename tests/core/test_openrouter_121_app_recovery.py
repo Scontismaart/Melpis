@@ -68,11 +68,11 @@ async def _ledger(pool, organization_id):
      (True, "rollback"), (True, "uncertified"), (True, "changed_key"), (True, "over_budget"),
      (True, "zero_cost"), (True, "missing_cost"), (True, "wrong_region"),
      (True, "wrong_endpoint"), (True, "missing_endpoint"), (True, "wrong_tier"),
-     (True, "wrong_provider_organization"), (True, "concurrent"), (True, "http_400")],
+     (True, "wrong_provider_organization"), (True, "concurrent"), (True, "http_400"), (True, "no_tier")],
     ids=["free", "eu-paid-test", "eu-no-permit", "eu-revoked-owner", "eu-audit-rollback",
          "eu-uncertified-bound", "eu-changed-key", "eu-over-budget", "eu-zero-cost",
          "eu-missing-cost", "eu-wrong-region", "eu-wrong-endpoint", "eu-missing-endpoint",
-         "eu-wrong-tier", "eu-wrong-provider-organization", "eu-concurrent", "eu-http-400"],
+         "eu-wrong-tier", "eu-wrong-provider-organization", "eu-concurrent", "eu-http-400", "eu-no-tier"],
 )
 async def test_openrouter_recovery_through_authenticated_simulator(
     pg_pool, repo, sample_org, other_org, monkeypatch, paid, scenario,
@@ -218,9 +218,18 @@ async def test_openrouter_recovery_through_authenticated_simulator(
                     "external_user": generation_requests[0]["user"], "model": wire_model,
                     "provider_name": provider_name,
                     "data_region": "global" if scenario == "wrong_region" else data_region,
-                    **({"endpoint_tag": "amazon-bedrock/us-east-1" if scenario == "wrong_endpoint" else upstream}
-                       if paid and scenario != "missing_endpoint" else {}),
-                    **({"service_tier": "priority" if scenario == "wrong_tier" else "default"} if paid else {}),
+                    "workspace_id": workspace_id, "cancelled": False, "streamed": False,
+                    "native_tokens_cached": 0, "native_tokens_completion_images": 0,
+                    "num_fetches": 0, "num_input_audio_prompt": 0, "num_media_completion": 0,
+                    "num_media_prompt": 0, "num_search_results": 0,
+                    "provider_responses": [{
+                        "status": 200, "provider_name": provider_name, "is_byok": False,
+                        "model_permaslug": wire_model,
+                        **({"endpoint_id": "wrong" if scenario == "wrong_endpoint" else
+                            "eda49f69-50b8-4385-9ecd-8452c15a8253"} if scenario != "missing_endpoint" else {}),
+                    }],
+                    "service_tier": {"wrong_tier": "priority", "concurrent": None,
+                                     "no_tier": None}.get(scenario, "default"),
                     "is_byok": False,
                     "created_at": generation_created_at, "latency": 27, "finish_reason": "stop",
                     "native_tokens_prompt": 10, "native_tokens_completion": 4,
@@ -243,7 +252,8 @@ async def test_openrouter_recovery_through_authenticated_simulator(
                 })
             return _wire_response({
                 "id": _GENERATION_ID, "request_id": _REQUEST_ID, "model": wire_model,
-                "provider": provider_name, "choices": [{"message": {
+                "service_tier": "default" if scenario == "concurrent" else None,
+                "provider": provider_name, "choices": [{"finish_reason": "stop", "message": {
                     "content": "La risposta sintetica non deve essere riprodotta.",
                 }}], "usage": {"prompt_tokens": 10, "completion_tokens": 4,
                                 "total_tokens": 14, "cost": reported_cost, "is_byok": False},
@@ -387,6 +397,7 @@ async def test_openrouter_recovery_through_authenticated_simulator(
             assert route["owner_auth_user_id"] == str(auth_user_id)
             assert route["workspace_id"] == workspace_id
             assert route["experimental"] is True
+            assert prior_metadata.get("controlled_fault", False) is (scenario != "http_400")
             assert route["run_id"] == str(contract.run_id)
             assert route["max_cost_usd"] == "0.01"
             reserve = Decimal(route["reserved_cost_usd"])
@@ -440,6 +451,9 @@ async def test_openrouter_recovery_through_authenticated_simulator(
             replay = await client.post(recovery_url, headers=bearer("aal2"))
             assert replay.status_code == 200 and replay.json()["state"] == "verified"
             if paid:
+                assert evidence["endpoint_id"] == route["endpoint_id"]
+                assert evidence["service_tier"] == "default"
+                assert evidence["tier_source"] == ("chat" if scenario == "concurrent" else "generation")
                 # Retry with a fresh application request after release of the
                 # hold. The original paid dispatch still consumes the slot.
                 new_generation = await submit_message()

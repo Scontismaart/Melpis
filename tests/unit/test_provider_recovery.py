@@ -574,3 +574,66 @@ async def test_paid_recovery_rejects_other_gateways_without_network(monkeypatch)
                 "synthetic-test-key-not-a-secret", "gen-test-paid-001", gateway=gateway,
             )
     assert _Client.calls == []
+
+
+@pytest.mark.parametrize("case", [
+    "valid", "chat", "no_tier", "wrong_chat", "wrong_get", "two_attempts", "no_attempts",
+    "wrong_uuid", "bad_status", "byok", "foreign_model", "foreign_workspace", "legacy_pin",
+    "item_error", "data_error", "envelope_error", "failed", "cached", "missing_count", "null_count",
+    "wrong_tag", "upstream_conflict", "routed_priority", "tampered_pin",
+])
+def test_experimental_receipt_contract(paid_receipt, case):
+    from src.core.openrouter_paid_test import BEDROCK_ENDPOINT_ID
+
+    data, options = paid_receipt
+    route = options["paid_route"]
+    route.update(experimental=True, endpoint_id=BEDROCK_ENDPOINT_ID)
+    del data["endpoint_tag"]
+    item = dict(endpoint_id=BEDROCK_ENDPOINT_ID, provider_name="Amazon Bedrock", status=200,
+                model_permaslug=route["model"], is_byok=False, id="upstream")
+    data.update(workspace_id=route["workspace_id"], service_tier="default", provider_responses=[item],
+                streamed=False, cancelled=False, upstream_id="upstream", native_tokens_cached=0,
+                native_tokens_completion_images=0, num_fetches=0, num_input_audio_prompt=0,
+                num_media_completion=0, num_media_prompt=0, num_search_results=0)
+    envelope = {"data": data}
+    item.update({
+        "wrong_uuid": {"endpoint_id": str(uuid.uuid4())}, "bad_status": {"status": 400},
+        "byok": {"is_byok": True}, "foreign_model": {"model_permaslug": "other"},
+        "item_error": {"error": {}}, "upstream_conflict": {"id": "other"},
+        "routed_priority": {"routed_service_tier": "priority"},
+    }.get(case, {}))
+    data.update({
+        "wrong_get": {"service_tier": "priority"}, "two_attempts": {"provider_responses": [item, item]},
+        "no_attempts": {"provider_responses": None}, "foreign_workspace": {"workspace_id": None},
+        "failed": {"finish_reason": "error"}, "data_error": {"error": {}},
+        "cached": {"native_tokens_cached": 1}, "null_count": {"num_fetches": None},
+        "wrong_tag": {"endpoint_tag": "other"}, "chat": {"service_tier": None},
+        "no_tier": {"service_tier": None},
+    }.get(case, {}))
+    if case == "envelope_error":
+        envelope["error"] = {}
+    if case == "missing_count":
+        del data["num_fetches"]
+    if case == "legacy_pin":
+        del route["endpoint_id"]
+    if case == "tampered_pin":
+        route["endpoint_id"] = item["endpoint_id"] = str(uuid.uuid4())
+    options["chat_tier"] = {"chat": "default", "wrong_get": "default", "wrong_chat": "priority"}.get(case)
+    if case in ("valid", "chat"):
+        result = recovery.verify_openrouter_generation(envelope, **options)
+        assert result.endpoint_id == BEDROCK_ENDPOINT_ID and result.service_tier == "default"
+        assert result.tier_source == ("chat" if case == "chat" else "generation")
+    else:
+        with pytest.raises(recovery.ProviderReconciliationUnavailable):
+            recovery.verify_openrouter_generation(envelope, **options)
+
+
+def test_lookup_diagnostics_never_copy_untrusted_keys_or_values():
+    diagnostics = {}
+    recovery._describe_lookup(b'{"data":{"private":"private","service_tier":null,'
+                              b'"provider_responses":[{"endpoint_id":"private"}]}}', diagnostics)
+    assert "private" not in repr(diagnostics)
+    assert diagnostics["null"] == ["service_tier"]
+    assert diagnostics["endpoint_matches"] is False
+    recovery._describe_lookup(b'{"data":{},"data":{}}', diagnostics)
+    assert diagnostics["malformed"] is True

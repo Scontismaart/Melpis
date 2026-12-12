@@ -154,17 +154,22 @@ def openrouter_paid_contract_required(metadata: dict) -> bool:
 
 def verified_paid_route(metadata: dict) -> dict | None:
     """Validate the stored one-shot budget and route without current configuration."""
-    from src.core.openrouter_paid_test import GATEWAY, MAX_COMPLETION_TOKENS, MAX_PROMPT_TOKENS, MODEL, UPSTREAM
+    from src.core.openrouter_paid_test import (
+        BEDROCK_ENDPOINT_ID, GATEWAY, MAX_COMPLETION_TOKENS, MAX_PROMPT_TOKENS, MODEL, UPSTREAM,
+    )
 
     route = metadata.get("openrouter_paid_test_route")
     if (metadata.get("provider") != "openrouter" or metadata.get("task_type") != "simulator"
             or metadata.get("requested_model") != f"openrouter/{MODEL}"
-            or type(route) is not dict or (set(route) - {"experimental"}) != {
+            or type(route) is not dict or (set(route) - {"experimental", "endpoint_id"}) != {
                 "model", "upstream", "provider_name", "gateway", "max_cost_usd",
                 "reserved_cost_usd", "prompt_price_usd", "completion_price_usd",
                 "max_prompt_tokens", "max_completion_tokens", "reasoning_required",
                 "key_binding", "workspace_id", "run_id", "owner_auth_user_id",
             } or ("experimental" in route and route["experimental"] is not True)):
+        return None
+    if "endpoint_id" in route and (
+            route.get("experimental") is not True or route["endpoint_id"] != BEDROCK_ENDPOINT_ID):
         return None
     if (route["model"] != MODEL or route["upstream"] != UPSTREAM
             or route["provider_name"] != "Amazon Bedrock"
