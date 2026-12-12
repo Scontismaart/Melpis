@@ -860,6 +860,7 @@ class BillingRepository(TenantScopedRepository):
                                  JOIN provider_attempt_evidence d
                                    USING (organization_id, attempt_id, worker_id, lease_epoch)
                                 WHERE f.organization_id=$1 AND f.attempt_id=$2
+                                  AND d.organization_id=$1 AND d.attempt_id=$2
                                   AND f.event_type='provider_failure_uncertain'
                                   AND d.event_type='dispatch_authorized'
                                   AND d.details->>'openrouter_route_sha256'=$3
