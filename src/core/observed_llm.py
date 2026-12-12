@@ -8,8 +8,10 @@ import json
 import asyncio
 import threading
 import time
+from dataclasses import replace
 from decimal import Decimal, InvalidOperation
 from urllib.parse import urlsplit
+from uuid import UUID
 
 import httpx
 from pydantic import BaseModel, PrivateAttr
@@ -27,6 +29,8 @@ from src.core.provider_accounting import (
     provider_model_matches,
 )
 from src.core.provider_evidence import (
+    OPENROUTER_ERROR_TYPES,
+    ProviderHttpDiagnostic,
     parse_provider_usd,
     reject_provider_json_constant,
     safe_provider_generation_id,
@@ -36,6 +40,7 @@ from src.core.provider_evidence import (
 
 _NETWORK_SLOTS = threading.BoundedSemaphore(3)
 _MAX_BODY = 1_048_576
+_MAX_ERROR_BODY = 16_384
 _ENDPOINTS = {"groq": "https://api.groq.com/openai/v1",
               "openrouter": "https://openrouter.ai/api/v1",
               "cerebras": "https://api.cerebras.ai/v1",
@@ -164,6 +169,108 @@ def _observed_body_ids(payload, *, provider, request_id, generation_id):
     return body_request_id or request_id, body_generation_id or generation_id
 
 
+def _safe_error_request_id(value):
+    # Error envelopes may reflect request content. Allow only recognizable
+    # request-ID namespaces here, in addition to the shared secret filter.
+    if not safe_provider_request_id(value):
+        return False
+    if value.startswith(("req_", "req-", "request_", "request-")):
+        return True
+    try:
+        return str(UUID(value)) == value.lower()
+    except ValueError:
+        return False
+
+
+def _error_identifiers(headers, payload=None):
+    if headers.get("x-openrouter-cache-status", "").strip().lower() == "hit":
+        return None, None, False
+    payload = payload or {}
+    requests = {
+        value for value in [
+            *headers.get_list("x-request-id"), *headers.get_list("request-id"),
+            payload.get("request_id"),
+        ] if _safe_error_request_id(value)
+    }
+    generations = {
+        value for value in [*headers.get_list("x-generation-id"), payload.get("id")]
+        if safe_provider_generation_id(value)
+    }
+    conflict = len(requests) > 1 or len(generations) > 1
+    if conflict:
+        return None, None, True
+    return next(iter(requests), None), next(iter(generations), None), False
+
+
+def _error_body_state(response):
+    media_type = response.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+    if (response.headers.get("x-openrouter-cache-status", "").strip().lower() == "hit"
+            or response.headers.get("content-encoding", "identity").strip().lower() != "identity"
+            or not (media_type == "application/json"
+                    or media_type.startswith("application/") and media_type.endswith("+json"))):
+        return "unsupported"
+    length = response.headers.get("content-length")
+    if length is not None:
+        if not length.isascii() or not length.isdecimal():
+            return "unsupported"
+        if len(length) > 5 or int(length) > _MAX_ERROR_BODY:
+            return "oversized"
+    return "unreadable"
+
+
+def _observe_error_body(response, data, diagnostic):
+    request_id, generation_id, conflict = _error_identifiers(response.headers)
+    if diagnostic.body_state != "unreadable":
+        return replace(diagnostic, identifier_conflict=conflict), request_id, generation_id
+    if not data:
+        return replace(diagnostic, body_state="empty", identifier_conflict=conflict), request_id, generation_id
+    try:
+        payload = _decode_provider_response(bytes(data))
+    except ProviderResponseVerificationError:
+        return replace(
+            diagnostic, body_state="malformed", identifier_conflict=conflict,
+        ), request_id, generation_id
+    request_id, generation_id, conflict = _error_identifiers(response.headers, payload)
+    error = payload.get("error")
+    error = error if type(error) is dict else {}
+    code = error.get("code")
+    code = code if type(code) is int and 400 <= code <= 599 else None
+    metadata = error.get("metadata")
+    metadata = metadata if type(metadata) is dict else {}
+    error_type = metadata.get("error_type")
+    error_type = error_type if type(error_type) is str and error_type in OPENROUTER_ERROR_TYPES else None
+    routing = payload.get("openrouter_metadata")
+    routing_attempt = routing.get("attempt") if type(routing) is dict else None
+    if type(routing_attempt) is not int or not 0 <= routing_attempt <= 32:
+        routing_attempt = None
+    raw = metadata.get("raw")
+    # Keep only a fixed classification, never upstream prose or payloads.
+    reason = None
+    for value in (error.get("message"), raw):
+        if type(value) is str:
+            detail = value.lower()
+            if "stopsequences" in detail and any(
+                phrase in detail for phrase in ("not support", "doesn't support", "not allowed")
+            ):
+                reason = "stop_sequences_unsupported"
+                break
+    return ProviderHttpDiagnostic(
+        status=diagnostic.status, body_state="json", error_status=code, reason=reason,
+        identifier_conflict=conflict, error_type=error_type, routing_attempt=routing_attempt,
+    ), request_id, generation_id
+
+
+def _reject_openrouter_chat_error(payload, provider):
+    if provider != "openrouter":
+        return
+    choices = payload.get("choices")
+    if "error" in payload or (type(choices) is list and any(
+        type(choice) is dict and ("error" in choice or choice.get("finish_reason") == "error")
+        for choice in choices
+    )):
+        _error("OpenRouter returned a chat error")
+
+
 def _with_provider_correlation(body: bytes, attempt):
     """Send the Melpis attempt UUID as OpenAI-compatible `user` metadata where documented."""
     if attempt.provider not in {"groq", "openrouter"}:
@@ -229,7 +336,10 @@ class ObservedChatLLM(BaseLLM):
         return False
 
     def supports_stop_words(self):
-        return True
+        # The pinned GPT-OSS Bedrock Test route does not use external tools.
+        # Avoid forwarding CrewAI's tool-loop stop marker as stopSequences.
+        scope = self._policy.paid_test
+        return scope is None or not scope.experimental
 
     def _parameters(self, messages, tools, available_functions, response_model):
         if type(self._session) is not ProviderAccountingContext or tools or available_functions:
@@ -250,7 +360,7 @@ class ObservedChatLLM(BaseLLM):
         body = {"model": parameters["model"].removeprefix(self._policy.provider.model_prefix),
                 "messages": [{"role": item["role"], "content": item["content"]} for item in messages],
                 "temperature": self.temperature, "max_tokens": self.max_tokens, "stream": False}
-        if self.stop_sequences:
+        if self.stop_sequences and self.supports_stop_words():
             body["stop"] = self.stop_sequences[:4]
         if response_model is not None:
             if not isinstance(response_model, type) or not issubclass(response_model, BaseModel):
@@ -355,6 +465,7 @@ class ObservedChatLLM(BaseLLM):
         usage = None
         provider_request_id = None
         provider_generation_id = None
+        http_diagnostic = None
         content = None
         output_valid = None
         finish_latency_ms = None
@@ -396,28 +507,41 @@ class ObservedChatLLM(BaseLLM):
             with client.stream("POST", url, headers=headers, content=body) as response:
                 response_ref["response"] = response
                 self._remaining(deadline_at)
-                self._headers(response)
-                provider_request_id = _provider_request_id(headers=response.headers)
-                provider_generation_id = _provider_generation_id(
-                    headers=response.headers, provider=attempt.provider,
-                )
-                if provider_request_id is not None or provider_generation_id is not None:
-                    self._session.bridge(
-                        self._session.record_provider_ids, attempt,
-                        generation_id=provider_generation_id,
-                        provider_request_id=provider_request_id,
-                    )
+                if attempt.provider == "openrouter" and response.is_error:
+                    http_diagnostic = ProviderHttpDiagnostic(response.status_code, _error_body_state(response))
+                    provider_request_id, provider_generation_id, conflict = _error_identifiers(response.headers)
+                    http_diagnostic = replace(http_diagnostic, identifier_conflict=conflict)
+                else:
+                    self._headers(response)
+                    provider_request_id = _provider_request_id(headers=response.headers)
+                    provider_generation_id = _provider_generation_id(headers=response.headers, provider=attempt.provider)
+                    if provider_request_id is not None or provider_generation_id is not None:
+                        self._session.bridge(
+                            self._session.record_provider_ids, attempt,
+                            generation_id=provider_generation_id,
+                            provider_request_id=provider_request_id,
+                        )
                 data = bytearray()
-                for chunk in response.iter_raw():
-                    self._remaining(deadline_at)
-                    self._session.assert_http_admission()
-                    if len(data) + len(chunk) > _MAX_BODY:
-                        _error()
-                    data.extend(chunk)
+                if http_diagnostic is None or http_diagnostic.body_state == "unreadable":
+                    for chunk in response.iter_raw():
+                        self._remaining(deadline_at)
+                        self._session.assert_http_admission()
+                        limit = _MAX_ERROR_BODY if http_diagnostic is not None else _MAX_BODY
+                        if len(data) + len(chunk) > limit:
+                            if http_diagnostic is None:
+                                _error()
+                            http_diagnostic = replace(http_diagnostic, body_state="oversized")
+                            break
+                        data.extend(chunk)
                 self._remaining(deadline_at)
                 self._session.assert_http_admission()
             deadline_timer.cancel()
             deadline_timer = None
+            if http_diagnostic is not None:
+                http_diagnostic, provider_request_id, provider_generation_id = _observe_error_body(
+                    response, data, http_diagnostic,
+                )
+                _error("Provider returned an unsuccessful HTTP status")
             payload = _decode_provider_response(bytes(data))
             provider_request_id, provider_generation_id = _observed_body_ids(
                 payload, provider=attempt.provider, request_id=provider_request_id,
@@ -429,6 +553,7 @@ class ObservedChatLLM(BaseLLM):
                     generation_id=provider_generation_id,
                     provider_request_id=provider_request_id,
                 )
+            _reject_openrouter_chat_error(payload, attempt.provider)
             if self._policy.paid_test is not None and self._policy.paid_test.experimental:
                 _error("Experimental Test response held for recovery")
             payload, usage = _validate_provider_usage(payload, self.model, route)
@@ -489,7 +614,7 @@ class ObservedChatLLM(BaseLLM):
                         outcome = "deadline_exceeded"
                     elif isinstance(exc, httpx.TransportError):
                         outcome = "transport_error"
-                    elif isinstance(exc, ProviderAccountingError) and "HTTP" in str(exc):
+                    elif http_diagnostic is not None or (isinstance(exc, ProviderAccountingError) and "HTTP" in str(exc)):
                         outcome = "http_error"
                     if isinstance(exc, ProviderResponseVerificationError):
                         actual_model = exc.actual_model
@@ -504,6 +629,7 @@ class ObservedChatLLM(BaseLLM):
                                 actual_model, usage_present, provider_request_id=provider_request_id,
                                 provider_generation_id=provider_generation_id,
                                 **({"provider_cost_usd": provider_cost} if provider_cost is not None else {}),
+                                **({"http_diagnostic": http_diagnostic} if http_diagnostic is not None else {}),
                             )
                         else:
                             failure_code = ("request_serialization_error"
@@ -541,6 +667,7 @@ class ObservedChatLLM(BaseLLM):
         usage = None
         provider_request_id = None
         provider_generation_id = None
+        http_diagnostic = None
         content = None
         output_valid = None
         finish_latency_ms = None
@@ -563,22 +690,34 @@ class ObservedChatLLM(BaseLLM):
             await self._session.mark_dispatching(attempt)
             dispatch_authorized = True
             async with client.stream("POST", url, headers=headers, content=body) as response:
-                self._headers(response)
-                provider_request_id = _provider_request_id(headers=response.headers)
-                provider_generation_id = _provider_generation_id(
-                    headers=response.headers, provider=attempt.provider,
-                )
-                if provider_request_id is not None or provider_generation_id is not None:
-                    await self._session.record_provider_ids(
-                        attempt, generation_id=provider_generation_id,
-                        provider_request_id=provider_request_id,
-                    )
+                if attempt.provider == "openrouter" and response.is_error:
+                    http_diagnostic = ProviderHttpDiagnostic(response.status_code, _error_body_state(response))
+                    provider_request_id, provider_generation_id, conflict = _error_identifiers(response.headers)
+                    http_diagnostic = replace(http_diagnostic, identifier_conflict=conflict)
+                else:
+                    self._headers(response)
+                    provider_request_id = _provider_request_id(headers=response.headers)
+                    provider_generation_id = _provider_generation_id(headers=response.headers, provider=attempt.provider)
+                    if provider_request_id is not None or provider_generation_id is not None:
+                        await self._session.record_provider_ids(
+                            attempt, generation_id=provider_generation_id, provider_request_id=provider_request_id,
+                        )
                 data = bytearray()
-                async for chunk in response.aiter_raw():
-                    self._session.assert_http_admission()
-                    if len(data) + len(chunk) > _MAX_BODY:
-                        _error()
-                    data.extend(chunk)
+                if http_diagnostic is None or http_diagnostic.body_state == "unreadable":
+                    async for chunk in response.aiter_raw():
+                        self._session.assert_http_admission()
+                        limit = _MAX_ERROR_BODY if http_diagnostic is not None else _MAX_BODY
+                        if len(data) + len(chunk) > limit:
+                            if http_diagnostic is None:
+                                _error()
+                            http_diagnostic = replace(http_diagnostic, body_state="oversized")
+                            break
+                        data.extend(chunk)
+            if http_diagnostic is not None:
+                http_diagnostic, provider_request_id, provider_generation_id = _observe_error_body(
+                    response, data, http_diagnostic,
+                )
+                _error("Provider returned an unsuccessful HTTP status")
             payload = _decode_provider_response(bytes(data))
             provider_request_id, provider_generation_id = _observed_body_ids(
                 payload, provider=attempt.provider, request_id=provider_request_id,
@@ -589,6 +728,7 @@ class ObservedChatLLM(BaseLLM):
                     attempt, generation_id=provider_generation_id,
                     provider_request_id=provider_request_id,
                 )
+            _reject_openrouter_chat_error(payload, attempt.provider)
             if self._policy.paid_test is not None and self._policy.paid_test.experimental:
                 _error("Experimental Test response held for recovery")
             payload, usage = _validate_provider_usage(payload, self.model, route)
@@ -643,7 +783,7 @@ class ObservedChatLLM(BaseLLM):
                         outcome = "deadline_exceeded"
                     elif isinstance(exc, httpx.TransportError):
                         outcome = "transport_error"
-                    elif isinstance(exc, ProviderAccountingError) and "HTTP" in str(exc):
+                    elif http_diagnostic is not None or (isinstance(exc, ProviderAccountingError) and "HTTP" in str(exc)):
                         outcome = "http_error"
                     if isinstance(exc, ProviderResponseVerificationError):
                         actual_model = exc.actual_model
@@ -658,6 +798,7 @@ class ObservedChatLLM(BaseLLM):
                                 provider_request_id=provider_request_id,
                                 provider_generation_id=provider_generation_id,
                                 **({"provider_cost_usd": provider_cost} if provider_cost is not None else {}),
+                                **({"http_diagnostic": http_diagnostic} if http_diagnostic is not None else {}),
                             )
                         else:
                             failure_code = ("request_serialization_error"
@@ -678,6 +819,7 @@ class ObservedChatLLM(BaseLLM):
                             attempt, "cancelled", elapsed,
                             provider_request_id=provider_request_id,
                             provider_generation_id=provider_generation_id,
+                            **({"http_diagnostic": http_diagnostic} if http_diagnostic is not None else {}),
                         ))
                     else:
                         await asyncio.shield(self._session.fail_before_dispatch(

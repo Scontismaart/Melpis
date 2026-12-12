@@ -19,6 +19,7 @@ from uuid import UUID, uuid4
 from src.core.billing.suspension import AIGenerationBlocked, assert_ai_generation_allowed
 from src.core.ai_providers import PROVIDERS
 from src.core.provider_evidence import (
+    ProviderHttpDiagnostic,
     openrouter_cost_contract_required,
     openrouter_key_binding,
     openrouter_paid_contract_required,
@@ -1012,7 +1013,8 @@ class ProviderAccountingContext:
                    actual_model: str | None = None, usage_present: bool | None = None,
                    *, provider_request_id: str | None = None,
                    provider_generation_id: str | None = None,
-                   provider_cost_usd: Decimal | None = None):
+                   provider_cost_usd: Decimal | None = None,
+                   http_diagnostic: ProviderHttpDiagnostic | None = None):
         from src.core.provider_evidence import safe_provider_generation_id, safe_provider_request_id
 
         self._validate_attempt(attempt)
@@ -1026,6 +1028,14 @@ class ProviderAccountingContext:
                 or (provider_generation_id is not None
                     and not safe_provider_generation_id(provider_generation_id))):
             _deny()
+        observation = {}
+        if http_diagnostic is not None:
+            if type(http_diagnostic) is not ProviderHttpDiagnostic or attempt.provider != "openrouter":
+                _deny()
+            try:
+                observation["provider_http_error"] = http_diagnostic.as_metadata()
+            except ValueError:
+                _deny()
         async with self.pool.acquire() as conn, conn.transaction():
             await conn.fetchrow("SELECT id FROM organizations WHERE id=$1 FOR UPDATE", self.organization_id)
             lease = await conn.fetchrow(
@@ -1051,7 +1061,6 @@ class ProviderAccountingContext:
                 _deny()
             provider_request_id = provider_request_id or lease["provider_request_id"]
             provider_generation_id = provider_generation_id or lease["generation_id"]
-            observation = {}
             if provider_cost_usd is not None:
                 try:
                     amount = parse_provider_usd(provider_cost_usd)
@@ -1059,10 +1068,10 @@ class ProviderAccountingContext:
                         route = verified_paid_route(metadata)
                         if route is None or openrouter_route_sha256(route) != attempt.route_sha256:
                             _deny()
-                        observation = _paid_post_cost_observation(route, amount)
+                        observation.update(_paid_post_cost_observation(route, amount))
                     elif openrouter_cost_contract_required(metadata):
-                        observation = {"provider_cost_usd": "0" if amount == 0 else format(amount, "f"),
-                                       "provider_cost_conflict": amount != 0}
+                        observation.update(provider_cost_usd="0" if amount == 0 else format(amount, "f"),
+                                           provider_cost_conflict=amount != 0)
                     else:
                         _deny()
                 except ValueError:

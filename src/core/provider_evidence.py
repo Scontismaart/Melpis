@@ -347,3 +347,53 @@ def safe_provider_generation_id(value) -> bool:
     """OpenRouter generation IDs are a separate namespace from request IDs."""
     return (type(value) is str and _PROVIDER_GENERATION_ID.fullmatch(value) is not None
             and _SECRETISH.search(value) is None)
+
+
+OPENROUTER_ERROR_TYPES = frozenset({
+    "context_length_exceeded", "max_tokens_exceeded", "token_limit_exceeded", "string_too_long",
+    "authentication", "permission_denied", "payment_required", "rate_limit_exceeded",
+    "provider_overloaded", "provider_unavailable", "invalid_request", "invalid_prompt",
+    "not_found", "precondition_failed", "payload_too_large", "unprocessable",
+    "content_policy_violation", "refusal", "invalid_image", "image_too_large",
+    "image_too_small", "unsupported_image_format", "image_not_found", "image_download_failed",
+    "server", "timeout", "unmapped",
+})
+
+
+@dataclass(frozen=True)
+class ProviderHttpDiagnostic:
+    """Small, fixed diagnostic vocabulary. Never contains provider prose."""
+
+    status: int
+    body_state: str = "unreadable"
+    error_status: int | None = None
+    reason: str | None = None
+    identifier_conflict: bool = False
+    error_type: str | None = None
+    routing_attempt: int | None = None
+
+    def as_metadata(self) -> dict:
+        if (
+            type(self.status) is not int or not 400 <= self.status <= 599
+            or self.body_state not in (
+                "unreadable", "unsupported", "oversized", "empty", "malformed", "json",
+            )
+            or (self.error_status is not None
+                and (type(self.error_status) is not int or not 400 <= self.error_status <= 599))
+            or self.reason not in (None, "stop_sequences_unsupported")
+            or type(self.identifier_conflict) is not bool
+            or (self.error_type is not None
+                and (type(self.error_type) is not str or self.error_type not in OPENROUTER_ERROR_TYPES))
+            or (self.routing_attempt is not None
+                and (type(self.routing_attempt) is not int or not 0 <= self.routing_attempt <= 32))
+        ):
+            raise ValueError("Invalid provider HTTP diagnostic")
+        return {
+            "status": self.status,
+            "body_state": self.body_state,
+            "error_status": self.error_status,
+            "reason": self.reason,
+            "identifier_conflict": self.identifier_conflict,
+            "error_type": self.error_type,
+            "routing_attempt": self.routing_attempt,
+        }

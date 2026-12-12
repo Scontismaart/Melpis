@@ -2,6 +2,7 @@ import json
 import uuid
 from decimal import Decimal
 from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
 
 import httpx
 import pytest
@@ -258,3 +259,136 @@ def test_openrouter_free_usage_requires_explicit_shared_billing(byok):
         payload["usage"]["is_byok"] = byok
     with pytest.raises(observed_llm.ProviderResponseVerificationError):
         observed_llm._validate_provider_usage(payload, "openrouter/vendor/model:free", route)
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("asynchronous", [False, True])
+@pytest.mark.parametrize(
+    ("case", "generation_id", "state", "conflict"),
+    [
+        ("header", "gen-header-400", "json", False),
+        ("body", "gen-body-400", "json", False),
+        ("malformed", "gen-header-400", "malformed", False),
+        ("missing", None, "empty", False),
+        ("conflict", None, "json", True),
+        ("repeated_header_conflict", None, "json", True),
+        ("oversized", "gen-header-400", "oversized", False),
+        ("wrong_encoding", "gen-header-400", "unsupported", False),
+        ("sensitive", None, "json", False),
+        ("cached", None, "unsupported", False),
+        ("embedded", "gen-body-400", "embedded", False),
+    ],
+)
+async def test_openrouter_http_400_evidence_is_bounded_and_nonterminal(
+    monkeypatch, asynchronous, case, generation_id, state, conflict,
+):
+    monkeypatch.setattr(observed_llm, "ProviderAccountingContext", _HttpAccountingSession)
+    monkeypatch.setattr(observed_llm, "assert_model_allowed", lambda _: None)
+    route = FreeOpenRouterRoute(
+        "vendor/model:free", "reviewed-upstream/region", "Synthetic Provider",
+        OPENROUTER_GATEWAY, frozenset({"temperature", "max_tokens"}),
+    )
+    monkeypatch.setattr(LLMClientPolicy, "verify_free_dispatch", lambda self: route)
+    session = _HttpAccountingSession("openrouter")
+    create_mock = AsyncMock if asynchronous else Mock
+    for name in ("begin", "mark_dispatching", "record_provider_ids", "finish", "fail"):
+        setattr(session, name, create_mock(side_effect=getattr(session, name) if name != "fail" else None))
+
+    headers = [("content-type", "application/json")]
+    payload = {
+        "error": {"code": 400, "message": "synthetic@example.test",
+                  "metadata": {"error_type": "invalid_request",
+                               "raw": "This model doesn't support the stopSequences field. Private prompt."}},
+        "openrouter_metadata": {"attempt": 1, "pipeline": [{"data": "private output"}]},
+    }
+    if case in {"header", "malformed", "conflict", "repeated_header_conflict", "oversized", "wrong_encoding"}:
+        headers.append(("x-generation-id", "gen-header-400"))
+    if case in {"body", "conflict", "embedded"}:
+        payload["id"] = "gen-body-400"
+    if case == "embedded":
+        payload["model"] = route.model
+        payload["provider"] = route.provider_name
+        payload["usage"] = {"cost": 0, "is_byok": False, "prompt_tokens": 2,
+                            "completion_tokens": 1, "total_tokens": 3}
+        payload["choices"] = [{"message": {"content": "partial output"}, "finish_reason": "error"}]
+    if case == "body":
+        payload["request_id"] = "req_body_400"
+    if case == "header":
+        headers.append(("x-request-id", "req_header_400"))
+    if case == "repeated_header_conflict":
+        headers.append(("x-generation-id", "gen-other-400"))
+    if case == "wrong_encoding":
+        headers.append(("content-encoding", "gzip"))
+    if case == "cached":
+        headers.extend([("x-openrouter-cache-status", "HIT"), ("x-generation-id", "gen-cached-400")])
+        payload["id"] = "gen-cached-400"
+    if case == "sensitive":
+        headers.append(("x-request-id", "sk-or-v1-keymaterialexample"))
+        payload["id"] = "gen-sk-or-v1-keymaterialexample"
+        payload["request_id"] = "unstructuredpersonname"
+        payload["error"]["metadata"]["error_type"] = {"user": "synthetic@example.test"}
+    body = {
+        "malformed": b'{"id":"gen-must-not-be-inferred",',
+        "missing": b"",
+        "oversized": b"x" * (observed_llm._MAX_ERROR_BODY + 1),
+    }.get(case, json.dumps(payload).encode())
+    requests = []
+
+    def respond(request):
+        requests.append(request.method)
+        return httpx.Response(200 if case == "embedded" else 400, stream=httpx.ByteStream(body), headers=headers)
+
+    transport = httpx.MockTransport(respond)
+    llm = ObservedChatLLM(
+        policy=LLMClientPolicy(
+            provider=PROVIDERS["openrouter"], model="openrouter/vendor/model:free",
+            api_key="offline-only-test-key", base_url=None, approved_upstream=route.upstream,
+        ),
+        session=session, sync_transport=transport, async_transport=transport,
+    )
+    with pytest.raises(observed_llm.ProviderAccountingError, match="could not be verified"):
+        if asynchronous:
+            await llm.acall("synthetic message")
+        else:
+            llm.call("synthetic message")
+
+    assert requests == ["POST"]
+    session.finish.assert_not_called()
+    if case == "embedded":
+        session.record_provider_ids.assert_called_once()
+    else:
+        session.record_provider_ids.assert_not_called()
+    session.fail.assert_called_once()
+    if asynchronous:
+        session.fail.assert_awaited_once()
+    args, kwargs = session.fail.call_args
+    if case == "embedded":
+        assert args[1] == "invalid_response"
+        assert kwargs["provider_generation_id"] == generation_id
+        assert "http_diagnostic" not in kwargs
+        return
+    if asynchronous and case == "wrong_encoding":
+        # The bounded async transport rejects encoded responses at its
+        # own boundary, before exposing any headers to the adapter.
+        assert args[1] == "invalid_response"
+        assert kwargs["provider_generation_id"] is None
+        assert "http_diagnostic" not in kwargs
+        return
+    assert args[1] == "http_error"
+    assert kwargs["provider_generation_id"] == generation_id
+    assert kwargs["provider_request_id"] == {
+        "header": "req_header_400", "body": "req_body_400",
+    }.get(case)
+    diagnostic = kwargs["http_diagnostic"].as_metadata()
+    assert diagnostic["status"] == 400
+    assert diagnostic["body_state"] == state
+    assert diagnostic["identifier_conflict"] is conflict
+    if state == "json":
+        assert diagnostic["reason"] == "stop_sequences_unsupported"
+        assert diagnostic["error_status"] == 400
+        assert diagnostic["error_type"] == (None if case == "sensitive" else "invalid_request")
+        assert diagnostic["routing_attempt"] == 1
+    assert "provider_cost_usd" not in kwargs
+    serialized = repr(kwargs)
+    for private in ("synthetic@example.test", "keymaterialexample", "Private prompt", "private output",
+                    "unstructuredpersonname", "gen-must-not-be-inferred"):
+        assert private not in serialized
