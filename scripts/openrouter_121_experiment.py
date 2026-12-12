@@ -231,14 +231,26 @@ def receipt_evidence(metadata, dispatch_state):
     if dispatch_state != "verified":
         return evidence
     route = metadata["openrouter_paid_test_route"]
+    reported = (metadata.get("tier_source") in ("chat", "generation")
+                and metadata.get("service_tier") == "default")
+    if "receipt_policy" in metadata:
+        from src.core.provider_recovery import TEXT_NULLABLE_COUNTERS
+
+        counters = metadata.get("unreported_counters")
+        if (metadata["receipt_policy"] != "text-cost-v1" or type(counters) is not list
+                or counters != [name for name in TEXT_NULLABLE_COUNTERS if name in counters]):
+            raise ExperimentError("Prova tariffaria incoerente")
+        evidence.update(receipt_policy="text-cost-v1", unreported_counters=counters)
+        reported = reported or (metadata.get("tier_source") == "unreported"
+                                and "service_tier" in metadata and metadata["service_tier"] is None
+                                and metadata.get("chat_service_tier") is None)
     if (not evidence["controlled_fault"] or "provider_http_error" in evidence
             or metadata.get("accounting_status") != "recorded"
             or metadata.get("reconciliation_source") != "openrouter_generation_api"
             or route.get("experimental") is not True or route.get("upstream") != UPSTREAM
             or route.get("endpoint_id") != BEDROCK_ENDPOINT_ID
             or metadata.get("endpoint_id") != BEDROCK_ENDPOINT_ID
-            or metadata.get("tier_source") not in ("chat", "generation")
-            or metadata.get("service_tier") != "default"):
+            or not reported):
         raise ExperimentError("Ricevuta autenticata incompleta o incoerente")
     evidence.update(tier_source=metadata["tier_source"], authenticated_endpoint_id=metadata["endpoint_id"],
                     authenticated_service_tier=metadata["service_tier"], mapped_upstream=UPSTREAM)

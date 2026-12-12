@@ -14,7 +14,7 @@ import os
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, InvalidOperation, localcontext
 
 import httpx
 
@@ -26,11 +26,11 @@ from src.core.provider_evidence import (
     parse_provider_usd,
     parse_stored_provider_usd,
     reject_provider_json_constant,
+    safe_provider_generation_id,
+    safe_provider_request_id,
     unique_provider_json_object,
     verified_free_route,
     verified_paid_route,
-    safe_provider_generation_id,
-    safe_provider_request_id,
 )
 
 _ISSUER = object()
@@ -39,6 +39,10 @@ _GENERATION_ENDPOINT = "https://openrouter.ai/api/v1/generation"
 _PAID_TEST_GATEWAY = "https://eu.openrouter.ai/api/v1"
 _GENERATION_LOOKUP_RETRY_DELAYS = (0.5, 1.0, 2.0)
 _GENERATION_LOOKUP_TIMEOUT_SECONDS = 12.0
+TEXT_NULLABLE_COUNTERS = (
+    "native_tokens_completion_images", "num_fetches", "num_input_audio_prompt",
+    "num_media_prompt", "num_search_results",
+)
 
 
 class ProviderReconciliationUnavailable(Exception):
@@ -69,6 +73,8 @@ class VerifiedOpenRouterGeneration(OpenRouterGenerationIdentity):
     endpoint_id: str | None = None
     service_tier: str | None = None
     tier_source: str | None = None
+    receipt_policy: str | None = None
+    unreported_counters: tuple[str, ...] = ()
 
     def __repr__(self):
         return "VerifiedOpenRouterGeneration(<verified>)"
@@ -82,7 +88,60 @@ class OpenRouterCostConflict(ProviderReconciliationUnavailable):
         self.evidence = evidence
 
 
-def _experimental_receipt(data, route, chat_tier):
+def text_cost_matches(route: dict, cost: Decimal, prompt: int, completion: int) -> bool:
+    """Reproduce the original text tariff, including reasoning once in completion."""
+    from src.core.openrouter_paid_test import (
+        BEDROCK_ENDPOINT_ID,
+        COMPLETION_PRICE_USD,
+        MAX_COMPLETION_TOKENS,
+        MAX_PROMPT_TOKENS,
+        PROMPT_PRICE_USD,
+    )
+
+    if (type(route) is not dict or route.get("experimental") is not True
+            or route.get("endpoint_id") != BEDROCK_ENDPOINT_ID
+            or type(prompt) is not int or not 0 < prompt <= MAX_PROMPT_TOKENS
+            or type(completion) is not int or not 0 < completion <= MAX_COMPLETION_TOKENS
+            or type(cost) is not Decimal or not cost.is_finite() or cost <= 0):
+        return False
+    try:
+        if (type(route["max_prompt_tokens"]) is not int or type(route["max_completion_tokens"]) is not int
+                or not paid_openrouter_usage_within_budget(route, cost, prompt, completion)
+                or parse_stored_provider_usd(route["prompt_price_usd"]) != PROMPT_PRICE_USD
+                or parse_stored_provider_usd(route["completion_price_usd"]) != COMPLETION_PRICE_USD):
+            return False
+    except (KeyError, ValueError):
+        return False
+    with localcontext() as ctx:
+        ctx.prec = 28
+        return cost == PROMPT_PRICE_USD * prompt + COMPLETION_PRICE_USD * completion
+
+
+def _text_cost_evidence(data, route, cost, prompt, completion):
+    if ("service_tier" not in data or not text_cost_matches(route, cost, prompt, completion)
+            or data.get("web_search_engine") is not None or data.get("preset_id") is not None):
+        raise ProviderReconciliationUnavailable
+    # A null ancillary count remains unknown. Reject evidence of other billing dimensions.
+    try:
+        for field in ("cache_discount", "upstream_inference_cost", "upstream_inference_request_cost",
+                      "billed_duration_ms"):
+            if data.get(field) is not None and parse_provider_usd(data[field]) != 0:
+                raise ProviderReconciliationUnavailable
+        if "usage" in data and parse_provider_usd(data["usage"]) != cost:
+            raise ProviderReconciliationUnavailable
+        for field, count, price in (
+            ("upstream_inference_prompt_cost", prompt, "prompt_price_usd"),
+            ("upstream_inference_completions_cost", completion, "completion_price_usd"),
+        ):
+            if (data.get(field) is not None
+                    and parse_provider_usd(data[field]) != count * parse_stored_provider_usd(route[price])):
+                raise ProviderReconciliationUnavailable
+    except ValueError:
+        raise ProviderReconciliationUnavailable from None
+    return tuple(name for name in TEXT_NULLABLE_COUNTERS if name in data and data[name] is None)
+
+
+def _experimental_receipt(data, route, chat_tier, *, text_cost):
     # A provider attempt is not a request ID. Never derive geography from the edge.
     responses = data.get("provider_responses")
     if (type(responses) is not list or len(responses) != 1 or type(responses[0]) is not dict
@@ -104,10 +163,10 @@ def _experimental_receipt(data, route, chat_tier):
         raise ProviderReconciliationUnavailable
     tier = data.get("service_tier")
     if (tier not in (None, "default") or chat_tier not in (None, "default")
-            or (tier is None and chat_tier is None)):
+            or (tier is None and chat_tier is None and not text_cost)):
         raise ProviderReconciliationUnavailable
     return {"endpoint_id": item["endpoint_id"], "service_tier": tier or chat_tier,
-            "tier_source": "generation" if tier else "chat"}
+            "tier_source": "generation" if tier else ("chat" if chat_tier else "unreported")}
 
 
 def verify_openrouter_generation(
@@ -121,9 +180,12 @@ def verify_openrouter_generation(
     free_route: dict | None = None,
     paid_route: dict | None = None,
     chat_tier: str | None = None,
+    text_cost: bool = False,
+    diagnostics: dict | None = None,
 ) -> VerifiedOpenRouterGeneration:
     """Verify account-authenticated OpenRouter metadata against one attempt."""
-    if (not safe_provider_generation_id(generation_id)
+    if (type(text_cost) is not bool or not safe_provider_generation_id(generation_id)
+            or (text_cost and (type(paid_route) is not dict or "endpoint_id" not in paid_route))
             or type(attempt_id) is not uuid.UUID or not attempt_id.int
             or type(requested_model) is not str or not requested_model
             or not isinstance(attempt_created_at, datetime)
@@ -167,6 +229,15 @@ def verify_openrouter_generation(
                 or data.get("data_region", "global") != "global"):
             raise ProviderReconciliationUnavailable
     returned_id = data.get("id")
+    if text_cost and diagnostics is not None:
+        diagnostics.update(
+            generation_matches=returned_id == generation_id,
+            attempt_matches=data.get("external_user") == str(attempt_id),
+            workspace_matches=data.get("workspace_id") == route["workspace_id"],
+            tariff_matches=text_cost_matches(
+                route, provider_cost_usd, data.get("native_tokens_prompt"), data.get("native_tokens_completion"),
+            ),
+        )
     if (returned_id != generation_id or data.get("external_user") != str(attempt_id)
             or type(data.get("model")) is not str
             or (route is None and not recovery_model_matches(
@@ -210,6 +281,9 @@ def verify_openrouter_generation(
     prompt_tokens, completion_tokens = (
         data.get("native_tokens_prompt"), data.get("native_tokens_completion"),
     )
+    unreported = ()
+    if text_cost:
+        unreported = _text_cost_evidence(data, route, provider_cost_usd, prompt_tokens, completion_tokens)
     try:
         usage = RawProviderUsage(
             data["model"], prompt_tokens, completion_tokens,
@@ -233,7 +307,9 @@ def verify_openrouter_generation(
     if paid_route is not None and "endpoint_id" in route:
         if "error" in payload:
             raise ProviderReconciliationUnavailable
-        receipt = _experimental_receipt(data, route, chat_tier)
+        receipt = _experimental_receipt(data, route, chat_tier, text_cost=text_cost)
+        if text_cost:
+            receipt.update(receipt_policy="text-cost-v1", unreported_counters=unreported)
     counter_default = None if receipt else 0
     if paid_route is not None and (
         (route.get("experimental") is True and "endpoint_id" not in route
@@ -243,9 +319,8 @@ def verify_openrouter_generation(
         or not paid_openrouter_usage_within_budget(route, provider_cost_usd, prompt_tokens, completion_tokens)
         or data.get("cancelled", False) is not False
         or any(type(data.get(name, counter_default)) is not int or data.get(name, 0) != 0 for name in (
-            "native_tokens_cached", "native_tokens_completion_images", "num_fetches",
-            "num_input_audio_prompt", "num_media_completion", "num_media_prompt", "num_search_results",
-        ))
+            "native_tokens_cached", "num_media_completion", *TEXT_NULLABLE_COUNTERS,
+        ) if name not in unreported)
     ):
         raise ProviderReconciliationUnavailable
 
@@ -291,18 +366,28 @@ def _describe_lookup(body, diagnostics):
         if type(attempts) is list:
             diagnostics["single_attempt"] = len(attempts) == 1
             if len(attempts) == 1 and type(attempts[0]) is dict:
-                from src.core.openrouter_paid_test import BEDROCK_ENDPOINT_ID
+                from src.core.openrouter_paid_test import BEDROCK_ENDPOINT_ID, MODEL
 
-                diagnostics["endpoint_matches"] = attempts[0].get("endpoint_id") == BEDROCK_ENDPOINT_ID
+                item = attempts[0]
+                diagnostics["endpoint_matches"] = item.get("endpoint_id") == BEDROCK_ENDPOINT_ID
+                diagnostics["upstream_success"] = type(item.get("status")) is int and item["status"] == 200
+                diagnostics["provider_matches"] = item.get("provider_name") == data.get("provider_name") == "Amazon Bedrock"
+                diagnostics["model_matches"] = item.get("model_permaslug", MODEL) == data.get("model") == MODEL
+                diagnostics["byok_excluded"] = item.get("is_byok") is False and data.get("is_byok") is False
+                diagnostics["upstream_id_conflict"] = (
+                    item.get("id") is not None and data.get("upstream_id") is not None
+                    and item["id"] != data["upstream_id"]
+                )
     except (ValueError, KeyError, TypeError, InvalidOperation, RecursionError):
         diagnostics["malformed"] = True
 
 
 async def fetch_openrouter_generation(
     api_key: str, generation_id: str, *, gateway: str | None = None, diagnostics: dict | None = None,
+    single_get: bool = False,
 ) -> bytes:
     """Read one OpenRouter generation, retrying only brief metadata-index 404s."""
-    if (type(api_key) is not str or len(api_key) < 16
+    if (type(single_get) is not bool or type(api_key) is not str or len(api_key) < 16
             or not safe_provider_generation_id(generation_id)
             or gateway not in (None, _PAID_TEST_GATEWAY)):
         raise ProviderReconciliationUnavailable
@@ -350,7 +435,7 @@ async def fetch_openrouter_generation(
                             _describe_lookup(chunks, diagnostics)
                         return bytes(chunks)
 
-                if attempt >= len(_GENERATION_LOOKUP_RETRY_DELAYS):
+                if single_get or attempt >= len(_GENERATION_LOOKUP_RETRY_DELAYS):
                     raise ProviderReconciliationUnavailable
                 await asyncio.sleep(_GENERATION_LOOKUP_RETRY_DELAYS[attempt])
             raise ProviderReconciliationUnavailable
