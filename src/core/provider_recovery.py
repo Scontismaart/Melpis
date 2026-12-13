@@ -168,7 +168,8 @@ class _Checks:
 
 RECEIPT_NOTES = (
     "upstream_inference_cost_nonzero", "upstream_inference_prompt_cost_mismatch",
-    "upstream_inference_completions_cost_mismatch", "latency_unreported",
+    "upstream_inference_completions_cost_mismatch", "streamed_true", "streamed_null", "streamed_missing",
+    "latency_unreported",
 )
 
 
@@ -210,7 +211,7 @@ def _text_cost_evidence(data, route, cost, prompt, completion, checks, notes):
     return tuple(name for name in TEXT_NULLABLE_COUNTERS if name in data and data[name] is None)
 
 
-def _experimental_receipt(data, route, chat_tier, *, text_cost, checks):
+def _experimental_receipt(data, route, chat_tier, *, text_cost, checks, notes):
     # A provider attempt is not a request ID. Never derive geography from the edge.
     responses = data.get("provider_responses")
     endpoint_id = None
@@ -218,7 +219,17 @@ def _experimental_receipt(data, route, chat_tier, *, text_cost, checks):
     checks.check(data.get("response_cache_source_id") is None, "response_cache_present")
     checks.check(data.get("finish_reason") in ("stop", "length"), "finish_reason_unsuccessful")
     checks.check("error" not in data, "generation_error")
-    checks.check(data.get("streamed") is False, "streamed_not_false")
+    # The reviewed Test has an independently fenced, complete JSON Chat result.
+    # Generation.streamed describes transport, not spend, cancellation or delivery.
+    streamed = data.get("streamed")
+    state = ("missing" if "streamed" not in data else "null" if streamed is None
+             else "true" if streamed is True else "false" if streamed is False else "invalid")
+    if checks.diagnostics is not None:
+        checks.diagnostics["streamed_state"] = state
+    if notes is None:
+        checks.check(streamed is False, "streamed_not_false")
+    elif checks.check(state != "invalid", "streamed_invalid") and state != "false":
+        notes.append("streamed_" + state)
     if (checks.check(type(responses) is list, "provider_responses_invalid")
             and checks.check(len(responses) == 1, "provider_responses_count")
             and checks.check(type(responses[0]) is dict, "provider_attempt_invalid")):
@@ -418,7 +429,7 @@ def _verify_generation(payload, generation_id, attempt_id, requested_model, atte
             unreported = _text_cost_evidence(data, route, cost, prompt, completion, checks, notes)
         if "endpoint_id" in route:
             checks.check("error" not in payload, "envelope_error")
-            receipt = _experimental_receipt(data, route, chat_tier, text_cost=text_cost, checks=checks)
+            receipt = _experimental_receipt(data, route, chat_tier, text_cost=text_cost, checks=checks, notes=notes)
             if text_cost:
                 receipt.update(receipt_policy="text-cost-v2" if reviewed_test else "text-cost-v1",
                                unreported_counters=unreported)

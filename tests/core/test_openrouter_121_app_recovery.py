@@ -296,7 +296,7 @@ async def test_openrouter_recovery_through_authenticated_simulator(
                     receipt.update(dict.fromkeys(_NULL_AUX))
                     receipt.update(cache_discount=None, web_search_engine=None)
                     receipt.update({
-                        "renew_next": {"upstream_inference_cost": 0.000001, "latency": None,
+                        "renew_next": {"streamed": None, "upstream_inference_cost": 0.000001, "latency": None,
                                        "upstream_inference_prompt_cost": 0.00000179,
                                        "upstream_inference_completions_cost": 0.00000281},
                         "renew_next_chat": {"upstream_inference_cost": 0.000001, "latency": None},
@@ -659,7 +659,7 @@ async def test_openrouter_recovery_through_authenticated_simulator(
                             assert proof["latency_ms"] is None
                             assert proof["receipt_notes"] == [
                                 "upstream_inference_cost_nonzero", "upstream_inference_prompt_cost_mismatch",
-                                "upstream_inference_completions_cost_mismatch", "latency_unreported",
+                                "upstream_inference_completions_cost_mismatch", "streamed_null", "latency_unreported",
                             ]
                             assert proof["receipt_notes"] == runner_api["receipt_evidence"](evidence, "verified")["receipt_notes"]
                         assert proof["service_tier"] is None and proof["tier_source"] == "unreported"
