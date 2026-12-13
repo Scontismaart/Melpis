@@ -1,5 +1,68 @@
 # A06 GDPR rights operations runbook
 
+## Meta receipt expiry and restore
+
+This procedure requires the coordinated SQL122 cutover and the reviewed API
+and workers on every instance (#97). Keep legacy writers drained. Do not mix
+ordinary expiry with an old reader or extended-proof transition job. The
+application has no automatic permission to run owner maintenance.
+
+1. Monitor `meta_manual_review_required` by tenant, channel, trace and event
+   time. Review the original in the authorized Meta inbox, including data
+   rights requests. Do not copy the content to logs. Signed WhatsApp seconds
+   and Instagram milliseconds are checked per event at intake and processing.
+   The automation window is 24 hours with at most 300 seconds of future skew.
+   Missing or unusable times never authorize ordinary processing. Preserve
+   STOP, including interactive replies. Verify template approvals directly
+   before enabling sends. A callback alone can only restrict template use.
+2. With the existing lifecycle owner and current independent v5 authority,
+   call `src.core.gdpr.webhook_expiry.expire_ordinary_webhook_receipts`
+   on a dedicated connection for one organization with its current inventory
+   bytes, pinned SHA-256, verification and encryption keys via the existing
+   protected runtime. Preview by default. A missing tenant pin, stale inventory
+   or unavailable authority blocks the batch. Resolve overdue proof reviews
+   explicitly. Do not create an extension as a workaround for missing lineage.
+3. Only during authorized operation, use `GDPR_RETENTION_EXECUTION_ENABLED=true`
+   with `GDPR_WEBHOOK_REPLAY_PROOF_TRANSITION_ENABLED` off and `apply=True`.
+   Process at most 500 per call until zero. Record aggregate counts, errors
+   and policy reference per run. Schedule through the owner maintenance
+   process, monitor overdue eligible work and keep exceptions under review.
+   No timer is activated by this change. A successful batch covers only
+   concluded ordinary receipts. Preserve pending signed proofs, extended
+   digests, holds, ambiguous legacy rows and separate accounting. Inbox
+   payload scrubbing, event keys and worker lineage remain separate. A
+   receipt count is never evidence that every copy has expired.
+4. On restore, keep traffic and side effects off. Reconcile policy, holds,
+   suppression, dispositions and erasures against current independent pins.
+   Reapply due expiry in isolation. Establish the last possible pre-restore
+   effect time including writer drain and clock uncertainty. If unknown,
+   keep affected processing off. Set `MELPIS_META_RESUME_AFTER` to that UTC
+   epoch second on all API and worker instances. Include the whole second.
+   The fragment filter adds 300 seconds for allowed provider skew. Hold new
+   traffic until this interval passes or manually review that interval.
+   Do not remove the boundary while any pre-boundary jobs could be claimed.
+5. Before reopening, review the gap since the snapshot and all pending,
+   leased and ambiguous work including AI, confirmations, delivery attempts,
+   provider operations and opt-outs. Reconcile against independent receipts
+   or use human review. Keep uncertain actions stopped. A newly signed event
+   with altered time can pass a freshness check. Existing message IDs and
+   domain idempotency remain necessary. Verify channel behavior in #98.
+   The restore verifier alone never authorizes traffic.
+
+### Historical staging bookings
+
+Run `scripts/a06_review_test_cohort.sql` read-only under the SQL115 owner
+for aggregate triage. The result is not a deletion permit. Compare the exact
+tenant/booking pairs with the independently held review. Check indirect
+copies, current provider references, ownership, holds, policy and actual
+FKs/triggers. SQL115 release makes surviving booking audit entries visible
+again. Do not release first. Before any cleanup, retain an authenticated
+external disposition and require older recoverable copies, including those
+predating SQL115, to stay isolated until the same exclusion has been proved.
+Require an atomic release and removal with controls for unrelated rows and
+accounting. A reviewed release leaves the immutable minimum registry intact.
+No cleanup, remote migration or retirement of backup copies is run here.
+
 ## Status and authority
 
 A06 is a technical partial, not issue closure or a legal certification. The

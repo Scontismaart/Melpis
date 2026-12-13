@@ -3,6 +3,7 @@ import hashlib
 import json
 import uuid
 
+from src.core.channels.inbound.meta_freshness import resume_after
 from src.core.db.scoping import TenantScopedRepository, system_scope
 
 
@@ -35,15 +36,17 @@ class WebhookInboxRepository(TenantScopedRepository):
             return await conn.fetch("""
                 WITH candidates AS (
                     SELECT id FROM meta_webhook_inbox
-                    WHERE (status = 'pending' AND next_attempt_at <= NOW())
-                       OR (status = 'processing' AND lease_until < NOW())
+                    WHERE ((status = 'pending' AND next_attempt_at <= NOW())
+                        OR (status = 'processing' AND lease_until < NOW()))
+                      -- Restored jobs need review even if their lease expired.
+                      AND ($3::bigint IS NULL OR created_at >= to_timestamp($3::bigint + 1))
                     ORDER BY next_attempt_at LIMIT $1 FOR UPDATE SKIP LOCKED
                 )
                 UPDATE meta_webhook_inbox w
                 SET status = 'processing', attempts = attempts + 1,
                     lease_token = $2, lease_until = NOW() + INTERVAL '2 minutes'
                 FROM candidates c WHERE w.id = c.id RETURNING w.*
-            """, max(1, min(limit, 100)), uuid.uuid4())
+            """, max(1, min(limit, 100)), uuid.uuid4(), resume_after())
 
     async def fail(self, row, error_type):
         async with self.scoped_conn(row["organization_id"]) as conn:

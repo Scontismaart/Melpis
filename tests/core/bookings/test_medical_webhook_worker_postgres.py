@@ -4,6 +4,7 @@ The privacy boundary deliberately turns even administrative source text into a
 human-handoff marker. This does not imply a conversation-to-booking bridge.
 """
 import json
+import time
 from unittest.mock import AsyncMock
 from uuid import uuid4
 
@@ -32,7 +33,7 @@ async def test_medical_webhook_to_worker_persists_only_handoff_marker(pg_pool, s
     payload = {'object': 'whatsapp_business_account', 'entry': [{'id': 'entry', 'changes': [
         {'field': 'messages', 'value': {'messaging_product': 'whatsapp',
          'metadata': {'phone_number_id': '123', 'display_phone_number': '123'},
-         'messages': [{'id': wam_id, 'from': '15550001234', 'type': 'text',
+         'messages': [{'id': wam_id, 'timestamp': str(int(time.time())), 'from': '15550001234', 'type': 'text',
                        'text': {'body': 'Administrative appointment: ' + marker}}]}}
     ]}]}
     security = type('Security', (), {'app_secret': '', 'verify_token': '',

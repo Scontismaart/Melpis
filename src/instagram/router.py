@@ -7,6 +7,7 @@ from src.whatsapp.config import AppConfig
 from src.whatsapp.idempotency import dedup_check
 from src.core.channels.inbound.meta_security import MetaWebhookSecurity
 from src.instagram.models import InstagramWebhook
+from src.core.channels.inbound.meta_freshness import eligible, defer_message
 from src.core.db.repositories.webhook_inbox_repo import WebhookInboxRepository
 from pydantic import ValidationError
 
@@ -68,6 +69,10 @@ def create_router(app_config: AppConfig, wrepo, igrepo, security: MetaWebhookSec
                     continue
                 org = await igrepo.get_org_by_instagram_user_id(event.recipient.id)
                 if not org:
+                    continue
+                if not eligible(event.timestamp, instagram=True):
+                    await defer_message(wrepo, org["organization_id"], "instagram", event.sender.id,
+                                        event.message.text, trace_id, event.timestamp)
                     continue
                 from src.core.bookings.privacy_boundary import inbound_classification_status, minimize_instagram_event
                 payload = event.model_dump(exclude_none=True)

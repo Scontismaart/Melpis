@@ -1,4 +1,5 @@
 import hashlib
+import time
 import hmac
 import json
 import os
@@ -61,7 +62,7 @@ def _ig_payload(ig_account_id="17841400000000000", sender_id="123456789", mid="m
             "messaging": [{
                 "sender": {"id": sender_id},
                 "recipient": {"id": ig_account_id},
-                "timestamp": 1712345678,
+                "timestamp": int(time.time() * 1000),
                 "message": {"mid": mid, "text": text},
             }],
         }],

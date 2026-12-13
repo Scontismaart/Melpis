@@ -256,7 +256,7 @@ SYSTEM_SCOPE_SQL_FINGERPRINTS: dict[tuple[str, str], str] = {
     ("src/core/retention_job.py::_retention_policies", "672e839eec8bb38ab3c9c981b8e7aff866b18b10f656c5140476015fd979ed86"):
         "reviewed fixed-category policy inventory including C24 metadata only; no content/credentials; every mutation revalidates the exact tenant policy under its fence",
     ("src/core/calendar/repository.py::claim", "ca49781fa9e8cc26c388a66f2dbb7256dcd072bed1493150c5c3255bd4693c5e"): "bounded global claim joins credentials by tenant and epoch, locks only queue rows; each downstream operation revalidates tenant/fence; wall-clock lease expiry",
-    ("src/core/db/repositories/message_repo.py::enqueue_ready_booking_confirmations", "5639484c3963e6f369b37c9d105964bc2155a57dbdc5de2ab8a98e162e1e85ee"): "bounded claim requires same-tenant outbound and confirmed exact booking revision; optional inbound is only absent for explicit staff confirmation",
+    ("src/core/db/repositories/message_repo.py::enqueue_ready_booking_confirmations", "6be60e15d56210274c992875da6f503c4228ba8bc1a4543f40bd53a32d474bfe"): "bounded claim requires same-tenant outbound and confirmed exact booking revision; optional inbound is only absent for explicit staff confirmation",
     ("src/core/db/repositories/message_repo.py::enqueue_ready_booking_confirmations", "810f12dd6ee94b01cec490aa87e2061c03e8912f033fc178d29326a7e20b4330"): "attempt insertion uses only the outbound message id from the locked, tenant-consistent outbox row",
     ("src/core/db/repositories/message_repo.py::enqueue_ready_booking_confirmations", "10033a45b8df8fa6c14cc2fcd746e5cf6d6c2e7da8bcbd5d8d90e31d0bdca9b4"): "outbox status update uses only the id selected and locked by the same transaction",
     ("src/core/db/quota_provenance.py::require_quota_trust_epoch", "6ca4c3cfbc19d39d2db05a3d9ece55d1391817dfdf370d18a81fc4860bb2c4df"): "exact read-only marker UUID, NULL organization, protocol event type and zero quantity; every other SQL literal remains checked",
@@ -270,8 +270,8 @@ SYSTEM_SCOPE_SQL_FINGERPRINTS: dict[tuple[str, str], str] = {
     ("src/core/db/repositories/organization_repo.py::get_org_by_phone_number_id", "b92af521898b894d1bd12f9675852502de316ca4377020173b8bbd3da20acfe2"): "pre-auth tenant resolution by provider phone-number identity",
     ("src/core/db/repositories/organization_repo.py::get_org_by_waba_id", "5ae1bafbb425db6399573777d3f9fbe9d1d49e98a9c52bdc850265e2a22baf2c"): "pre-auth tenant resolution by provider WABA identity",
     ("src/core/db/repositories/organization_repo.py::get_orgs_by_waba_id", "08dbcdc809f291ac5696cc84a315bac35613a455368122b65dee1c939bc1ba28"): "pre-auth webhook fan-out by provider WABA identity",
-    ("src/core/db/repositories/message_repo.py::claim_inbound_messages", "4568dfab7495caee116ce882890de8cf2df5ffc5550a1c32243fb21790e46e8e"): "trusted worker atomically claims the global inbound queue",
-    ("src/core/db/repositories/message_repo.py::claim_delivery_attempts", "a4e36173608f1673980cbc9361e85a122926e74faf7af0d6156e00aa4f2b66ab"): "trusted worker claims global retry queue rows joined to their message parent while locking attempts only",
+    ("src/core/db/repositories/message_repo.py::claim_inbound_messages", "1becdf08b04530a06a4b20d8796a924238afd160d36ad4861ea140ed68f73e0d"): "trusted worker atomically claims the global inbound queue",
+    ("src/core/db/repositories/message_repo.py::claim_delivery_attempts", "7cba3f3b259e4a62a831b6966176eda2fdefbbbf3a1a89ed3b654a0ffedab83b"): "trusted worker claims global retry queue rows joined to their message parent while locking attempts only",
     ("src/core/db/repositories/message_repo.py::claim_delivery_attempts", "8dfb5b50fd1234602121c89eac6b7a96ff310337c003ebb4370d3f5467af8106"): "trusted worker marks only claimed parent-linked retry rows processing",
     ("src/core/db/repositories/message_repo.py::insert_delivery_attempt", "593d164bc0fccb22f10f2238498a116694b38711823c590a17cf2985871d23ed"): "retry insertion selects its message foreign-key from the parent table",
     ("src/core/db/repositories/message_repo.py::update_delivery_attempt", "cdaf5d2595ada923b5b306edc8e56630a4741e3fd1e4cc60dffafd7dda8f99ad"): "retry update joins the referenced message parent and returns only attempt columns",
@@ -286,7 +286,7 @@ SYSTEM_SCOPE_SQL_FINGERPRINTS: dict[tuple[str, str], str] = {
     ("src/core/db/repositories/external_booking_repo.py::get_pending_syncs", "9b988cf8f99ec81ab4e543af18360472580a62649a13a6091c609782c42d3369"): "trusted reconciliation worker claims pending syncs across organizations",
     ("src/integrations/airtable/repository.py::get_subscription_by_webhook_id", "9fac9734a127f4f89d521c91c873754428a637b920dadc9d6a31b1e80088593f"): "pre-auth webhook resolution by provider-unique webhook id",
     ("src/integrations/airtable/repository.py::reap_stale_processing", "265bbdcffdcb619cfce2a4e967685582dc50fd8f46e197af27173912d1d6da71"): "trusted Airtable worker locks bounded stale claims; UPDATE correlates selected id and organization_id",
-    ("src/core/db/repositories/webhook_inbox_repo.py::claim", "a72d6bfaa56e4423b4aa169cae408e790ae480c58dc5c0d1128e28908faeb2b1"): "trusted worker claims the durable Meta inbox globally with SKIP LOCKED",
+    ("src/core/db/repositories/webhook_inbox_repo.py::claim", "42d8fc6bdce6b24df5ce3a682decb06635a63aa6df25b33a65805ad73157cef1"): "trusted worker claims the durable Meta inbox globally with SKIP LOCKED",
 }
 ALLOWLISTED_SQL_FINGERPRINTS.update({
     ("src/core/gdpr/independent_tip.py::initialize", "02f968861007c0f4b57bb1fd9a248386df734d8f0fd4d94533bc3bef0ac68e62"): "operator-only SQLite authority schema, never executed against PostgreSQL",

@@ -8,6 +8,7 @@ import uuid
 from fastapi import APIRouter, Request, Response, HTTPException, Query
 from src.whatsapp.config import AppConfig
 from src.whatsapp.models import IngoingWebhook
+from src.core.channels.inbound.meta_freshness import restrictive_template, whatsapp_fragments
 from src.whatsapp.idempotency import dedup_check
 from src.core.channels.inbound.meta_security import MetaWebhookSecurity
 from src.core.db.repositories.webhook_inbox_repo import WebhookInboxRepository
@@ -81,6 +82,8 @@ def create_router(app_config: AppConfig = None, repo = None, security: MetaWebho
                 value = change.value
                 if change.field == "message_template_status_update":
                     for org in await active_repo.get_orgs_by_waba_id(entry.id) or []:
+                        if not restrictive_template(value, org["organization_id"], trace_id):
+                            continue
                         await inbox.enqueue(org["organization_id"], "whatsapp_template", {
                             "object": webhook.object,
                             "entry": [{"id": entry.id, "changes": [change.model_dump(by_alias=True, exclude_none=True)]}],
@@ -99,6 +102,9 @@ def create_router(app_config: AppConfig = None, repo = None, security: MetaWebho
                     logger.warning("Unknown phone_number_id: %s", pid)
                     continue
                 org_id = org_data["organization_id"]
+
+                if not await whatsapp_fragments(active_repo, org_id, value, trace_id):
+                    continue
 
                 # Minimize positively identified medical input before durable inbox storage.
                 from src.core.bookings.privacy_boundary import inbound_classification_status, minimize_whatsapp_change

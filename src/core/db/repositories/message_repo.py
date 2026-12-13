@@ -3,6 +3,7 @@ import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 
+from src.core.channels.inbound.meta_freshness import resume_after
 from src.core.db.scoping import TenantScopedRepository, system_scope
 
 STATUS_RANK = {
@@ -163,9 +164,10 @@ class MessageRepository(TenantScopedRepository):
                 UPDATE messages SET status = 'sending_ambiguous', updated_at = NOW()
                 WHERE id = $1 AND organization_id = $2::uuid
                   AND direction = 'outbound' AND status IN ('queued', 'failed')
+                  AND ($3::bigint IS NULL OR created_at >= to_timestamp($3::bigint + 1))
                   AND wam_id IS NULL AND deleted_at IS NULL
                 RETURNING *
-            """, message_id, organization_id)
+            """, message_id, organization_id, resume_after())
             return dict(row) if row else None
 
     @system_scope("worker queue: claim globale SKIP LOCKED, solo background job fidati")
@@ -179,6 +181,7 @@ class MessageRepository(TenantScopedRepository):
                         SELECT id FROM messages
                         WHERE direction = 'inbound' AND status = 'received_pending_ai'
                         AND deleted_at IS NULL AND replied_at IS NULL
+                        AND ($2::bigint IS NULL OR created_at >= to_timestamp($2::bigint + 1))
                         ORDER BY created_at
                         LIMIT $1
                         FOR UPDATE SKIP LOCKED
@@ -186,7 +189,7 @@ class MessageRepository(TenantScopedRepository):
                     RETURNING *,
                         (SELECT c.canale FROM conversations c
                          WHERE c.id = messages.conversation_id) AS canale
-                """, limit)
+                """, limit, resume_after())
                 return [dict(r) for r in rows]
 
     async def claim_message_and_check_quota(self, msg_id: str, org_id: str) -> dict:
@@ -205,8 +208,9 @@ class MessageRepository(TenantScopedRepository):
                     """SELECT id, direction, status, billed_at, ai_reply_cache, sent_at, replied_at,
                               quota_exceeded_at, processing_at, deleted_at
                          FROM messages
-                        WHERE id=$1::uuid AND organization_id=$2::uuid FOR UPDATE""",
-                    msg_id, org_id,
+                        WHERE id=$1::uuid AND organization_id=$2::uuid
+                          AND ($3::bigint IS NULL OR created_at >= to_timestamp($3::bigint + 1)) FOR UPDATE""",
+                    msg_id, org_id, resume_after(),
                 )
                 if not row or row["deleted_at"] is not None:
                     return {"status": "not_found"}
@@ -271,10 +275,11 @@ class MessageRepository(TenantScopedRepository):
                     FROM message_delivery_attempts a
                     JOIN messages m ON m.id = a.message_id
                     WHERE a.status = 'pending' AND a.next_retry_at <= NOW()
+                      AND ($2::bigint IS NULL OR m.created_at >= to_timestamp($2::bigint + 1))
                     ORDER BY a.next_retry_at
                     LIMIT $1
                     FOR UPDATE OF a SKIP LOCKED
-                """, limit)
+                """, limit, resume_after())
                 if rows:
                     ids = [r["id"] for r in rows]
                     await conn.execute("""
@@ -322,10 +327,11 @@ class MessageRepository(TenantScopedRepository):
                       AND b.stato='confermata'
                       AND b.calendar_revision=o.booking_revision
                       AND outbound.status='queued'
+                      AND ($2::bigint IS NULL OR outbound.created_at >= to_timestamp($2::bigint + 1))
                       AND {visible}
                     ORDER BY o.created_at LIMIT $1
                     FOR UPDATE OF o SKIP LOCKED
-                """, limit)
+                """, limit, resume_after())
                 for row in rows:
                     await conn.execute("""
                         INSERT INTO message_delivery_attempts
