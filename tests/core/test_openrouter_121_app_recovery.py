@@ -6,11 +6,13 @@ CrewAI, authorization, A04/A03 and recovery run with an offline provider.
 
 import asyncio
 import json
+import runpy
 import time
 import uuid
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
+from pathlib import Path
 
 import httpx
 import jwt
@@ -33,9 +35,11 @@ _NULL_AUX = (
     "native_tokens_completion_images", "num_fetches", "num_input_audio_prompt",
     "num_media_prompt", "num_search_results",
 )
-_INVALID_HISTORY = {"renew_worker", "renew_prior", "renew_marker"}
+_INVALID_HISTORY = {"renew_worker", "renew_prior", "renew_marker", "renew_next_foreign"}
+_NEXT = ("renew_next", "renew_next_foreign", "renew_next_rejected", "renew_next_chat")
+_SUCCESS = {"recover", "concurrent", "renew", "renew_next"}
 _RENEWALS = (
-    "renew", "renew_404", "renew_price", "renew_chat_cost", "renew_cache", "renew_extra",
+    *_NEXT, "renew_cancel", "renew_multi", "renew", "renew_404", "renew_price", "renew_chat_cost", "renew_cache", "renew_extra",
     "renew_missing", "renew_tier", "renew_rollback", "renew_worker", "renew_prior", "renew_marker",
 )
 
@@ -113,7 +117,7 @@ async def _fixture_expired_second_claim(pool, org_id, attempt_id, scenario):
          *("eu-" + case.replace("_", "-") for case in _RENEWALS)],
 )
 async def test_openrouter_recovery_through_authenticated_simulator(
-    pg_pool, repo, sample_org, other_org, monkeypatch, paid, scenario,
+    pg_pool, repo, sample_org, other_org, monkeypatch, paid, scenario, tmp_path,
 ):
     from src.api.routes import simulator
     from src.core import provider_accounting
@@ -195,8 +199,8 @@ async def test_openrouter_recovery_through_authenticated_simulator(
     provider_host = "eu.openrouter.ai" if paid else "openrouter.ai"
     data_region = "europe" if paid else "global"
     renewal = scenario in _RENEWALS
-    reported_cost = 0.0000047 if scenario in ("renew_price", "renew_chat_cost") else 0.0000046 if paid else 0
-    recovered_cost = {"over_budget": 0.002501, "zero_cost": 0, "renew_chat_cost": 0.0000046}.get(
+    reported_cost = 0.0000047 if scenario in ("renew_price", "renew_chat_cost", "renew_next_chat") else 0.0000046 if paid else 0
+    recovered_cost = {"over_budget": 0.002501, "zero_cost": 0, "renew_chat_cost": 0.0000046, "renew_next_chat": 0.0000046}.get(
         scenario, reported_cost,
     )
     prices = {
@@ -250,6 +254,13 @@ async def test_openrouter_recovery_through_authenticated_simulator(
                 recovery_requests.append(request.url.params.get("id"))
                 assert recovery_requests == [_GENERATION_ID] * len(recovery_requests)
                 assert len(recovery_requests) <= (2 if renewal else 1)
+                if scenario == "renew_cancel" and len(recovery_requests) == 2:
+                    class Interrupted(httpx.AsyncByteStream):
+                        async def __aiter__(self):
+                            yield b'{"private":"private@example.test"'
+                            raise asyncio.CancelledError
+
+                    return httpx.Response(200, stream=Interrupted())
                 if scenario == "renew_404" and len(recovery_requests) == 2:
                     return _wire_response({"error": {"code": 404}}, status=404)
                 if scenario == "http_400":
@@ -285,9 +296,20 @@ async def test_openrouter_recovery_through_authenticated_simulator(
                     receipt.update(dict.fromkeys(_NULL_AUX))
                     receipt.update(cache_discount=None, web_search_engine=None)
                     receipt.update({
+                        "renew_next": {"upstream_inference_cost": 0.000001, "latency": None,
+                                       "upstream_inference_prompt_cost": 0.00000179,
+                                       "upstream_inference_completions_cost": 0.00000281},
+                        "renew_next_chat": {"upstream_inference_cost": 0.000001, "latency": None},
+                        "renew_next_rejected": {"upstream_inference_cost": 0.000001,
+                                                "upstream_inference_request_cost": 0.000001},
                         "renew_extra": {"num_fetches": 1}, "renew_cache": {"native_tokens_cached": None},
                         "renew_tier": {"service_tier": "priority"},
                     }.get(scenario, {}))
+                    if scenario == "renew_multi":
+                        receipt.update(upstream_inference_cost=0.000001,
+                                       upstream_inference_request_cost=0.000002,
+                                       billed_duration_ms=15, latency="private@example.test",
+                                       unknown_field="sensitive content")
                     if scenario == "renew_missing":
                         del receipt["num_media_prompt"]
                 return _wire_response({"data": receipt})
@@ -502,6 +524,31 @@ async def test_openrouter_recovery_through_authenticated_simulator(
                 app.state.openrouter_paid_test = scope
                 assert (await client.post(recovery_url, headers=bearer("aal2"))).status_code == 409
             await _fixture_expired_second_claim(pg_pool, org_id, prior["id"], scenario)
+            previous_epoch = 3
+            if scenario in _NEXT:
+                # The isolated fixture has a consumed, expired claim. No real grant is created.
+                previous_epoch = 4
+                parent = uuid.uuid4()
+                await pg_pool.execute(
+                    """INSERT INTO provider_attempt_evidence
+                       (id,organization_id,attempt_id,worker_id,lease_epoch,event_type,details)
+                       VALUES ($1,$2,$3,$4,4,'recovery_claimed',$5::jsonb)""",
+                    uuid.uuid4(), org_id, prior["id"], parent,
+                    json.dumps({"prior_epoch": 3, "receipt_policy": "text-cost-v1", "recovery_only": True,
+                                "generation_id": "gen-other" if scenario == "renew_next_foreign" else _GENERATION_ID}),
+                )
+                await pg_pool.execute(
+                    """UPDATE provider_attempt_runtime SET worker_id=$3, lease_epoch=4
+                       WHERE organization_id=$1 AND attempt_id=$2""", org_id, prior["id"], parent,
+                )
+                with pytest.raises(RuntimeError):
+                    replace(permit, recovery_parent=parent)
+                with pytest.raises(RuntimeError):
+                    replace(permit, receipt_policy="text-cost-v2")
+                for denied_scope in (permit, replace(permit, recovery_parent=uuid.uuid4(), receipt_policy="text-cost-v2")):
+                    app.state.openrouter_paid_test = denied_scope
+                    assert (await client.post(recovery_url, headers=bearer("aal2"))).status_code == 409
+                permit = replace(permit, recovery_parent=parent, receipt_policy="text-cost-v2")
             for scope in (contract, old_permit, replace(permit, recovery_only=(prior["id"], "gen-wrong")),
                           replace(permit, recovery_only=(uuid.uuid4(), _GENERATION_ID)),
                           replace(permit, api_key="fixture-openrouter-key-rotated")):
@@ -510,28 +557,82 @@ async def test_openrouter_recovery_through_authenticated_simulator(
             app.state.openrouter_paid_test = permit
             assert (await client.post(recovery_url, headers=bearer("aal1"))).status_code == 403
             assert recovery_requests == [_GENERATION_ID]
-            recovered = await client.post(recovery_url, headers=bearer("aal2"))
+            runner = Path(__file__).resolve().parents[2] / "scripts" / "openrouter_121_experiment.py"
+            runner_api = runpy.run_path(str(runner))
+            recover_with_checkpoint = runner_api["recover_with_checkpoint"]
+
+            if scenario == "renew_cancel":
+                recovered = None
+                with pytest.raises(asyncio.CancelledError):
+                    await recover_with_checkpoint(app, prior["id"], bearer("aal2"), tmp_path)
+            else:
+                recovered = await recover_with_checkpoint(app, prior["id"], bearer("aal2"), tmp_path)
+            saved = (tmp_path / "recovery-diagnostic.json").read_text(encoding="utf-8")
+            checkpoint = json.loads(saved)
+            assert checkpoint["http"] == (recovered.status_code if recovered is not None else None)
+            assert checkpoint["readback"] == "pending"
+            assert checkpoint["lookup"] == permit.lookup_diagnostics
+            assert not any(value in saved for value in (
+                "private@example.test", "sensitive content", "unknown_field", _GENERATION_ID,
+                _PAID_API_KEY, _REQUEST_ID, str(prior["id"]), str(org_id), str(auth_user_id), workspace_id,
+            ))
+            with pytest.raises(FileExistsError):
+                await recover_with_checkpoint(app, prior["id"], bearer("aal2"), tmp_path)
             if scenario in _INVALID_HISTORY:
                 assert recovered.status_code == 409
-                assert (await _ledger(pg_pool, org_id))[0]["lease_epoch"] == 3
+                assert (await _ledger(pg_pool, org_id))[0]["lease_epoch"] == previous_epoch
             else:
-                assert (await _ledger(pg_pool, org_id))[0]["lease_epoch"] == 4
-                if scenario != "renew":
+                assert (await _ledger(pg_pool, org_id))[0]["lease_epoch"] == previous_epoch + 1
+                if scenario not in _SUCCESS:
                     # A failed lookup or audit consumes the entire authorization.
                     await pg_pool.execute(
                         """UPDATE provider_attempt_runtime SET lease_expires_at=now()-interval '1 second'
                            WHERE organization_id=$1 AND attempt_id=$2""", org_id, prior["id"],
                     )
                     assert (await client.post(recovery_url, headers=bearer("aal2"))).status_code == 409
-                    assert (await _ledger(pg_pool, org_id))[0]["lease_epoch"] == 4
+                    assert (await _ledger(pg_pool, org_id))[0]["lease_epoch"] == previous_epoch + 1
             assert recovery_requests == [_GENERATION_ID] * (1 if scenario in _INVALID_HISTORY else 2)
+            trace = permit.lookup_diagnostics
+            assert "private@example.test" not in json.dumps(trace)
+            assert "sensitive content" not in json.dumps(trace)
+            if recovered is not None:
+                assert "stage" not in recovered.json() and "reason" not in recovered.json()
+            if scenario == "renew_cancel":
+                assert trace["stage"] == "lookup" and trace["reason"] == "cancelled"
+                assert trace["cancelled"] and trace["statuses"] == [200]
+            elif scenario in _INVALID_HISTORY:
+                assert trace["stage"] == "claim" and trace["reason"] == "renewal_history"
+            elif scenario in _SUCCESS:
+                assert trace["stage"] == "committed" and trace["transaction"] == "committed"
+                assert trace["chat_cost_matches"] and "reason" not in trace
+            elif scenario == "renew_404":
+                assert trace["stage"] == "lookup" and trace["reason"] == "http_not_found"
+            elif scenario in {"renew_chat_cost", "renew_next_chat", "renew_rollback"}:
+                assert trace["receipt_verified"] and trace["stage"] == "finalize"
+                if scenario == "renew_rollback":
+                    assert trace["reason"] == "audit_exception" and trace["transaction"] == "unconfirmed"
+                else:
+                    assert trace["reason"] == "cost_observation_mismatch" and not trace["chat_cost_matches"]
+            else:
+                assert trace["stage"] == "verify" and trace["reason"] == trace["failures"][0]
+                if scenario == "renew_next_rejected":
+                    assert trace["reason"] == "upstream_inference_request_cost_nonzero"
+                    assert trace["receipt_notes"] == ["upstream_inference_cost_nonzero"]
+                if scenario == "renew_multi":
+                    assert trace["tariff_matches"] and trace["chat_cost_matches"]
+                    assert set(trace["failures"]) == {
+                        "upstream_inference_cost_nonzero", "upstream_inference_request_cost_nonzero",
+                        "billed_duration_ms_nonzero", "latency_invalid",
+                    }
+                    assert trace["fields"]["upstream_inference_cost"] == "positive"
+                    assert trace["fields"]["latency"] == "string"
         after, quota_after, org_after = await _ledger(pg_pool, org_id)
         assert after["id"] == prior["id"] and after["generation_id"] == _GENERATION_ID
         evidence = json.loads(after["metadata"])
         assert quota_after == quota
         assert evidence[route_key] == prior_metadata[route_key]
         assert org_after["messages_used_this_period"] == 7
-        if scenario in {"recover", "concurrent", "renew"}:
+        if scenario in _SUCCESS:
             assert recovered.status_code == 200, recovered.text
             assert recovered.json() == {"state": "verified", "provider": "openrouter"}
             assert after["dispatch_state"] == "verified" and after["lease_epoch"] > prior["lease_epoch"]
@@ -553,14 +654,21 @@ async def test_openrouter_recovery_through_authenticated_simulator(
                         org_id, prior["id"],
                     ))
                     for proof in (audit, evidence):
-                        assert proof["receipt_policy"] == "text-cost-v1"
+                        assert proof["receipt_policy"] == permit.receipt_policy
+                        if scenario == "renew_next":
+                            assert proof["latency_ms"] is None
+                            assert proof["receipt_notes"] == [
+                                "upstream_inference_cost_nonzero", "upstream_inference_prompt_cost_mismatch",
+                                "upstream_inference_completions_cost_mismatch", "latency_unreported",
+                            ]
+                            assert proof["receipt_notes"] == runner_api["receipt_evidence"](evidence, "verified")["receipt_notes"]
                         assert proof["service_tier"] is None and proof["tier_source"] == "unreported"
                         assert sorted(proof["unreported_counters"]) == sorted(_NULL_AUX)
                     assert all(permit.lookup_diagnostics[key] is True for key in (
                         "generation_matches", "attempt_matches", "workspace_matches", "tariff_matches",
                         "receipt_verified",
                     ))
-                    assert audit["lease_epoch"] == 4
+                    assert audit["lease_epoch"] == previous_epoch + 1
                     assert audit["generation_id"] == _GENERATION_ID
                     assert audit["endpoint_id"] == route["endpoint_id"]
                 else:
@@ -571,9 +679,10 @@ async def test_openrouter_recovery_through_authenticated_simulator(
                 new_generation = await submit_message()
                 assert new_generation.status_code == 502, new_generation.text
         else:
-            assert recovered.status_code in {403, 409, 503}, recovered.text
+            if scenario != "renew_cancel":
+                assert recovered.status_code in {403, 409, 503}, recovered.text
             assert after["dispatch_state"] == "uncertain" and evidence["accounting_status"] == "unresolved"
-            if scenario in {"over_budget", "zero_cost", "renew_chat_cost"}:
+            if scenario in {"over_budget", "zero_cost", "renew_chat_cost", "renew_next_chat"}:
                 assert Decimal(evidence["provider_cost_usd"]) == Decimal(str(recovered_cost))
                 assert evidence["provider_cost_conflict"] is True
             else:
@@ -594,4 +703,4 @@ async def test_openrouter_recovery_through_authenticated_simulator(
         """SELECT count(*) FROM audit_log
             WHERE organization_id=$1 AND target_id=$2 AND action='provider_attempt.reconciled'""",
         org_id, prior["id"],
-    ) == (1 if scenario in {"recover", "concurrent", "renew"} else 0)
+    ) == (1 if scenario in _SUCCESS else 0)

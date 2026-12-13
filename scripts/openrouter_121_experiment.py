@@ -234,13 +234,19 @@ def receipt_evidence(metadata, dispatch_state):
     reported = (metadata.get("tier_source") in ("chat", "generation")
                 and metadata.get("service_tier") == "default")
     if "receipt_policy" in metadata:
-        from src.core.provider_recovery import TEXT_NULLABLE_COUNTERS
+        from src.core.provider_recovery import RECEIPT_NOTES, TEXT_NULLABLE_COUNTERS
 
         counters = metadata.get("unreported_counters")
-        if (metadata["receipt_policy"] != "text-cost-v1" or type(counters) is not list
+        if metadata["receipt_policy"] == "text-cost-v2":
+            notes = metadata.get("receipt_notes")
+            if (type(notes) is not list or notes != [name for name in RECEIPT_NOTES if name in notes]
+                    or ("latency_unreported" in notes) != (metadata.get("latency_ms") is None)):
+                raise ExperimentError("Note della ricevuta incoerenti")
+            evidence.update(receipt_notes=notes, latency_ms=metadata["latency_ms"])
+        if (metadata["receipt_policy"] not in ("text-cost-v1", "text-cost-v2") or type(counters) is not list
                 or counters != [name for name in TEXT_NULLABLE_COUNTERS if name in counters]):
             raise ExperimentError("Prova tariffaria incoerente")
-        evidence.update(receipt_policy="text-cost-v1", unreported_counters=counters)
+        evidence.update(receipt_policy=metadata["receipt_policy"], unreported_counters=counters)
         reported = reported or (metadata.get("tier_source") == "unreported"
                                 and "service_tier" in metadata and metadata["service_tier"] is None
                                 and metadata.get("chat_service_tier") is None)
@@ -292,6 +298,31 @@ async def final_evidence(pool, organization, attempt):
             "completion_tokens", "total_tokens", "native_tokens_reasoning",
         ) if key in metadata},
     }
+
+
+async def recover_with_checkpoint(app, attempt_id, headers, directory):
+    """Call only the in-process recovery endpoint. Preserve diagnostics before DB readback."""
+    import httpx
+
+    permit = app.state.openrouter_paid_test
+    permit.assert_test_process()
+    target = directory / "recovery-diagnostic.json"
+    # Exclusive creation before any lookup. Never reopen an existing run after interruption.
+    with os.fdopen(os.open(target, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "w", encoding="utf-8") as file:
+        reply = None
+        try:
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app, raise_app_exceptions=False), base_url="http://test",
+            ) as client:
+                path = f"/api/billing/provider-attempts/{UUID(str(attempt_id))}/recover"
+                reply = await client.post(path, headers=headers)
+            return reply
+        finally:
+            # Server-only trace populated by a fixed vocabulary. No request, response or identifiers.
+            json.dump({"version": 1, "http": reply.status_code if reply is not None else None,
+                       "lookup": permit.lookup_diagnostics, "readback": "pending"}, file, allow_nan=False)
+            file.flush()
+            os.fsync(file.fileno())
 
 
 async def experiment(context, provider_organization, workspace, run_id, key, report, *, private_key, kid):
@@ -387,7 +418,9 @@ async def experiment(context, provider_organization, workspace, run_id, key, rep
                     raise ExperimentError("Scadenza lease inattesa")
                 await asyncio.sleep(wait + 0.1)
                 recovery = f"/api/billing/provider-attempts/{before['id']}/recover"
-                first = await client.post(recovery, headers=bearer())
+                first = await recover_with_checkpoint(
+                    app, before["id"], bearer(), state_directory() / run_id.hex,
+                )
                 report["recovery_status"] = first.status_code
                 after = await attempt_state(pool, organization)
                 evidence = await final_evidence(pool, organization, after)

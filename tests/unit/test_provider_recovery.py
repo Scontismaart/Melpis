@@ -731,4 +731,281 @@ async def test_single_lookup_does_not_retry_even_on_404(monkeypatch):
             diagnostics=diagnostics, single_get=True,
         )
     assert len(_Client.calls) == 1
-    assert diagnostics == {"statuses": [404]}
+    assert diagnostics == {"statuses": [404], "stage": "lookup", "reason": "http_not_found",
+                           "failures": ["http_not_found"]}
+
+
+def _verify_rejected(payload, options, reason, **kwargs):
+    diagnostics = {}
+    with pytest.raises(recovery.ProviderReconciliationUnavailable) as failure:
+        recovery.verify_openrouter_generation(payload, **options, diagnostics=diagnostics, **kwargs)
+    assert diagnostics["stage"] == "verify" and diagnostics["reason"] == reason
+    assert diagnostics["failures"][0] == reason
+    assert "private-marker" not in repr(diagnostics) + str(failure.value)
+    return diagnostics
+
+
+@pytest.mark.parametrize(("wire", "reason"), [
+    (b"", "body_empty"), pytest.param(b"x" * (recovery._MAX_BODY + 1), "body_oversized", id="oversized"),
+    (b'{"private-marker":', "json_malformed"), (b'{"x":NaN}', "json_nonfinite"),
+    (b'{"private-marker":1,"private-marker":0}', "json_duplicate_key"),
+    (b'{"data":"\xff"}', "json_encoding"), pytest.param(b"[[[", "json_malformed", id="incomplete-array"),
+    (b'{"data":1e999999999999999999999}', "json_number_invalid"),
+    (b"[]", "envelope_invalid"), (b'{"data":null}', "data_invalid"),
+])
+def test_verify_parse_rejections_are_static(paid_receipt, wire, reason):
+    _, options = paid_receipt
+    assert _verify_rejected(wire, options, reason)["failures"] == [reason]
+
+
+def test_parser_recursion_error_has_its_own_diagnostic(paid_receipt, monkeypatch):
+    _, options = paid_receipt
+
+    def depth_exceeded(*args, **kwargs):
+        raise RecursionError("private-marker")
+
+    monkeypatch.setattr(recovery.json, "loads", depth_exceeded)
+    _verify_rejected(b"{}", options, "json_depth")
+
+
+def test_deep_truncated_input_always_fails_closed(paid_receipt):
+    # Depending on interpreter limits the decoder reaches EOF or its depth limit first.
+    _, options = paid_receipt
+    trace = {}
+    with pytest.raises(recovery.ProviderReconciliationUnavailable):
+        recovery.verify_openrouter_generation(b"[" * 5000, **options, diagnostics=trace)
+    assert trace["stage"] == "verify" and trace["reason"] in {"json_depth", "json_malformed"}
+    assert trace["failures"] == [trace["reason"]]
+
+
+@pytest.mark.parametrize(("field", "value", "reason"), [
+    ("total_cost", "private-marker", "total_cost_invalid"),
+    ("external_user", "private-marker", "external_user_mismatch"),
+    ("request_id", "private-marker", "request_id_mismatch"),
+    ("created_at", "private-marker", "created_at_invalid"),
+    ("created_at", "2026-12-05", "created_at_timezone"),
+    ("created_at", "2022-01-01T10:00:00+00:00", "created_at_mismatch"),
+    ("id", "private-marker", "generation_id_mismatch"),
+    ("model", "private-marker", "generation_model_mismatch"),
+    ("provider_name", "private-marker", "generation_provider_mismatch"),
+    ("is_byok", True, "generation_byok"), ("endpoint_tag", "private-marker", "endpoint_tag_mismatch"),
+    ("data_region", "private-marker", "paid_data_region"),
+    ("cancelled", True, "cancelled_not_false"), ("streamed", None, "streamed_not_false"),
+    ("response_cache_source_id", "private-marker", "response_cache_present"),
+    ("workspace_id", "private-marker", "workspace_mismatch"),
+    ("service_tier", "private-marker", "generation_tier_conflict"),
+    ("native_tokens_total", 15, "native_tokens_total_mismatch"),
+    ("native_tokens_prompt", False, "native_tokens_prompt_invalid"),
+    ("native_tokens_completion", None, "native_tokens_completion_invalid"),
+    ("native_tokens_reasoning", True, "reasoning_invalid"), ("native_tokens_reasoning", 5, "reasoning_range"),
+    ("native_tokens_cached", False, "native_tokens_cached_invalid"),
+    ("native_tokens_cached", 1, "native_tokens_cached_nonzero"),
+    ("latency", None, "latency_invalid"), ("num_fetches", 2, "num_fetches_nonzero"),
+    ("cache_discount", 1, "cache_discount_nonzero"),
+    ("billed_duration_ms", 1, "billed_duration_ms_nonzero"),
+    ("preset_id", "private-marker", "preset_present"),
+    ("web_search_engine", "private-marker", "web_search_engine_present"),
+    ("upstream_inference_cost", 1, "upstream_inference_cost_nonzero"),
+    ("upstream_inference_cost", "private-marker", "upstream_inference_cost_invalid"),
+    ("upstream_inference_request_cost", 1, "upstream_inference_request_cost_nonzero"),
+    ("upstream_inference_prompt_cost", 0, "upstream_inference_prompt_cost_mismatch"),
+    ("upstream_inference_completions_cost", 0, "upstream_inference_completions_cost_mismatch"),
+    ("usage", 0, "usage_mismatch"), ("usage", False, "usage_invalid"),
+    ("provider_responses", None, "provider_responses_invalid"),
+    ("provider_responses", [], "provider_responses_count"),
+    ("provider_responses", [False], "provider_attempt_invalid"),
+])
+def test_rejection_identifies_individual_field(experimental_receipt, field, value, reason):
+    data, options = experimental_receipt
+    data[field] = value
+    _verify_rejected({"data": data}, options, reason, text_cost=True)
+
+
+@pytest.mark.parametrize(("field", "value", "reason"), [
+    ("error", "private-marker", "provider_attempt_error"),
+    ("status", 400, "provider_attempt_status"), ("endpoint_id", "private-marker", "provider_attempt_endpoint"),
+    ("provider_name", "private-marker", "provider_attempt_name"), ("is_byok", True, "provider_attempt_byok"),
+    ("model_permaslug", "private-marker", "provider_attempt_model"),
+    ("routed_service_tier", "private-marker", "provider_attempt_routed_tier"),
+    ("id", "private-marker", "provider_attempt_upstream_id"),
+])
+def test_rejection_identifies_attempt_field(experimental_receipt, field, value, reason):
+    data, options = experimental_receipt
+    data["provider_responses"][0][field] = value
+    _verify_rejected({"data": data}, options, reason, text_cost=True)
+
+
+def test_one_pass_diagnostics_exact_amount_and_independent_failures(experimental_receipt):
+    data, options = experimental_receipt
+    data.update(total_cost=Decimal("0.0000046000000000000000000000000001"),
+                upstream_inference_cost=Decimal("0.000000000000001"), native_tokens_cached=1,
+                service_tier=None, workspace_id="private-marker", latency=None)
+    data["private-marker"] = "private-marker"
+    data["provider_responses"][0].update(is_byok=True, endpoint_id="private-marker")
+    del data["num_fetches"]
+    result = _verify_rejected({"data": data}, options, "text_tariff_mismatch", text_cost=True,
+                              observed_cost="0.0000046")
+    assert result["chat_cost_matches"] is False
+    assert result["generation_matches"] and result["attempt_matches"]
+    assert not result["workspace_matches"] and not result["tariff_matches"]
+    assert result["fields"]["service_tier"] == "null"
+    assert result["failures"] == [
+        "text_tariff_mismatch", "upstream_inference_cost_nonzero", "workspace_mismatch",
+        "provider_attempt_endpoint", "provider_attempt_byok", "native_tokens_cached_nonzero",
+        "num_fetches_missing", "latency_invalid",
+    ]
+
+
+def test_diagnostics_are_not_authority_and_do_not_leak_cost_or_ids(experimental_receipt):
+    data, options = experimental_receipt
+    trace = {"reason": "stale", "stage": "stale", "failures": ["stale"]}
+    data["private-marker"] = "private-marker"
+    evidence = recovery.verify_openrouter_generation({"data": data}, **options, text_cost=True,
+                                                    observed_cost="0.00000001", diagnostics=trace)
+    assert recovery.is_verified_openrouter_generation(evidence)
+    assert trace["chat_cost_matches"] is False
+    assert not {"reason", "stage", "failures"}.intersection(trace)
+    for marker in ("private-marker", data["external_user"], data["id"], "0.00000001", "0.00000460"):
+        assert marker not in repr(trace)
+
+
+def test_verifier_unexpected_failure_does_not_expose_exception(experimental_receipt, monkeypatch):
+    data, options = experimental_receipt
+
+    def unexpected(*_args):
+        raise RuntimeError("private-marker")
+
+    monkeypatch.setattr(recovery, "verified_paid_route", unexpected)
+    diagnostics = _verify_rejected({"data": data}, options, "verify_unexpected", text_cost=True)
+    assert diagnostics["location"][0] == "src.core.provider_recovery"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("response", "reason"), [
+    (_StreamingResponse(b"private-marker", status=401), "http_unauthorized"),
+    (_StreamingResponse(b"private-marker", status=429), "http_rate_limited"),
+    (_StreamingResponse(b"", headers={"content-encoding": "private-marker"}), "content_encoding_rejected"),
+    (_StreamingResponse(b"", headers={"content-length": "private-marker"}), "content_length_invalid"),
+    (_StreamingResponse(b"", headers={"content-length": "999999"}), "content_length_oversized"),
+    (_StreamingResponse(b"x" * (recovery._MAX_BODY + 1)), "response_oversized"),
+])
+async def test_lookup_rejection_no_private_values(monkeypatch, response, reason):
+    monkeypatch.setattr(recovery.httpx, "AsyncClient", _Client)
+    monkeypatch.setattr(_Client, "response_sequence", [response])
+    trace = {}
+    with pytest.raises(recovery.ProviderReconciliationUnavailable):
+        await recovery.fetch_openrouter_generation("synthetic-private-marker", "gen-test-paid-001", diagnostics=trace)
+    assert trace["stage"] == "lookup" and trace["reason"] == reason
+    assert "private-marker" not in repr(trace)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("error", "reason"), [
+    (recovery.httpx.ConnectError, "connection_failed"), (recovery.httpx.ReadError, "response_read_failed"),
+    (recovery.httpx.ReadTimeout, "read_timeout"), (recovery.httpx.ConnectTimeout, "connect_timeout"),
+    (recovery.httpx.ProtocolError, "protocol_error"), (TimeoutError, "lookup_deadline"),
+    (RuntimeError, "lookup_unexpected"),
+])
+async def test_transport_failure_label_is_static(monkeypatch, error, reason):
+    def fail(*_args, **_kwargs):
+        raise error("private-marker")
+
+    monkeypatch.setattr(recovery.httpx, "AsyncClient", fail)
+    trace = {}
+    with pytest.raises(recovery.ProviderReconciliationUnavailable) as failure:
+        await recovery.fetch_openrouter_generation("synthetic-private-marker", "gen-test-paid-001", diagnostics=trace)
+    assert trace["stage"] == "lookup" and trace["reason"] == reason
+    assert "private-marker" not in repr(trace) + str(failure.value)
+
+
+def test_cost_conflict_needs_matching_identity_and_lists_independent_failures(experimental_receipt):
+    data, options = experimental_receipt
+    data.update(total_cost=Decimal("0.02"), native_tokens_cached=1, latency=None)
+    trace = {}
+    with pytest.raises(recovery.OpenRouterCostConflict):
+        recovery.verify_openrouter_generation({"data": data}, **options, text_cost=True, diagnostics=trace)
+    assert trace["reason"] == "paid_cost_over_reserve"
+    assert {"text_tariff_mismatch", "native_tokens_cached_nonzero", "latency_invalid"} <= set(trace["failures"])
+    data["external_user"] = "foreign"
+    with pytest.raises(recovery.ProviderReconciliationUnavailable) as failure:
+        recovery.verify_openrouter_generation({"data": data}, **options, text_cost=True, diagnostics=trace)
+    assert not isinstance(failure.value, recovery.OpenRouterCostConflict)
+    assert trace["reason"] == "external_user_mismatch" and "paid_cost_over_reserve" in trace["failures"]
+
+
+def test_usage_validator_internal_failure_is_not_an_invalid_receipt(experimental_receipt, monkeypatch):
+    data, options = experimental_receipt
+
+    def fail(*_args):
+        raise RuntimeError("private-marker")
+
+    monkeypatch.setattr(recovery, "RawProviderUsage", fail)
+    _verify_rejected({"data": data}, options, "verify_unexpected", text_cost=True)
+
+
+@pytest.mark.asyncio
+async def test_commit_failure_after_refusal_keeps_both_diagnostics():
+    from types import SimpleNamespace
+
+    from src.core.db.repositories.billing_repo import _RecoveryDiagnostics
+
+    trace = {}
+    diagnostic = _RecoveryDiagnostics(SimpleNamespace(lookup_diagnostics=trace), "finalize")
+    with pytest.raises(RuntimeError):
+        async with diagnostic.watch():
+            async with diagnostic.body():
+                diagnostic.reject("cost_observation_mismatch")
+            raise RuntimeError("private-marker")
+    assert trace == {"stage": "finalize", "reason": "cost_observation_mismatch",
+                     "failure_step": "commit_exception", "transaction": "commit_unknown"}
+
+
+@pytest.mark.parametrize("omit_latency", [True, False])
+def test_reviewed_receipt_preserves_unknown_latency_and_component_notes(experimental_receipt, omit_latency):
+    data, options = experimental_receipt
+    data.update(upstream_inference_cost=Decimal("0.000002"), upstream_inference_prompt_cost=0,
+                upstream_inference_completions_cost=Decimal("0.00000279"), latency=None)
+    if omit_latency:
+        del data["latency"]
+    trace = {}
+    evidence = recovery.verify_openrouter_generation(
+        {"data": data}, **options, text_cost=True, reviewed_test=True,
+        observed_cost="0.0000046", diagnostics=trace,
+    )
+    assert evidence.receipt_policy == "text-cost-v2" and evidence.latency_ms is None
+    assert evidence.receipt_notes == recovery.RECEIPT_NOTES
+    assert evidence.provider_cost_usd == "0.00000460" and trace["chat_cost_matches"] and trace["tariff_matches"]
+    assert trace["fields"]["latency"] == ("missing" if omit_latency else "null")
+    with pytest.raises(recovery.ProviderReconciliationUnavailable):
+        recovery.verify_openrouter_generation({"data": data}, **options, text_cost=True)
+
+
+@pytest.mark.parametrize(("field", "value"), [
+    ("is_byok", True), ("is_byok", None), ("item_byok", True), ("item_byok", None),
+    ("upstream_inference_request_cost", Decimal("0.00000001")), ("billed_duration_ms", 1),
+    ("native_tokens_cached", 1), ("cache_discount", 1), ("num_fetches", 1),
+    ("usage", 0), ("total_cost", Decimal("0.00000461")), ("total_cost", Decimal("0.02")),
+    ("upstream_inference_cost", -1), ("upstream_inference_prompt_cost", "private-marker"),
+    ("upstream_inference_completions_cost", True), ("latency", -1), ("latency", "private-marker"),
+    ("workspace_id", "foreign"), ("data_region", "global"), ("external_user", "foreign"),
+])
+def test_reviewed_notes_never_override_a_blocker(experimental_receipt, field, value):
+    data, options = experimental_receipt
+    data.update(upstream_inference_cost=Decimal("0.000001"), latency=None)
+    if field == "item_byok":
+        data["provider_responses"][0]["is_byok"] = value
+    else:
+        data[field] = value
+    trace = {}
+    with pytest.raises(recovery.ProviderReconciliationUnavailable):
+        recovery.verify_openrouter_generation(
+            {"data": data}, **options, text_cost=True, reviewed_test=True,
+            observed_cost="0.0000046", diagnostics=trace,
+        )
+    assert trace["reason"] and "private-marker" not in repr(trace)
+
+
+def test_reviewed_policy_rejects_non_text_path(experimental_receipt):
+    data, options = experimental_receipt
+    with pytest.raises(recovery.ProviderReconciliationUnavailable):
+        recovery.verify_openrouter_generation({"data": data}, **options, reviewed_test=True)
