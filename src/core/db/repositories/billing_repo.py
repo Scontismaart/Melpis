@@ -684,8 +684,8 @@ class BillingRepository(TenantScopedRepository):
                 diag.reject("free_contract_invalid")
                 await self._refresh_provider_accounting_block(conn, organization_id)
                 return {"state": "uncertain"}
-            # No client-controlled retry. The old permit can claim only from epoch 3.
-            # A new permission for epoch 4 must also bind its worker and all previous claims.
+            # The server grant names an expired lease. Check the entire chain
+            # before consuming the slot, never infer authority from the latest worker.
             if renewal is not None:
                 if not paid_route.get("endpoint_id") or not paid_test.experimental:
                     diag.reject("renewal_route")
@@ -700,7 +700,7 @@ class BillingRepository(TenantScopedRepository):
                     diag.reject("renewal_state")
                     return {"state": "uncertain"}
                 parent = paid_test.recovery_parent
-                prior_epoch = 4 if parent is not None else 3
+                prior_epoch = paid_test.prior_recovery_epoch
                 if runtime["lease_epoch"] != prior_epoch:
                     diag.reject("renewal_epoch")
                     return {"state": "uncertain"}
@@ -718,12 +718,19 @@ class BillingRepository(TenantScopedRepository):
                     """SELECT count(*)=$4::int-1 AND count(*) FILTER (WHERE lease_epoch=2)=1
                               AND count(*) FILTER (WHERE lease_epoch=3
                                   AND details @> '{"recovery_only":true,"prior_epoch":2}'::jsonb)=1
-                              AND count(*) FILTER (WHERE lease_epoch=$4 AND worker_id=$3
-                                  AND ($4=3 OR details @> $5::jsonb))=1
+                              AND count(*) FILTER (WHERE lease_epoch=$4 AND worker_id=$3)=1
+                              AND ($4<4 OR count(*) FILTER (WHERE lease_epoch=4 AND details @> $5::jsonb)=1)
+                              AND ($4<5 OR (
+                                  count(*) FILTER (WHERE lease_epoch=5 AND details @> $6::jsonb)=1
+                                  AND max(details->>'parent_worker') FILTER (WHERE lease_epoch=5)
+                                    = max(worker_id::text) FILTER (WHERE lease_epoch=4)
+                              ))
                        FROM provider_attempt_evidence
                        WHERE organization_id=$1 AND attempt_id=$2 AND event_type='recovery_claimed'""",
                     organization_id, attempt_id, runtime["worker_id"], prior_epoch,
                     json.dumps({"recovery_only": True, "prior_epoch": 3, "receipt_policy": "text-cost-v1",
+                                "generation_id": runtime["generation_id"]}),
+                    json.dumps({"recovery_only": True, "prior_epoch": 4, "receipt_policy": "text-cost-v2",
                                 "generation_id": runtime["generation_id"]}),
                 ):
                     diag.reject("renewal_history")
@@ -1025,7 +1032,7 @@ class BillingRepository(TenantScopedRepository):
                 if paid_test.receipt_policy != ("text-cost-v2" if parent else "text-cost-v1"):
                     diag.reject("renewal_policy")
                     return False
-                if not paid_route.get("endpoint_id") or lease_epoch != (5 if parent is not None else 4):
+                if not paid_route.get("endpoint_id") or lease_epoch != paid_test.prior_recovery_epoch + 1:
                     diag.reject("renewal_route" if not paid_route.get("endpoint_id") else "renewal_epoch")
                     return False
                 diag.step = "renewal_history_exception"
