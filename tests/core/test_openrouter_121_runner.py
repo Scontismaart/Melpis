@@ -102,3 +102,27 @@ def test_text_cost_report_never_invents_tier_or_echoes_untrusted_fields():
                    {"receipt_policy": None}, {"unreported_counters": ["untrusted"]}):
         with pytest.raises(runner.ExperimentError):
             runner.receipt_evidence({**metadata, **change}, "verified")
+
+
+def test_latest_recovery_grant_requires_exact_server_epoch_and_worker(monkeypatch):
+    from dataclasses import replace
+
+    from src.core.openrouter_paid_test import OpenRouterPaidTest, verify_paid_dispatch
+
+    monkeypatch.setenv("APP_ENV", "test")
+    monkeypatch.setenv("SANDBOX_ONLY", "true")
+    scope = OpenRouterPaidTest(
+        uuid4(), uuid4(), uuid4(), "synthetic-workspace", "synthetic-test-only", True,
+        "org-test", recovery_only=(uuid4(), "gen-synthetic"), recovery_parent=uuid4(),
+        receipt_policy="text-cost-v2",
+    )
+    assert scope.prior_recovery_epoch == 4
+    for invalid in (3, 4, 6, True, 5.0, "5"):
+        with pytest.raises(RuntimeError):
+            replace(scope, recovery_epoch=invalid)
+    with pytest.raises(RuntimeError):
+        replace(scope, recovery_epoch=5, recovery_parent=None)
+    renewed = replace(scope, recovery_epoch=5)
+    assert renewed.prior_recovery_epoch == 5
+    with pytest.raises(RuntimeError, match="Invalid paid Test scope"):
+        verify_paid_dispatch(renewed, [], 1000)

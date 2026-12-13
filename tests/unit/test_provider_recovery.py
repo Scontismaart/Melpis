@@ -973,7 +973,7 @@ def test_reviewed_receipt_preserves_unknown_latency_and_component_notes(experime
         observed_cost="0.0000046", diagnostics=trace,
     )
     assert evidence.receipt_policy == "text-cost-v2" and evidence.latency_ms is None
-    assert evidence.receipt_notes == recovery.RECEIPT_NOTES
+    assert evidence.receipt_notes == tuple(n for n in recovery.RECEIPT_NOTES if not n.startswith("streamed_"))
     assert evidence.provider_cost_usd == "0.00000460" and trace["chat_cost_matches"] and trace["tariff_matches"]
     assert trace["fields"]["latency"] == ("missing" if omit_latency else "null")
     with pytest.raises(recovery.ProviderReconciliationUnavailable):
@@ -1009,3 +1009,37 @@ def test_reviewed_policy_rejects_non_text_path(experimental_receipt):
     data, options = experimental_receipt
     with pytest.raises(recovery.ProviderReconciliationUnavailable):
         recovery.verify_openrouter_generation({"data": data}, **options, reviewed_test=True)
+
+
+@pytest.mark.parametrize("state", ["missing", "null", "true", "false"])
+def test_streamed_is_transport_only_on_reviewed_text_receipt(experimental_receipt, state):
+    data, options = experimental_receipt
+    data.update(dict.fromkeys(_NULLABLE))
+    data.update(service_tier=None, upstream_inference_cost=0)
+    if state == "missing":
+        del data["streamed"]
+    else:
+        data["streamed"] = {"true": True, "false": False, "null": None}[state]
+    trace = {}
+    evidence = recovery.verify_openrouter_generation(
+        {"data": data}, **options, text_cost=True, reviewed_test=True,
+        observed_cost="0.00000460", diagnostics=trace,
+    )
+    assert trace["streamed_state"] == state and trace["chat_cost_matches"] and trace["tariff_matches"]
+    assert evidence.receipt_notes == (() if state == "false" else ("streamed_" + state,))
+    if state != "false":
+        _verify_rejected({"data": data}, options, "streamed_not_false", text_cost=True)
+    for conflict in ({"cancelled": True}, {"finish_reason": "error"}, {"is_byok": True},
+                     {"external_user": "foreign"}, {"total_cost": Decimal("0.000005")}):
+        with pytest.raises(recovery.ProviderReconciliationUnavailable):
+            recovery.verify_openrouter_generation(
+                {"data": {**data, **conflict}}, **options, text_cost=True, reviewed_test=True,
+            )
+
+
+@pytest.mark.parametrize("invalid", [0, 1, "private-marker", {}, []])
+def test_streamed_malformed_rejected_without_data_echo(experimental_receipt, invalid):
+    data, options = experimental_receipt
+    data["streamed"] = invalid
+    trace = _verify_rejected({"data": data}, options, "streamed_invalid", text_cost=True, reviewed_test=True)
+    assert trace["streamed_state"] == "invalid"

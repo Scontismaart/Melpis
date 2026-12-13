@@ -47,11 +47,16 @@ class OpenRouterPaidTest:
     receipt_policy: str | None = None
     # A new server grant must name the exact exhausted claim. Never derive it on retry.
     recovery_parent: UUID | None = field(default=None, repr=False)
+    recovery_epoch: int | None = None
     # In-memory, single-run diagnostics. Never an input to authorization.
     lookup_diagnostics: dict = field(default_factory=dict, repr=False, compare=False, init=False)
 
     def __post_init__(self):
         self.assert_test_process()
+        if self.recovery_epoch is not None and (
+            type(self.recovery_epoch) is not int or self.recovery_epoch != 5 or self.recovery_parent is None
+        ):
+            raise RuntimeError("Invalid Test recovery epoch")
         if self.receipt_policy == "text-cost-v2" and self.recovery_parent is None:
             raise RuntimeError("Missing prior Test worker")
         if self.recovery_parent is not None and (
@@ -70,6 +75,13 @@ class OpenRouterPaidTest:
                 or type(self.api_key) is not str
                 or not re.fullmatch(r"[!-~]{16,256}", self.api_key)):
             raise RuntimeError("Invalid paid Test scope")
+
+    @property
+    def prior_recovery_epoch(self) -> int:
+        # Legacy permits stay pinned even if a later worker is supplied.
+        if self.recovery_epoch is not None:
+            return self.recovery_epoch
+        return 4 if self.recovery_parent is not None else 3
 
     @staticmethod
     def assert_test_process() -> None:
