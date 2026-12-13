@@ -2,11 +2,13 @@ import os
 import asyncio
 import logging
 import uuid
+from dataclasses import replace
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt
 from src.api.routes.common import get_billing_snapshot
 from src.core.auth.dependencies import require_ruolo, require_mfa
 from src.core.billing.plans import PLANS
+from src.core.recovery_diagnostics import record_failure
 from src.core.billing.webhook_handler import handle_stripe_webhook
 
 logger = logging.getLogger(__name__)
@@ -83,9 +85,15 @@ async def recover_provider_attempt(
     actor = user.get("auth_user_id")
     aal = mfa_user.get("aal")
     mfa_verified_at = mfa_user.get("mfa_verified_at")
-    paid_test = getattr(request.app.state, "openrouter_paid_test", None)
-    test_scope = {"paid_test": paid_test} if paid_test is not None else {}
+    permit = getattr(request.app.state, "openrouter_paid_test", None)
+    trace = None
+    phase = "claim"
     try:
+        # Keep each request independent. A replay or a rejected competing claim
+        # must not overwrite the original lookup in the operator's report.
+        paid_test = replace(permit) if permit is not None else None
+        trace = paid_test.lookup_diagnostics if paid_test is not None else None
+        test_scope = {"paid_test": paid_test} if paid_test is not None else {}
         result = await billing_repo.recover_provider_attempt(
             user["organization_id"], attempt_uuid,
             actor_auth_user_id=actor, aal=aal, auth_time=mfa_verified_at, **test_scope,
@@ -99,6 +107,7 @@ async def recover_provider_attempt(
             from hmac import compare_digest
             from src.core.provider_evidence import openrouter_key_binding
 
+            phase = "binding"
             free_route = result.get("free_route")
             paid_route = result.get("paid_route")
             api_key = paid_test.api_key if paid_route is not None else configured_openrouter_key()
@@ -106,6 +115,8 @@ async def recover_provider_attempt(
             if contract_route is not None and not compare_digest(
                 contract_route["key_binding"], openrouter_key_binding(api_key, result["attempt_id"]),
             ):
+                if trace is not None:
+                    trace.update(stage=phase, reason="credential_binding_mismatch")
                 raise ProviderReconciliationUnavailable
             gateway = {"gateway": paid_route["gateway"]} if paid_route is not None else {}
             text_cost = paid_route is not None and paid_test.receipt_policy == "text-cost-v1"
@@ -113,13 +124,16 @@ async def recover_provider_attempt(
                 gateway["single_get"] = True
             if paid_route is not None and "endpoint_id" in paid_route:
                 gateway["diagnostics"] = paid_test.lookup_diagnostics
+            phase = "lookup"
             raw = await fetch_openrouter_generation(api_key, result["generation_id"], **gateway)
+            phase = "verify"
             try:
                 evidence = verify_openrouter_generation(
                     raw, generation_id=result["generation_id"],
                     attempt_id=result["attempt_id"], requested_model=result["requested_model"],
                     attempt_created_at=result["attempt_created_at"],
                     expected_request_id=result["provider_request_id"], free_route=free_route,
+                    **({"observed_cost": result.get("observed_cost")} if text_cost else {}),
                     **({"paid_route": paid_route, "chat_tier": result.get("chat_tier"),
                         "text_cost": text_cost, "diagnostics": gateway.get("diagnostics")}
                        if paid_route is not None else {}),
@@ -132,6 +146,7 @@ async def recover_provider_attempt(
                 paid_test.lookup_diagnostics["receipt_verified"] = (
                     getattr(evidence, "receipt_policy", None) == "text-cost-v1"
                 )
+            phase = "finalize"
             reconciled = await billing_repo.finalize_openrouter_recovery(
                 user["organization_id"], attempt_uuid,
                 actor_auth_user_id=actor, aal=aal, auth_time=mfa_verified_at,
@@ -140,6 +155,8 @@ async def recover_provider_attempt(
                 **test_scope,
             )
             if reconciled:
+                if trace is not None:
+                    trace.update(stage="committed", transaction="committed")
                 return {"state": "verified", "provider": "openrouter"}
             raise HTTPException(
                 status_code=409,
@@ -159,17 +176,31 @@ async def recover_provider_attempt(
         return {"state": result.get("state", "unavailable")}
     except HTTPException:
         raise
-    except PermissionError:
-        raise HTTPException(status_code=403, detail="Recent administrator MFA is required") from None
-    except ValueError:
-        raise HTTPException(status_code=409, detail="Provider evidence does not match this attempt") from None
-    except Exception:
-        # Network/provider exceptions are intentionally not logged with their
-        # response body; the tenant hold remains fail-closed.
+    except asyncio.CancelledError:
+        if trace is not None:
+            trace.setdefault("stage", phase)
+            trace.setdefault("reason", "cancelled")
+            trace["cancelled"] = True
+        raise
+    except Exception as exc:
+        record_failure(trace, phase, exc)
+        if isinstance(exc, PermissionError):
+            raise HTTPException(status_code=403, detail="Recent administrator MFA is required") from None
+        if isinstance(exc, ValueError):
+            raise HTTPException(status_code=409, detail="Provider evidence does not match this attempt") from None
         raise HTTPException(
             status_code=503,
             detail="Provider reconciliation is unavailable; accounting remains blocked",
         ) from None
+    finally:
+        if trace and trace.get("stage") and permit is not None:
+            prior = permit.lookup_diagnostics
+            if not prior or prior.get("stage") == "claim":
+                prior.clear()
+                prior.update(trace)
+            elif trace.get("statuses"):
+                # Surface any extra lookup to the idempotence check.
+                prior.setdefault("statuses", []).extend(trace["statuses"])
 
 
 async def _verify_provider_evidence(request: Request, req: ProviderEvidenceRequest, user: dict):

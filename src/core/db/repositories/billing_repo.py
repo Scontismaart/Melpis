@@ -2,10 +2,49 @@ from __future__ import annotations
 
 import json
 import uuid
+from contextlib import asynccontextmanager
 from datetime import date, datetime, timezone
 import asyncpg
 
 from src.core.db.scoping import TenantScopedRepository, system_scope
+
+
+class _RecoveryDiagnostics:
+    """Request-local Test breadcrumbs. No exception, DB value or identifier leaves this boundary."""
+
+    def __init__(self, paid_test, stage):
+        self.data = getattr(paid_test, "lookup_diagnostics", None)
+        self.stage = stage
+        self.step = "transaction_open_exception"
+
+    def reject(self, reason, *, transaction=None):
+        if type(self.data) is dict:
+            if "reason" not in self.data:
+                self.data.update(stage=self.stage, reason=reason)
+            if transaction is not None:
+                self.data.setdefault("transaction", transaction)
+                self.data.setdefault("failure_step", reason)
+
+    @asynccontextmanager
+    async def watch(self):
+        try:
+            yield
+        except BaseException:
+            # A failed exit may also mean that pool release failed after commit.
+            self.reject(self.step, transaction="commit_unknown" if self.step == "commit_exception" else "unconfirmed")
+            raise
+
+    @asynccontextmanager
+    async def body(self):
+        self.step = "organization_lookup_exception"
+        try:
+            yield
+        except BaseException:
+            # Record the operation before asyncpg attempts rollback. Never infer its result.
+            self.reject(self.step, transaction="unconfirmed")
+            raise
+        else:
+            self.step = "commit_exception"
 
 
 def _assert_regular_usage_type(event_type) -> None:
@@ -473,30 +512,40 @@ class BillingRepository(TenantScopedRepository):
             safe_provider_generation_id, safe_provider_request_id, verified_free_route, verified_paid_route,
         )
 
+        diag = _RecoveryDiagnostics(paid_test, "claim")
         try:
             organization_id, attempt_id, actor_auth_user_id = map(
                 lambda value: uuid.UUID(str(value)),
                 (organization_id, attempt_id, actor_auth_user_id),
             )
         except (TypeError, ValueError, AttributeError):
+            diag.reject("invalid_scope")
             raise ValueError("Invalid recovery scope") from None
-        self._require_recent_aal2(aal, auth_time)
+        try:
+            self._require_recent_aal2(aal, auth_time)
+        except PermissionError:
+            diag.reject("recent_aal2_required")
+            raise
         recovery_worker_id = uuid.uuid4()
 
-        async with self.pool.acquire() as conn, conn.transaction():
+        async with diag.watch(), self.pool.acquire() as conn, conn.transaction(), diag.body():
             org = await conn.fetchrow(
                 "SELECT id,ai_accounting_blocked FROM organizations WHERE id=$1 FOR UPDATE", organization_id,
             )
             if org is None:
+                diag.reject("organization_missing")
                 return {"state": "unavailable"}
+            diag.step = "membership_exception"
             member = await self._provider_reconciliation_member(
                 conn, organization_id, actor_auth_user_id,
             )
+            diag.step = "attempt_lookup_exception"
             row = await conn.fetchrow(
                 """SELECT event_type,quantity,metadata,created_at FROM usage_events
                      WHERE organization_id=$1 AND id=$2 FOR UPDATE""",
                 organization_id, attempt_id,
             )
+            diag.step = "runtime_lookup_exception"
             runtime = await conn.fetchrow(
                 """SELECT worker_id,lease_epoch,lease_expires_at,dispatch_state,
                           generation_id,provider_request_id
@@ -504,25 +553,41 @@ class BillingRepository(TenantScopedRepository):
                     WHERE organization_id=$1 AND attempt_id=$2 FOR UPDATE""",
                 organization_id, attempt_id,
             )
-            if (row is None or row["event_type"] != "system.provider_attempt"
-                    or row["quantity"] != 1 or runtime is None):
+            if row is None:
+                diag.reject("attempt_missing")
                 return {"state": "unavailable"}
+            if row["event_type"] != "system.provider_attempt" or row["quantity"] != 1:
+                diag.reject("invalid_attempt")
+                return {"state": "unavailable"}
+            if runtime is None:
+                diag.reject("runtime_missing")
+                return {"state": "unavailable"}
+            diag.step = "metadata_exception"
             metadata = json.loads(row["metadata"]) if isinstance(row["metadata"], str) else dict(row["metadata"])
             paid_route = verified_paid_route(metadata)
             if paid_test is not None and not openrouter_paid_contract_required(metadata):
+                diag.reject("paid_contract_missing")
                 return {"state": "unavailable"}
             if openrouter_paid_contract_required(metadata) and (
                 member["ruolo"] != "owner" or not paid_openrouter_recovery_scope(
                     paid_test, paid_route, organization_id, actor_auth_user_id, attempt_id,
                 )
             ):
+                diag.reject("owner_required" if member["ruolo"] != "owner" else "paid_scope_mismatch")
                 return {"state": "uncertain"}
             renewal = paid_test.recovery_only if paid_route is not None else None
             if paid_route is not None and (renewal is not None or paid_test.receipt_policy is not None):
-                if (paid_test.receipt_policy != "text-cost-v1"
-                        or renewal != (attempt_id, runtime["generation_id"])
-                        or not safe_provider_generation_id(runtime["generation_id"])
-                        or runtime["dispatch_state"] not in {"uncertain", "verified"}):
+                if paid_test.receipt_policy != "text-cost-v1":
+                    diag.reject("renewal_policy")
+                    return {"state": "uncertain"}
+                if renewal != (attempt_id, runtime["generation_id"]):
+                    diag.reject("renewal_binding")
+                    return {"state": "uncertain"}
+                if not safe_provider_generation_id(runtime["generation_id"]):
+                    diag.reject("generation_id_invalid")
+                    return {"state": "uncertain"}
+                if runtime["dispatch_state"] not in {"uncertain", "verified"}:
+                    diag.reject("renewal_state")
                     return {"state": "uncertain"}
             if metadata.get("accounting_status") in {"recorded", "resolved"}:
                 if metadata.get("accounting_status") == "resolved":
@@ -531,21 +596,26 @@ class BillingRepository(TenantScopedRepository):
                     state = metadata.get("dispatch_state", "verified")
                 return {"state": state}
             if metadata.get("accounting_status") != "unresolved":
+                diag.reject("accounting_state")
                 return {"state": "unavailable"}
             if runtime["dispatch_state"] == "verified":
                 # Metrics may be authentic while this version has no approved
                 # EUR price for the actual model. Keep the tenant blocked and
                 # report the precise unresolved condition instead of implying
                 # that another recovery action can safely clear it.
+                diag.reject("verified_cost_unavailable")
                 return {"state": "verified_cost_unavailable"}
 
+            diag.step = "lease_lookup_exception"
             lease_expired = runtime["lease_expires_at"] is None or await conn.fetchval(
                 "SELECT $1::timestamptz <= now()", runtime["lease_expires_at"],
             )
             if not lease_expired:
+                diag.reject("lease_active")
                 return {"state": "worker_active"}
 
             if runtime["dispatch_state"] == "prepared":
+                diag.step = "prepared_lookup_exception"
                 # PREPARED is the only state in which the transport was never authorized.
                 dispatched = await conn.fetchval(
                     """SELECT EXISTS(SELECT 1 FROM provider_attempt_evidence
@@ -554,8 +624,10 @@ class BillingRepository(TenantScopedRepository):
                     organization_id, attempt_id,
                 )
                 if dispatched:
+                    diag.reject("prepared_dispatch_conflict")
                     raise ValueError("Prepared state conflicts with durable dispatch evidence")
                 next_epoch = runtime["lease_epoch"] + 1
+                diag.step = "prepared_fence_exception"
                 changed = await conn.fetchval(
                     """UPDATE provider_attempt_runtime
                           SET worker_id=NULL,lease_epoch=$3,lease_expires_at=NULL,
@@ -566,6 +638,7 @@ class BillingRepository(TenantScopedRepository):
                     organization_id, attempt_id, next_epoch, runtime["lease_epoch"],
                 )
                 if changed is None:
+                    diag.reject("prepared_fence_race")
                     return {"state": "raced"}
                 metadata.update({
                     "dispatch_state": "not_sent", "outcome": "provider_not_sent",
@@ -575,66 +648,109 @@ class BillingRepository(TenantScopedRepository):
                     "total_tokens": None, "latency_ms": None,
                     "estimated_cost_eur": None,
                 })
+                diag.step = "ledger_write_exception"
                 await conn.execute(
                     "UPDATE usage_events SET metadata=$3::jsonb WHERE organization_id=$1 AND id=$2",
                     organization_id, attempt_id,
                     json.dumps(metadata, sort_keys=True, separators=(",", ":")),
                 )
+                diag.step = "not_sent_evidence_exception"
                 await self._append_provider_attempt_evidence(
                     conn, organization_id, attempt_id, runtime["worker_id"],
                     runtime["lease_epoch"], "attempt_not_sent",
                     {"actor_auth_user_id": str(actor_auth_user_id),
                      "prior_epoch": runtime["lease_epoch"], "new_epoch": next_epoch},
                 )
+                diag.step = "audit_exception"
                 await self._audit_provider_recovery(
                     conn, organization_id, attempt_id, actor_auth_user_id, member,
                     "provider_attempt.not_sent_recovered",
                     {"prior_epoch": runtime["lease_epoch"], "new_epoch": next_epoch},
                 )
+                diag.step = "hold_refresh_exception"
                 await self._refresh_provider_accounting_block(conn, organization_id)
                 return {"state": "not_sent"}
 
             if runtime["dispatch_state"] not in {"dispatching", "uncertain"}:
+                diag.reject("dispatch_state")
                 return {"state": runtime["dispatch_state"]}
+            diag.step = "free_contract_exception"
             free_route = verified_free_route(metadata)
             if openrouter_cost_contract_required(metadata) and (
                 free_route is None
                 or await self._openrouter_cost_conflicted(conn, organization_id, attempt_id, metadata)
                 or not await self._openrouter_route_authorized(conn, organization_id, attempt_id, free_route)
             ):
+                diag.reject("free_contract_invalid")
                 await self._refresh_provider_accounting_block(conn, organization_id)
                 return {"state": "uncertain"}
-            # A separate, recovery-only authorization for the two exhausted Test claims.
-            if renewal is not None and (
-                not paid_route.get("endpoint_id") or not paid_test.experimental
-                or not org["ai_accounting_blocked"] or runtime["lease_expires_at"] is None
-                or runtime["dispatch_state"] != "uncertain" or runtime["lease_epoch"] != 3
-                or metadata.get("controlled_fault") is not True
-                or metadata.get("provider_generation_id") != runtime["generation_id"]
-                or not await conn.fetchval(
-                    """SELECT count(*)=2 AND count(*) FILTER (WHERE lease_epoch=2)=1
-                              AND count(*) FILTER (WHERE lease_epoch=3 AND worker_id=$3
+            # No client-controlled retry. The old permit can claim only from epoch 3.
+            # A new permission for epoch 4 must also bind its worker and all previous claims.
+            if renewal is not None:
+                if not paid_route.get("endpoint_id") or not paid_test.experimental:
+                    diag.reject("renewal_route")
+                    return {"state": "uncertain"}
+                if not org["ai_accounting_blocked"]:
+                    diag.reject("renewal_hold_missing")
+                    return {"state": "uncertain"}
+                if runtime["lease_expires_at"] is None:
+                    diag.reject("renewal_lease_missing")
+                    return {"state": "uncertain"}
+                if runtime["dispatch_state"] != "uncertain":
+                    diag.reject("renewal_state")
+                    return {"state": "uncertain"}
+                parent = paid_test.recovery_parent
+                prior_epoch = 4 if parent is not None else 3
+                if runtime["lease_epoch"] != prior_epoch:
+                    diag.reject("renewal_epoch")
+                    return {"state": "uncertain"}
+                if parent is not None and runtime["worker_id"] != parent:
+                    diag.reject("renewal_parent")
+                    return {"state": "uncertain"}
+                if metadata.get("controlled_fault") is not True:
+                    diag.reject("controlled_fault_missing")
+                    return {"state": "uncertain"}
+                if metadata.get("provider_generation_id") != runtime["generation_id"]:
+                    diag.reject("generation_id_mismatch")
+                    return {"state": "uncertain"}
+                diag.step = "renewal_history_exception"
+                if not await conn.fetchval(
+                    """SELECT count(*)=$4::int-1 AND count(*) FILTER (WHERE lease_epoch=2)=1
+                              AND count(*) FILTER (WHERE lease_epoch=3
                                   AND details @> '{"recovery_only":true,"prior_epoch":2}'::jsonb)=1
+                              AND count(*) FILTER (WHERE lease_epoch=$4 AND worker_id=$3
+                                  AND ($4=3 OR details @> $5::jsonb))=1
                        FROM provider_attempt_evidence
                        WHERE organization_id=$1 AND attempt_id=$2 AND event_type='recovery_claimed'""",
-                    organization_id, attempt_id, runtime["worker_id"],
-                )
-            ):
-                return {"state": "uncertain"}
-            if paid_route is not None and (
-                await self._openrouter_cost_conflicted(conn, organization_id, attempt_id, metadata)
-                or not await self._openrouter_route_authorized(conn, organization_id, attempt_id, paid_route)
-                or (renewal is None and await conn.fetchval(
+                    organization_id, attempt_id, runtime["worker_id"], prior_epoch,
+                    json.dumps({"recovery_only": True, "prior_epoch": 3, "receipt_policy": "text-cost-v1",
+                                "generation_id": runtime["generation_id"]}),
+                ):
+                    diag.reject("renewal_history")
+                    return {"state": "uncertain"}
+            if paid_route is not None:
+                diag.step = "dispatch_proof_exception"
+                if await self._openrouter_cost_conflicted(conn, organization_id, attempt_id, metadata):
+                    refusal = "cost_conflict"
+                elif not await self._openrouter_route_authorized(conn, organization_id, attempt_id, paid_route):
+                    refusal = "dispatch_route_mismatch"
+                elif renewal is None and await conn.fetchval(
                     """SELECT EXISTS(SELECT 1 FROM provider_attempt_evidence
                          WHERE organization_id=$1 AND attempt_id=$2 AND event_type='recovery_claimed')""",
                     organization_id, attempt_id,
-                ))
-            ):
-                # The original permit still admits only one window.
-                await self._refresh_provider_accounting_block(conn, organization_id)
-                return {"state": "uncertain"}
+                ):
+                    refusal = "claim_already_spent"
+                else:
+                    refusal = None
+                if refusal is not None:
+                    # The original permit still admits only one window.
+                    diag.step = "hold_refresh_exception"
+                    await self._refresh_provider_accounting_block(conn, organization_id)
+                    diag.reject(refusal)
+                    return {"state": "uncertain"}
 
             # Fence the expired sender. A replacement can only reconcile, never POST.
+            diag.step = "fence_exception"
             next_epoch = runtime["lease_epoch"] + 1
             changed = await conn.fetchval(
                 """UPDATE provider_attempt_runtime
@@ -649,6 +765,7 @@ class BillingRepository(TenantScopedRepository):
                 runtime["lease_epoch"],
             )
             if changed is None:
+                diag.reject("fence_race")
                 return {"state": "raced"}
             metadata.update({
                 "dispatch_state": "uncertain",
@@ -656,25 +773,30 @@ class BillingRepository(TenantScopedRepository):
                            else metadata.get("outcome"),
                 "failure_code": metadata.get("failure_code") or "worker_lease_expired",
             })
+            diag.step = "ledger_write_exception"
             await conn.execute(
                 "UPDATE usage_events SET metadata=$3::jsonb WHERE organization_id=$1 AND id=$2",
                 organization_id, attempt_id,
                 json.dumps(metadata, sort_keys=True, separators=(",", ":")),
             )
+            diag.step = "fence_evidence_exception"
             await self._append_provider_attempt_evidence(
                 conn, organization_id, attempt_id, runtime["worker_id"],
                 runtime["lease_epoch"], "worker_fenced",
                 {"new_epoch": next_epoch, "actor_auth_user_id": str(actor_auth_user_id)},
             )
+            diag.step = "claim_evidence_exception"
             await self._append_provider_attempt_evidence(
                 conn, organization_id, attempt_id, recovery_worker_id,
                 next_epoch, "recovery_claimed", {"provider": metadata.get("provider"),
-                    **({"recovery_only": True, "prior_epoch": 3, "receipt_policy": "text-cost-v1",
+                    **({"recovery_only": True, "prior_epoch": prior_epoch, "receipt_policy": "text-cost-v1",
+                        **({"parent_worker": str(parent)} if parent is not None else {}),
                         "generation_id": runtime["generation_id"]} if renewal is not None else {})},
             )
 
             # A stale worker may have durably appended the exact response after
             # it lost its lease. It is usable only with its matching dispatch proof.
+            diag.step = "late_evidence_exception"
             response_evidence = await conn.fetchrow(
                 """SELECT lease_epoch,worker_id,details
                      FROM provider_attempt_evidence
@@ -703,6 +825,7 @@ class BillingRepository(TenantScopedRepository):
 
             generation_id = runtime["generation_id"]
             request_id = runtime["provider_request_id"]
+            diag.step = "identifier_lookup_exception"
             if not generation_id or not request_id:
                 id_events = await conn.fetch(
                     """SELECT details FROM provider_attempt_evidence
@@ -734,15 +857,20 @@ class BillingRepository(TenantScopedRepository):
                 if not request_id and len(request_candidates) == 1:
                     request_id = next(iter(request_candidates))
             if metadata.get("provider") != "openrouter" or not safe_provider_generation_id(generation_id):
+                diag.step = "audit_exception"
                 await self._audit_provider_recovery(
                     conn, organization_id, attempt_id, actor_auth_user_id, member,
                     "provider_attempt.recovery_blocked",
                     {"reason": "provider_evidence_unavailable", "lease_epoch": next_epoch},
                 )
+                diag.step = "hold_refresh_exception"
                 await self._refresh_provider_accounting_block(conn, organization_id)
+                diag.reject("wrong_provider" if metadata.get("provider") != "openrouter" else "generation_id_invalid")
                 return {"state": "uncertain"}
             if request_id is not None and not safe_provider_request_id(request_id):
+                diag.reject("request_id_invalid")
                 return {"state": "uncertain"}
+            diag.step = "identifier_write_exception"
             await conn.execute(
                 """UPDATE provider_attempt_runtime
                       SET generation_id=$3,provider_request_id=$4,updated_at=now()
@@ -751,7 +879,9 @@ class BillingRepository(TenantScopedRepository):
                 organization_id, attempt_id, generation_id, request_id,
                 recovery_worker_id, next_epoch,
             )
+            diag.step = "hold_refresh_exception"
             await self._refresh_provider_accounting_block(conn, organization_id)
+            diag.step = "lookup_preparation_exception"
             return {
                 "state": "lookup_required", "organization_id": organization_id,
                 "attempt_id": attempt_id, "recovery_worker_id": recovery_worker_id,
@@ -760,6 +890,7 @@ class BillingRepository(TenantScopedRepository):
                 "requested_model": metadata["requested_model"],
                 "attempt_created_at": row["created_at"],
                 "free_route": free_route,
+                **({"observed_cost": metadata.get("observed_provider_cost_usd")} if renewal is not None else {}),
                 **({"paid_route": paid_route, "chat_tier": metadata.get("chat_service_tier")}
                    if paid_route is not None else {}),
             }
@@ -780,30 +911,43 @@ class BillingRepository(TenantScopedRepository):
             recovery_model_matches, reviewed_recovery_binding,
         )
 
+        diag = _RecoveryDiagnostics(paid_test, "finalize")
         try:
             organization_id, attempt_id, actor_auth_user_id = map(
                 lambda value: uuid.UUID(str(value)),
                 (organization_id, attempt_id, actor_auth_user_id),
             )
         except (TypeError, ValueError, AttributeError):
+            diag.reject("invalid_scope")
             return False
-        self._require_recent_aal2(aal, auth_time)
-        if (type(recovery_worker_id) is not uuid.UUID or type(lease_epoch) is not int
-                or lease_epoch < 1 or not is_verified_openrouter_identity(evidence)):
+        try:
+            self._require_recent_aal2(aal, auth_time)
+        except PermissionError:
+            diag.reject("recent_aal2_required")
+            raise
+        if type(recovery_worker_id) is not uuid.UUID or type(lease_epoch) is not int or lease_epoch < 1:
+            diag.reject("invalid_fence")
             return False
-        async with self.pool.acquire() as conn, conn.transaction():
+        if not is_verified_openrouter_identity(evidence):
+            diag.reject("unverified_identity")
+            return False
+        async with diag.watch(), self.pool.acquire() as conn, conn.transaction(), diag.body():
             if await conn.fetchval(
                 "SELECT id FROM organizations WHERE id=$1 FOR UPDATE", organization_id,
             ) is None:
+                diag.reject("organization_missing")
                 return False
+            diag.step = "membership_exception"
             member = await self._provider_reconciliation_member(
                 conn, organization_id, actor_auth_user_id,
             )
+            diag.step = "attempt_lookup_exception"
             row = await conn.fetchrow(
                 """SELECT event_type,quantity,metadata,created_at FROM usage_events
                      WHERE organization_id=$1 AND id=$2 FOR UPDATE""",
                 organization_id, attempt_id,
             )
+            diag.step = "runtime_lookup_exception"
             runtime = await conn.fetchrow(
                 """SELECT worker_id,lease_epoch,lease_expires_at,dispatch_state,
                           generation_id,provider_request_id
@@ -811,27 +955,54 @@ class BillingRepository(TenantScopedRepository):
                     WHERE organization_id=$1 AND attempt_id=$2 FOR UPDATE""",
                 organization_id, attempt_id,
             )
-            if (row is None or runtime is None or row["event_type"] != "system.provider_attempt"
-                    or row["quantity"] != 1 or runtime["worker_id"] != recovery_worker_id
-                    or runtime["lease_epoch"] != lease_epoch or runtime["dispatch_state"] != "uncertain"
-                    or runtime["lease_expires_at"] is None
-                    or not await conn.fetchval("SELECT $1::timestamptz > now()", runtime["lease_expires_at"])
-                    or runtime["generation_id"] != evidence.generation_id
-                    or evidence.attempt_id != attempt_id or evidence._issuer is None):
+            if row is None or runtime is None:
+                diag.reject("attempt_missing" if row is None else "runtime_missing")
                 return False
+            if row["event_type"] != "system.provider_attempt" or row["quantity"] != 1:
+                diag.reject("invalid_attempt")
+                return False
+            if runtime["worker_id"] != recovery_worker_id:
+                diag.reject("worker_mismatch")
+                return False
+            if runtime["lease_epoch"] != lease_epoch:
+                diag.reject("epoch_mismatch")
+                return False
+            if runtime["dispatch_state"] != "uncertain":
+                diag.reject("dispatch_state")
+                return False
+            if runtime["lease_expires_at"] is None:
+                diag.reject("lease_missing")
+                return False
+            diag.step = "lease_lookup_exception"
+            if not await conn.fetchval("SELECT $1::timestamptz > now()", runtime["lease_expires_at"]):
+                diag.reject("lease_expired")
+                return False
+            if runtime["generation_id"] != evidence.generation_id:
+                diag.reject("generation_id_mismatch")
+                return False
+            if evidence.attempt_id != attempt_id or evidence._issuer is None:
+                diag.reject("attempt_binding")
+                return False
+            diag.step = "metadata_exception"
             metadata = json.loads(row["metadata"]) if isinstance(row["metadata"], str) else dict(row["metadata"])
             if metadata.get("accounting_status") != "unresolved" or metadata.get("provider") != "openrouter":
+                diag.reject("accounting_state" if metadata.get("accounting_status") != "unresolved" else "wrong_provider")
                 return False
             expected_request_id = runtime["provider_request_id"]
             if expected_request_id is not None and evidence.request_id != expected_request_id:
+                diag.reject("request_id_mismatch")
                 return False
             try:
+                diag.step = "cost_parse_exception"
                 cost_usd = parse_stored_provider_usd(evidence.provider_cost_usd)
                 prior_observation = metadata.get("observed_provider_cost_usd")
                 if prior_observation is not None:
+                    diag.step = "observation_parse_exception"
                     prior_observation = parse_stored_provider_usd(prior_observation)
             except ValueError:
+                diag.reject(diag.step)
                 return False
+            diag.step = "contract_exception"
             free_route = verified_free_route(metadata)
             paid_route = verified_paid_route(metadata)
             if openrouter_paid_contract_required(metadata) and (
@@ -839,40 +1010,69 @@ class BillingRepository(TenantScopedRepository):
                     paid_test, paid_route, organization_id, actor_auth_user_id, attempt_id,
                 )
             ):
+                diag.reject("owner_required" if member["ruolo"] != "owner" else "paid_scope_mismatch")
                 return False
             text_cost = paid_route is not None and paid_test.receipt_policy == "text-cost-v1"
             if paid_route is not None and (text_cost or paid_test.recovery_only is not None
-                                           or paid_test.receipt_policy is not None or lease_epoch == 4):
-                if (not text_cost or paid_test.recovery_only != (attempt_id, evidence.generation_id)
-                        or not paid_route.get("endpoint_id") or lease_epoch != 4
-                        or not await conn.fetchval(
+                                           or paid_test.receipt_policy is not None or lease_epoch >= 4):
+                if not text_cost:
+                    diag.reject("renewal_policy")
+                    return False
+                if paid_test.recovery_only != (attempt_id, evidence.generation_id):
+                    diag.reject("renewal_binding")
+                    return False
+                parent = paid_test.recovery_parent
+                if not paid_route.get("endpoint_id") or lease_epoch != (5 if parent is not None else 4):
+                    diag.reject("renewal_route" if not paid_route.get("endpoint_id") else "renewal_epoch")
+                    return False
+                diag.step = "renewal_history_exception"
+                if not await conn.fetchval(
                             """SELECT EXISTS(SELECT 1 FROM provider_attempt_evidence
-                                WHERE organization_id=$1 AND attempt_id=$2 AND worker_id=$3 AND lease_epoch=4
+                                WHERE organization_id=$1 AND attempt_id=$2 AND worker_id=$3 AND lease_epoch=$5
                                   AND event_type='recovery_claimed' AND details @> $4::jsonb)""",
                             organization_id, attempt_id, recovery_worker_id,
                             json.dumps({"receipt_policy": "text-cost-v1", "generation_id": evidence.generation_id,
-                                        "recovery_only": True, "prior_epoch": 3}),
-                        )):
+                                        "recovery_only": True, "prior_epoch": lease_epoch - 1,
+                                        **({"parent_worker": str(parent)} if parent is not None else {})}), lease_epoch,
+                        ):
+                    diag.reject("renewal_history")
                     return False
             contract_route = paid_route or free_route
             if openrouter_cost_contract_required(metadata) or openrouter_paid_contract_required(metadata):
-                if (contract_route is None or evidence.route_binding != tuple(sorted(contract_route.items()))
-                        or evidence.actual_model != contract_route["model"]
-                        or evidence.provider_name != contract_route["provider_name"]
-                        or not await self._openrouter_route_authorized(conn, organization_id, attempt_id, contract_route)
-                        or await self._openrouter_cost_conflicted(conn, organization_id, attempt_id, metadata)):
+                if contract_route is None:
+                    diag.reject("route_missing")
                     return False
+                if evidence.route_binding != tuple(sorted(contract_route.items())):
+                    diag.reject("route_binding")
+                    return False
+                if evidence.actual_model != contract_route["model"]:
+                    diag.reject("model_mismatch")
+                    return False
+                if evidence.provider_name != contract_route["provider_name"]:
+                    diag.reject("provider_mismatch")
+                    return False
+                diag.step = "dispatch_proof_exception"
+                if not await self._openrouter_route_authorized(conn, organization_id, attempt_id, contract_route):
+                    diag.reject("dispatch_route_mismatch")
+                    return False
+                diag.step = "cost_conflict_exception"
+                if await self._openrouter_cost_conflicted(conn, organization_id, attempt_id, metadata):
+                    diag.reject("cost_conflict")
+                    return False
+                diag.step = "cost_comparison_exception"
                 cost_matches = (cost_usd == 0 if paid_route is None else (
                     0 < cost_usd <= parse_stored_provider_usd(paid_route["reserved_cost_usd"])
                     and prior_observation in (None, cost_usd)
                 ))
                 if not cost_matches:
+                    diag.step = "conflict_ledger_exception"
                     metadata.update(provider_cost_conflict=True, provider_cost_usd=evidence.provider_cost_usd)
                     await conn.execute(
                         "UPDATE usage_events SET metadata=$3::jsonb WHERE organization_id=$1 AND id=$2",
                         organization_id, attempt_id,
                         json.dumps(metadata, sort_keys=True, separators=(",", ":"), allow_nan=False),
                     )
+                    diag.step = "conflict_evidence_exception"
                     await self._append_provider_attempt_evidence(
                         conn, organization_id, attempt_id, recovery_worker_id, lease_epoch,
                         "provider_failure_uncertain", {
@@ -881,32 +1081,55 @@ class BillingRepository(TenantScopedRepository):
                             "provider_cost_conflict": True,
                         },
                     )
+                    diag.reject("cost_observation_mismatch" if paid_route is not None and prior_observation not in (
+                        None, cost_usd,
+                    ) else "cost_outside_reserve")
                     return False
             elif evidence.route_binding is not None or not recovery_model_matches(
                 metadata.get("requested_model"), evidence.actual_model, evidence.provider_cost_usd,
             ):
+                diag.reject("model_binding")
                 return False
             if not is_verified_openrouter_generation(evidence):
+                diag.reject("unverified_generation")
                 return False
             proof = {}
+            diag.step = "receipt_validation_exception"
             if paid_route is not None and "endpoint_id" in paid_route:
                 reported = evidence.service_tier == "default" and evidence.tier_source in ("chat", "generation")
                 if text_cost:
                     from src.core.provider_recovery import text_cost_matches
 
-                    if (evidence.receipt_policy != "text-cost-v1"
-                            or not text_cost_matches(paid_route, cost_usd, evidence.prompt_tokens, evidence.completion_tokens)):
+                    if evidence.receipt_policy != "text-cost-v1":
+                        diag.reject("receipt_policy")
+                        return False
+                    if not text_cost_matches(paid_route, cost_usd, evidence.prompt_tokens, evidence.completion_tokens):
+                        diag.reject("text_cost_mismatch")
                         return False
                     proof.update(receipt_policy=evidence.receipt_policy,
                                  unreported_counters=list(evidence.unreported_counters))
                 elif evidence.receipt_policy is not None:
+                    diag.reject("unexpected_receipt_policy")
                     return False
                 unreported = (text_cost and evidence.service_tier is None and evidence.tier_source == "unreported"
                               and metadata.get("chat_service_tier") is None)
-                if (evidence.endpoint_id != paid_route["endpoint_id"] or not (reported or unreported)
-                        or metadata.get("controlled_fault") is not True or prior_observation != cost_usd
-                        or (evidence.tier_source == "chat" and metadata.get("chat_service_tier") != "default")
-                        or not await conn.fetchval(
+                if evidence.endpoint_id != paid_route["endpoint_id"]:
+                    diag.reject("endpoint_mismatch")
+                    return False
+                if not (reported or unreported):
+                    diag.reject("tier_mismatch")
+                    return False
+                if metadata.get("controlled_fault") is not True:
+                    diag.reject("controlled_fault_missing")
+                    return False
+                if prior_observation != cost_usd:
+                    diag.reject("cost_observation_mismatch")
+                    return False
+                if evidence.tier_source == "chat" and metadata.get("chat_service_tier") != "default":
+                    diag.reject("chat_tier_mismatch")
+                    return False
+                diag.step = "fault_proof_exception"
+                if not await conn.fetchval(
                             """SELECT EXISTS (
                                  SELECT 1 FROM provider_attempt_evidence f
                                  JOIN provider_attempt_evidence d
@@ -921,13 +1144,16 @@ class BillingRepository(TenantScopedRepository):
                             json.dumps({"controlled_fault": True, "provider_generation_id": evidence.generation_id,
                                         "chat_service_tier": metadata.get("chat_service_tier"),
                                         "observed_provider_cost_usd": metadata["observed_provider_cost_usd"]}),
-                        )):
+                        ):
+                    diag.reject("fault_proof_mismatch")
                     return False
                 proof.update(endpoint_id=evidence.endpoint_id, service_tier=evidence.service_tier,
                              tier_source=evidence.tier_source)
+            diag.step = "budget_exception"
             if paid_route is not None and not paid_openrouter_usage_within_budget(
                 paid_route, cost_usd, evidence.prompt_tokens, evidence.completion_tokens,
             ):
+                diag.reject("usage_outside_budget")
                 return False
             if contract_route is not None and (
                 (evidence.reasoning_tokens is None and contract_route["reasoning_required"])
@@ -936,6 +1162,7 @@ class BillingRepository(TenantScopedRepository):
                     or not 0 <= evidence.reasoning_tokens <= evidence.completion_tokens
                 ))
             ):
+                diag.reject("reasoning_missing" if evidence.reasoning_tokens is None else "reasoning_invalid")
                 return False
             binding = {}
             cost = None
@@ -947,7 +1174,9 @@ class BillingRepository(TenantScopedRepository):
                     metadata["requested_model"], evidence.prompt_tokens, evidence.completion_tokens,
                 )
                 if cost is None:
+                    diag.reject("price_unavailable")
                     return False
+            diag.step = "ledger_metadata_exception"
             now = datetime.now(timezone.utc).isoformat()
             metadata.update({
                 "dispatch_state": "verified", "outcome": "provider_usage_reconciled",
@@ -967,6 +1196,7 @@ class BillingRepository(TenantScopedRepository):
             if contract_route is not None:
                 metadata.update(provider_name=evidence.provider_name,
                                 native_tokens_reasoning=evidence.reasoning_tokens)
+            diag.step = "fence_exception"
             fenced = await conn.fetchval(
                 """UPDATE provider_attempt_runtime SET dispatch_state='verified',worker_id=NULL,
                           lease_expires_at=NULL,provider_request_id=$3,updated_at=now()
@@ -977,12 +1207,15 @@ class BillingRepository(TenantScopedRepository):
                 recovery_worker_id, lease_epoch,
             )
             if fenced is None:
+                diag.reject("fence_race")
                 return False
+            diag.step = "ledger_write_exception"
             await conn.execute(
                 "UPDATE usage_events SET metadata=$3::jsonb WHERE organization_id=$1 AND id=$2",
                 organization_id, attempt_id,
                 json.dumps(metadata, sort_keys=True, separators=(",", ":"), allow_nan=False),
             )
+            diag.step = "evidence_details_exception"
             details = {
                 "generation_id": evidence.generation_id, "provider_request_id": evidence.request_id,
                 "model": evidence.actual_model, "prompt_tokens": evidence.prompt_tokens,
@@ -999,18 +1232,22 @@ class BillingRepository(TenantScopedRepository):
             if paid_route is not None:
                 details.update(reserved_cost_usd=paid_route["reserved_cost_usd"], gateway=paid_route["gateway"],
                                cost_currency="USD")
+            diag.step = "generation_evidence_exception"
             await self._append_provider_attempt_evidence(
                 conn, organization_id, attempt_id, recovery_worker_id, lease_epoch,
                 "openrouter_generation_verified", details,
             )
+            diag.step = "reconciliation_evidence_exception"
             await self._append_provider_attempt_evidence(
                 conn, organization_id, attempt_id, recovery_worker_id, lease_epoch,
                 "attempt_reconciled", {"source": "openrouter_generation_api"},
             )
+            diag.step = "audit_exception"
             await self._audit_provider_recovery(
                 conn, organization_id, attempt_id, actor_auth_user_id, member,
                 "provider_attempt.reconciled", details,
             )
+            diag.step = "hold_refresh_exception"
             await self._refresh_provider_accounting_block(conn, organization_id)
             return True
 

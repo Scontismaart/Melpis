@@ -45,11 +45,18 @@ class OpenRouterPaidTest:
     provider_organization_id: str | None = None
     recovery_only: tuple[UUID, str] | None = field(default=None, repr=False)
     receipt_policy: str | None = None
+    # A new server grant must name the exact exhausted claim. Never derive it on retry.
+    recovery_parent: UUID | None = field(default=None, repr=False)
     # In-memory, single-run diagnostics. Never an input to authorization.
     lookup_diagnostics: dict = field(default_factory=dict, repr=False, compare=False, init=False)
 
     def __post_init__(self):
         self.assert_test_process()
+        if self.recovery_parent is not None and (
+            type(self.recovery_parent) is not UUID or not self.recovery_parent.int
+            or self.recovery_only is None or self.receipt_policy != "text-cost-v1" or not self.experimental
+        ):
+            raise RuntimeError("Invalid Test recovery parent")
         if (any(type(value) is not UUID or not value.int for value in (
                 self.organization_id, self.owner_auth_user_id, self.run_id,
             ))

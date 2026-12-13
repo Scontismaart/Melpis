@@ -294,6 +294,31 @@ async def final_evidence(pool, organization, attempt):
     }
 
 
+async def recover_with_checkpoint(app, attempt_id, headers, directory):
+    """Call only the in-process recovery endpoint. Preserve diagnostics before DB readback."""
+    import httpx
+
+    permit = app.state.openrouter_paid_test
+    permit.assert_test_process()
+    target = directory / "recovery-diagnostic.json"
+    # Exclusive creation before any lookup. Never reopen an existing run after interruption.
+    with os.fdopen(os.open(target, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "w", encoding="utf-8") as file:
+        reply = None
+        try:
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app, raise_app_exceptions=False), base_url="http://test",
+            ) as client:
+                path = f"/api/billing/provider-attempts/{UUID(str(attempt_id))}/recover"
+                reply = await client.post(path, headers=headers)
+            return reply
+        finally:
+            # Server-only trace populated by a fixed vocabulary. No request, response or identifiers.
+            json.dump({"version": 1, "http": reply.status_code if reply is not None else None,
+                       "lookup": permit.lookup_diagnostics, "readback": "pending"}, file, allow_nan=False)
+            file.flush()
+            os.fsync(file.fileno())
+
+
 async def experiment(context, provider_organization, workspace, run_id, key, report, *, private_key, kid):
     import asyncpg
     import httpx
@@ -387,7 +412,9 @@ async def experiment(context, provider_organization, workspace, run_id, key, rep
                     raise ExperimentError("Scadenza lease inattesa")
                 await asyncio.sleep(wait + 0.1)
                 recovery = f"/api/billing/provider-attempts/{before['id']}/recover"
-                first = await client.post(recovery, headers=bearer())
+                first = await recover_with_checkpoint(
+                    app, before["id"], bearer(), state_directory() / run_id.hex,
+                )
                 report["recovery_status"] = first.status_code
                 after = await attempt_state(pool, organization)
                 evidence = await final_evidence(pool, organization, after)
