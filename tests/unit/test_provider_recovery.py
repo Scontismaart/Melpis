@@ -749,13 +749,33 @@ def _verify_rejected(payload, options, reason, **kwargs):
     (b"", "body_empty"), pytest.param(b"x" * (recovery._MAX_BODY + 1), "body_oversized", id="oversized"),
     (b'{"private-marker":', "json_malformed"), (b'{"x":NaN}', "json_nonfinite"),
     (b'{"private-marker":1,"private-marker":0}', "json_duplicate_key"),
-    (b'{"data":"\xff"}', "json_encoding"), pytest.param(b"[" * 5000, "json_depth", id="deep"),
+    (b'{"data":"\xff"}', "json_encoding"), pytest.param(b"[[[", "json_malformed", id="incomplete-array"),
     (b'{"data":1e999999999999999999999}', "json_number_invalid"),
     (b"[]", "envelope_invalid"), (b'{"data":null}', "data_invalid"),
 ])
 def test_verify_parse_rejections_are_static(paid_receipt, wire, reason):
     _, options = paid_receipt
     assert _verify_rejected(wire, options, reason)["failures"] == [reason]
+
+
+def test_parser_recursion_error_has_its_own_diagnostic(paid_receipt, monkeypatch):
+    _, options = paid_receipt
+
+    def depth_exceeded(*args, **kwargs):
+        raise RecursionError("private-marker")
+
+    monkeypatch.setattr(recovery.json, "loads", depth_exceeded)
+    _verify_rejected(b"{}", options, "json_depth")
+
+
+def test_deep_truncated_input_always_fails_closed(paid_receipt):
+    # Depending on interpreter limits the decoder reaches EOF or its depth limit first.
+    _, options = paid_receipt
+    trace = {}
+    with pytest.raises(recovery.ProviderReconciliationUnavailable):
+        recovery.verify_openrouter_generation(b"[" * 5000, **options, diagnostics=trace)
+    assert trace["stage"] == "verify" and trace["reason"] in {"json_depth", "json_malformed"}
+    assert trace["failures"] == [trace["reason"]]
 
 
 @pytest.mark.parametrize(("field", "value", "reason"), [
