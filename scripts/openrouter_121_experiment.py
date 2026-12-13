@@ -234,13 +234,19 @@ def receipt_evidence(metadata, dispatch_state):
     reported = (metadata.get("tier_source") in ("chat", "generation")
                 and metadata.get("service_tier") == "default")
     if "receipt_policy" in metadata:
-        from src.core.provider_recovery import TEXT_NULLABLE_COUNTERS
+        from src.core.provider_recovery import RECEIPT_NOTES, TEXT_NULLABLE_COUNTERS
 
         counters = metadata.get("unreported_counters")
-        if (metadata["receipt_policy"] != "text-cost-v1" or type(counters) is not list
+        if metadata["receipt_policy"] == "text-cost-v2":
+            notes = metadata.get("receipt_notes")
+            if (type(notes) is not list or notes != [name for name in RECEIPT_NOTES if name in notes]
+                    or ("latency_unreported" in notes) != (metadata.get("latency_ms") is None)):
+                raise ExperimentError("Note della ricevuta incoerenti")
+            evidence.update(receipt_notes=notes, latency_ms=metadata["latency_ms"])
+        if (metadata["receipt_policy"] not in ("text-cost-v1", "text-cost-v2") or type(counters) is not list
                 or counters != [name for name in TEXT_NULLABLE_COUNTERS if name in counters]):
             raise ExperimentError("Prova tariffaria incoerente")
-        evidence.update(receipt_policy="text-cost-v1", unreported_counters=counters)
+        evidence.update(receipt_policy=metadata["receipt_policy"], unreported_counters=counters)
         reported = reported or (metadata.get("tier_source") == "unreported"
                                 and "service_tier" in metadata and metadata["service_tier"] is None
                                 and metadata.get("chat_service_tier") is None)

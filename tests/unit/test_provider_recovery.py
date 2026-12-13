@@ -938,3 +938,54 @@ async def test_commit_failure_after_refusal_keeps_both_diagnostics():
             raise RuntimeError("private-marker")
     assert trace == {"stage": "finalize", "reason": "cost_observation_mismatch",
                      "failure_step": "commit_exception", "transaction": "commit_unknown"}
+
+
+@pytest.mark.parametrize("omit_latency", [True, False])
+def test_reviewed_receipt_preserves_unknown_latency_and_component_notes(experimental_receipt, omit_latency):
+    data, options = experimental_receipt
+    data.update(upstream_inference_cost=Decimal("0.000002"), upstream_inference_prompt_cost=0,
+                upstream_inference_completions_cost=Decimal("0.00000279"), latency=None)
+    if omit_latency:
+        del data["latency"]
+    trace = {}
+    evidence = recovery.verify_openrouter_generation(
+        {"data": data}, **options, text_cost=True, reviewed_test=True,
+        observed_cost="0.0000046", diagnostics=trace,
+    )
+    assert evidence.receipt_policy == "text-cost-v2" and evidence.latency_ms is None
+    assert evidence.receipt_notes == recovery.RECEIPT_NOTES
+    assert evidence.provider_cost_usd == "0.00000460" and trace["chat_cost_matches"] and trace["tariff_matches"]
+    assert trace["fields"]["latency"] == ("missing" if omit_latency else "null")
+    with pytest.raises(recovery.ProviderReconciliationUnavailable):
+        recovery.verify_openrouter_generation({"data": data}, **options, text_cost=True)
+
+
+@pytest.mark.parametrize(("field", "value"), [
+    ("is_byok", True), ("is_byok", None), ("item_byok", True), ("item_byok", None),
+    ("upstream_inference_request_cost", Decimal("0.00000001")), ("billed_duration_ms", 1),
+    ("native_tokens_cached", 1), ("cache_discount", 1), ("num_fetches", 1),
+    ("usage", 0), ("total_cost", Decimal("0.00000461")), ("total_cost", Decimal("0.02")),
+    ("upstream_inference_cost", -1), ("upstream_inference_prompt_cost", "private-marker"),
+    ("upstream_inference_completions_cost", True), ("latency", -1), ("latency", "private-marker"),
+    ("workspace_id", "foreign"), ("data_region", "global"), ("external_user", "foreign"),
+])
+def test_reviewed_notes_never_override_a_blocker(experimental_receipt, field, value):
+    data, options = experimental_receipt
+    data.update(upstream_inference_cost=Decimal("0.000001"), latency=None)
+    if field == "item_byok":
+        data["provider_responses"][0]["is_byok"] = value
+    else:
+        data[field] = value
+    trace = {}
+    with pytest.raises(recovery.ProviderReconciliationUnavailable):
+        recovery.verify_openrouter_generation(
+            {"data": data}, **options, text_cost=True, reviewed_test=True,
+            observed_cost="0.0000046", diagnostics=trace,
+        )
+    assert trace["reason"] and "private-marker" not in repr(trace)
+
+
+def test_reviewed_policy_rejects_non_text_path(experimental_receipt):
+    data, options = experimental_receipt
+    with pytest.raises(recovery.ProviderReconciliationUnavailable):
+        recovery.verify_openrouter_generation({"data": data}, **options, reviewed_test=True)

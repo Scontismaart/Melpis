@@ -52,9 +52,11 @@ class OpenRouterPaidTest:
 
     def __post_init__(self):
         self.assert_test_process()
+        if self.receipt_policy == "text-cost-v2" and self.recovery_parent is None:
+            raise RuntimeError("Missing prior Test worker")
         if self.recovery_parent is not None and (
             type(self.recovery_parent) is not UUID or not self.recovery_parent.int
-            or self.recovery_only is None or self.receipt_policy != "text-cost-v1" or not self.experimental
+            or self.recovery_only is None or self.receipt_policy != "text-cost-v2" or not self.experimental
         ):
             raise RuntimeError("Invalid Test recovery parent")
         if (any(type(value) is not UUID or not value.int for value in (

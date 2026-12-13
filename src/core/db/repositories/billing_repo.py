@@ -577,7 +577,7 @@ class BillingRepository(TenantScopedRepository):
                 return {"state": "uncertain"}
             renewal = paid_test.recovery_only if paid_route is not None else None
             if paid_route is not None and (renewal is not None or paid_test.receipt_policy is not None):
-                if paid_test.receipt_policy != "text-cost-v1":
+                if paid_test.receipt_policy != ("text-cost-v2" if paid_test.recovery_parent else "text-cost-v1"):
                     diag.reject("renewal_policy")
                     return {"state": "uncertain"}
                 if renewal != (attempt_id, runtime["generation_id"]):
@@ -789,7 +789,7 @@ class BillingRepository(TenantScopedRepository):
             await self._append_provider_attempt_evidence(
                 conn, organization_id, attempt_id, recovery_worker_id,
                 next_epoch, "recovery_claimed", {"provider": metadata.get("provider"),
-                    **({"recovery_only": True, "prior_epoch": prior_epoch, "receipt_policy": "text-cost-v1",
+                    **({"recovery_only": True, "prior_epoch": prior_epoch, "receipt_policy": paid_test.receipt_policy,
                         **({"parent_worker": str(parent)} if parent is not None else {}),
                         "generation_id": runtime["generation_id"]} if renewal is not None else {})},
             )
@@ -1012,7 +1012,7 @@ class BillingRepository(TenantScopedRepository):
             ):
                 diag.reject("owner_required" if member["ruolo"] != "owner" else "paid_scope_mismatch")
                 return False
-            text_cost = paid_route is not None and paid_test.receipt_policy == "text-cost-v1"
+            text_cost = paid_route is not None and paid_test.receipt_policy in ("text-cost-v1", "text-cost-v2")
             if paid_route is not None and (text_cost or paid_test.recovery_only is not None
                                            or paid_test.receipt_policy is not None or lease_epoch >= 4):
                 if not text_cost:
@@ -1022,6 +1022,9 @@ class BillingRepository(TenantScopedRepository):
                     diag.reject("renewal_binding")
                     return False
                 parent = paid_test.recovery_parent
+                if paid_test.receipt_policy != ("text-cost-v2" if parent else "text-cost-v1"):
+                    diag.reject("renewal_policy")
+                    return False
                 if not paid_route.get("endpoint_id") or lease_epoch != (5 if parent is not None else 4):
                     diag.reject("renewal_route" if not paid_route.get("endpoint_id") else "renewal_epoch")
                     return False
@@ -1031,7 +1034,7 @@ class BillingRepository(TenantScopedRepository):
                                 WHERE organization_id=$1 AND attempt_id=$2 AND worker_id=$3 AND lease_epoch=$5
                                   AND event_type='recovery_claimed' AND details @> $4::jsonb)""",
                             organization_id, attempt_id, recovery_worker_id,
-                            json.dumps({"receipt_policy": "text-cost-v1", "generation_id": evidence.generation_id,
+                            json.dumps({"receipt_policy": paid_test.receipt_policy, "generation_id": evidence.generation_id,
                                         "recovery_only": True, "prior_epoch": lease_epoch - 1,
                                         **({"parent_worker": str(parent)} if parent is not None else {})}), lease_epoch,
                         ):
@@ -1100,12 +1103,14 @@ class BillingRepository(TenantScopedRepository):
                 if text_cost:
                     from src.core.provider_recovery import text_cost_matches
 
-                    if evidence.receipt_policy != "text-cost-v1":
+                    if evidence.receipt_policy != paid_test.receipt_policy:
                         diag.reject("receipt_policy")
                         return False
                     if not text_cost_matches(paid_route, cost_usd, evidence.prompt_tokens, evidence.completion_tokens):
                         diag.reject("text_cost_mismatch")
                         return False
+                    if paid_test.receipt_policy == "text-cost-v2":
+                        proof["receipt_notes"] = list(evidence.receipt_notes)
                     proof.update(receipt_policy=evidence.receipt_policy,
                                  unreported_counters=list(evidence.unreported_counters))
                 elif evidence.receipt_policy is not None:

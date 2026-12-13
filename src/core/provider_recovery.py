@@ -67,7 +67,7 @@ class VerifiedOpenRouterGeneration(OpenRouterGenerationIdentity):
     prompt_tokens: int
     completion_tokens: int
     total_tokens: int
-    latency_ms: int
+    latency_ms: int | None
     finish_reason: str
     reasoning_tokens: int | None = None
     endpoint_id: str | None = None
@@ -75,6 +75,7 @@ class VerifiedOpenRouterGeneration(OpenRouterGenerationIdentity):
     tier_source: str | None = None
     receipt_policy: str | None = None
     unreported_counters: tuple[str, ...] = ()
+    receipt_notes: tuple[str, ...] = ()
 
     def __repr__(self):
         return "VerifiedOpenRouterGeneration(<verified>)"
@@ -165,7 +166,13 @@ class _Checks:
             return None
 
 
-def _text_cost_evidence(data, route, cost, prompt, completion, checks):
+RECEIPT_NOTES = (
+    "upstream_inference_cost_nonzero", "upstream_inference_prompt_cost_mismatch",
+    "upstream_inference_completions_cost_mismatch", "latency_unreported",
+)
+
+
+def _text_cost_evidence(data, route, cost, prompt, completion, checks, notes):
     checks.check("service_tier" in data, "service_tier_missing")
     tariff = text_cost_matches(route, cost, prompt, completion)
     checks.check(tariff, "text_tariff_mismatch", flag="tariff_matches")
@@ -176,7 +183,12 @@ def _text_cost_evidence(data, route, cost, prompt, completion, checks):
         if data.get(name) is not None:
             amount = checks.amount(data, name)
             if amount is not None:
-                checks.check(amount == 0, name + "_nonzero")
+                if name == "upstream_inference_cost" and notes is not None and amount > 0:
+                    # The reviewed workspace has no Bedrock key. Both authenticated
+                    # is_byok flags must still explicitly be false.
+                    notes.append("upstream_inference_cost_nonzero")
+                else:
+                    checks.check(amount == 0, name + "_nonzero")
     if "usage" in data:
         amount = checks.amount(data, "usage")
         if amount is not None and cost is not None:
@@ -190,7 +202,11 @@ def _text_cost_evidence(data, route, cost, prompt, completion, checks):
             if amount is not None and type(count) is int and 0 < count <= route[limit]:
                 with localcontext() as ctx:
                     ctx.prec = 28
-                    checks.check(amount == count * parse_stored_provider_usd(route[price]), name + "_mismatch")
+                    if amount != count * parse_stored_provider_usd(route[price]):
+                        if notes is not None:
+                            notes.append(name + "_mismatch")
+                        else:
+                            checks.check(False, name + "_mismatch")
     return tuple(name for name in TEXT_NULLABLE_COUNTERS if name in data and data[name] is None)
 
 
@@ -287,13 +303,14 @@ def verify_openrouter_generation(
     text_cost: bool = False,
     diagnostics: dict | None = None,
     observed_cost: str | None = None,
+    reviewed_test: bool = False,
 ) -> VerifiedOpenRouterGeneration:
     """Verify account-authenticated OpenRouter metadata against one attempt."""
     checks = _Checks(diagnostics, "verify")
     try:
         return _verify_generation(
             payload, generation_id, attempt_id, requested_model, attempt_created_at, expected_request_id,
-            free_route, paid_route, chat_tier, text_cost, observed_cost, checks,
+            free_route, paid_route, chat_tier, text_cost, observed_cost, reviewed_test, checks,
         )
     except ProviderReconciliationUnavailable:
         raise
@@ -302,7 +319,9 @@ def verify_openrouter_generation(
 
 
 def _verify_generation(payload, generation_id, attempt_id, requested_model, attempt_created_at,
-                       expected_request_id, free_route, paid_route, chat_tier, text_cost, observed_cost, checks):
+                       expected_request_id, free_route, paid_route, chat_tier, text_cost, observed_cost, reviewed_test, checks):
+    checks.check(type(reviewed_test) is bool and (not reviewed_test or text_cost is True), "invalid_reviewed_scope")
+    notes = [] if reviewed_test else None
     checks.check(type(text_cost) is bool, "text_policy_invalid")
     checks.check(safe_provider_generation_id(generation_id), "expected_generation_id_invalid")
     checks.check(not text_cost or (type(paid_route) is dict and "endpoint_id" in paid_route), "text_route_required")
@@ -396,12 +415,13 @@ def _verify_generation(payload, generation_id, attempt_id, requested_model, atte
     if paid_route is not None:
         unreported = ()
         if text_cost:
-            unreported = _text_cost_evidence(data, route, cost, prompt, completion, checks)
+            unreported = _text_cost_evidence(data, route, cost, prompt, completion, checks, notes)
         if "endpoint_id" in route:
             checks.check("error" not in payload, "envelope_error")
             receipt = _experimental_receipt(data, route, chat_tier, text_cost=text_cost, checks=checks)
             if text_cost:
-                receipt.update(receipt_policy="text-cost-v1", unreported_counters=unreported)
+                receipt.update(receipt_policy="text-cost-v2" if reviewed_test else "text-cost-v1",
+                               unreported_counters=unreported)
         elif route.get("experimental") is True:
             checks.check("endpoint_tag" in data, "endpoint_tag_missing")
             checks.check(data.get("service_tier") == "default", "legacy_tier_mismatch")
@@ -420,14 +440,22 @@ def _verify_generation(payload, generation_id, attempt_id, requested_model, atte
                 checks.check(not receipt, name + "_missing")
             elif checks.check(type(data[name]) is int, name + "_invalid"):
                 checks.check(data[name] == 0, name + "_nonzero")
-    latency = checks.amount(data, "latency")
+    if reviewed_test and data.get("latency") is None:
+        latency = None
+        notes.append("latency_unreported")
+    else:
+        latency = checks.amount(data, "latency")
+    if reviewed_test:
+        receipt["receipt_notes"] = tuple(notes)
+        if checks.diagnostics is not None:
+            checks.diagnostics["receipt_notes"] = list(notes)
     checks.finish()
     return VerifiedOpenRouterGeneration(
         **identity,
         prompt_tokens=usage.prompt_tokens,
         completion_tokens=usage.completion_tokens,
         total_tokens=usage.total_tokens,
-        latency_ms=round(latency),
+        latency_ms=None if latency is None else round(latency),
         finish_reason=finish_reason, reasoning_tokens=reasoning, **receipt,
     )
 
