@@ -383,6 +383,18 @@ class IndependentTipStore:
                 raise RestoreBlocked("Independent checkpoint pin unavailable")
             return pin
 
+    @contextmanager
+    def guard_paged_checkpoints(self, org, inventory_digest, pins):
+        """Keep reviewed pins stable until a short owner transaction commits."""
+        with self._connection() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            self._current(conn)
+            if (not pins or not _hex(inventory_digest, 64)
+                    or self._paged_inventory(conn) != inventory_digest
+                    or any(self._checkpoint(conn, org, backup) != pin for backup, pin in pins.items())):
+                raise RestoreBlocked("Webhook checkpoint authority changed before expiry")
+            yield
+
     def prepare_paged_checkpoint(self, store, previous_pin, candidate, *,
                                  verification_key, encryption_key, previous_keys=None):
         """Verify v5 readiness against current authority without committing anything.

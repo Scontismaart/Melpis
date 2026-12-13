@@ -122,7 +122,29 @@ evidence for #99. The legal basis, approved periods, disposal instructions
 and authority to preserve the minimum financial records belong to #100.
 These assignments are proposed and do not change those issues' gates.
 
-#### Proposed disposition of the global webhook replay proof (#91 A3)
+#### Approved ordinary Meta receipt workflow (#91 A3, 13 December 2026)
+
+The founder approved bounded actionability and manual handling of ambiguous
+deliveries. SQL117/120 remain the normal receipt and conclusion boundary.
+Ordinary expiry creates no new journal record per event. The previous
+requirement for universal upstream timestamp immutability and retirement
+of individual objects that were never created is superseded. Preserve
+actual outstanding commitments, including pending signed dispositions.
+The [owner procedure](a06-gdpr-runbook.md#meta-receipt-expiry-and-restore)
+separates expiry, recovery and release to traffic. See the PostgreSQL
+tests in test_webhook_expiry.py, test_meta_freshness.py and the isolated
+SQL115 rehearsal in test_a06_test_cohort.py.
+
+The founder identified all 42 reviewed bookings as test fixtures. A read-only
+SQL115 inventory confirmed one tenant, 42 parents, no releases, and 10
+audit entries across eight bookings repeating the test customer field.
+Release would expose those entries again. Preserve the active fence pending
+safe treatment of these copies and protection of older restores. There
+are 22 legacy global receipt rows without SQL120 conclusions. Their age
+alone never permits deletion. No production, provider, backup or historical
+row changes are part of this software update.
+
+#### Historical proposal, applicable only to actual extended proof obligations
 
 The ordinary receipt remains subject to 90 days from the worker's verified,
 committed conclusion. A legacy creation timestamp does not establish that

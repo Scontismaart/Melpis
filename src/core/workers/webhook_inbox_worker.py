@@ -3,6 +3,9 @@ import json
 import logging
 from contextlib import asynccontextmanager
 
+from src.core.channels.inbound.meta_freshness import (
+    defer_message, eligible, restrictive_template, whatsapp_fragments,
+)
 from src.core.db.repositories.webhook_inbox_repo import WebhookInboxRepository
 from src.core.db.inbound_worker_provenance import private_booking_worker_enabled, record_receipt
 
@@ -89,6 +92,14 @@ class WebhookInboxWorker:
             webhook = InstagramWebhook.model_validate(payload)
             for entry in webhook.entry:
                 for event in entry.messaging:
+                    if not eligible(event.timestamp, instagram=True):
+                        if event.message and not event.message.is_echo and event.message.text:
+                            owner = await igrepo.get_org_by_instagram_user_id(event.recipient.id)
+                            if not owner or str(owner["organization_id"]) != str(org_id):
+                                raise ValueError("Instagram tenant binding changed")
+                            await defer_message(repo, org_id, "instagram", event.sender.id,
+                                                event.message.text, row["trace_id"], event.timestamp)
+                        continue
                     await _handle_dm(repo, igrepo, entry.id, event,
                                      trace_id=row["trace_id"], expected_org_id=org_id)
         else:
@@ -99,11 +110,14 @@ class WebhookInboxWorker:
                 for change in entry.changes:
                     value = change.value
                     if row["channel"] == "whatsapp_template":
+                        if not restrictive_template(value, org_id, row["trace_id"]):
+                            continue
                         await repo.update_template_status(
                             organization_id=org_id, name=value.message_template_name,
                             language=value.message_template_language, status=value.message_template_status,
                             rejected_reason=getattr(value, "reason", None))
                         continue
+                    await whatsapp_fragments(repo, org_id, value, row["trace_id"])
                     for status in value.statuses or []:
                         await _handle_status_update(repo, org_id, status)
                     for msg in value.messages or []:

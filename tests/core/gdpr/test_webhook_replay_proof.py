@@ -16,7 +16,7 @@ pytestmark = pytest.mark.asyncio
 
 def delivery(*external_ids):
     return {"object": "whatsapp_business_account", "entry": [{"changes": [{"value": {"statuses": [
-        {"id": key, "timestamp": "1700000000", "status": "delivered"} for key in external_ids
+        {"id": key, "timestamp": str(int(datetime.now(timezone.utc).timestamp())), "status": "delivered"} for key in external_ids
     ]}}]}]}
 
 

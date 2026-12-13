@@ -1,3 +1,4 @@
+import time
 import hashlib
 import hmac
 import json
@@ -34,7 +35,7 @@ def _payload(phone_number_id: str):
                     "messages": [{
                         "from": "39000000001",
                         "id": "wamid.durable.inbox.1",
-                        "timestamp": "1712345678",
+                        "timestamp": str(int(time.time())),
                         "type": "text",
                         "text": {"body": "Ciao"},
                     }],

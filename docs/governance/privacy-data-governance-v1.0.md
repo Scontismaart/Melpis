@@ -72,6 +72,19 @@ Approvo le seguenti durate come policy standard di prodotto V1, da applicare all
 - Conservare soltanto identificativi e prove strettamente necessari.
 - Nessuna conservazione indefinita di contenuti personali sotto l'etichetta di audit.
 
+**Decisione A3 del fondatore · 13 dicembre 2026**
+
+Per Meta la ricevuta ordinaria scade a 90 giorni dalla conclusione verificata
+del worker. Non creare di norma prove estese. Limitare nel tempo l'azionabilità
+del singolo evento e impedire la ripetizione degli effetti, anche in ripristino.
+L'autenticità del corpo non garantisce che una futura consegna mantenga la
+stessa data. Sono ammesse eccezioni a gestione umana. Mantenere le opposizioni,
+le barriere di cancellazione e i vincoli di conservazione applicabili.
+Il digest è pseudonimo. Per le eventuali prove già create resta necessaria
+una disposizione specifica, senza rinnovo automatico o durata indefinita.
+La nuova regola non modifica i fatti contabili o la retention di altri dati.
+Vedi [procedura A3](../operations/a06-gdpr-runbook.md#meta-receipt-expiry-and-restore).
+
 **Prenotazioni e soggiorni conclusi**
 - Archivio operativo standard: massimo 12 mesi dalla conclusione.
 - Nessun testo conversazionale grezzo nell'archivio.

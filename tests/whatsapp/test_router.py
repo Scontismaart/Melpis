@@ -1,4 +1,5 @@
 import asyncpg
+import time
 import hashlib
 import hmac
 import json
@@ -121,7 +122,7 @@ class TestRouter:
                         "statuses": [{
                             "id": "wamid.test",
                             "status": "delivered",
-                            "timestamp": "1712345678",
+                            "timestamp": str(int(time.time())),
                             "recipient_id": "391234567890",
                         }],
                     },
@@ -145,7 +146,7 @@ class TestRouter:
             "object": "whatsapp_business_account",
             "entry": [{
                 "id": "123456789",
-                "changes": [{"field": "messages", "value": {"metadata": {"phone_number_id": "1234567890"}, "statuses": [{"id": "wamid.test", "status": "delivered", "timestamp": "1712345678", "recipient_id": "391234567890"}]}}],
+                "changes": [{"field": "messages", "value": {"metadata": {"phone_number_id": "1234567890"}, "statuses": [{"id": "wamid.test", "status": "delivered", "timestamp": str(int(time.time())), "recipient_id": "391234567890"}]}}],
             }],
         }
         body = json.dumps(payload).encode()
@@ -179,7 +180,7 @@ class TestRouter:
                         "messages": [{
                             "from": "391234567890",
                             "id": "wamid.inbound.test",
-                            "timestamp": "1712345678",
+                            "timestamp": str(int(time.time())),
                             "type": "text",
                             "text": {"body": "Ciao"},
                         }],
@@ -269,8 +270,8 @@ class TestRouter:
                         "messaging_product": "whatsapp",
                         "metadata": {"display_phone_number": "391234567890", "phone_number_id": "1234567890"},
                         "statuses": [
-                            {"id": "wamid.bad.callback", "status": "delivered", "timestamp": "1712345678", "recipient_id": "391234567890", "biz_opaque_callback_data": "not-a-uuid"},
-                            {"id": "wamid.good.callback", "status": "read", "timestamp": "1712345679", "recipient_id": "391234567890", "biz_opaque_callback_data": str(uuid.uuid4())},
+                            {"id": "wamid.bad.callback", "status": "delivered", "timestamp": str(int(time.time())), "recipient_id": "391234567890", "biz_opaque_callback_data": "not-a-uuid"},
+                            {"id": "wamid.good.callback", "status": "read", "timestamp": str(int(time.time())), "recipient_id": "391234567890", "biz_opaque_callback_data": str(uuid.uuid4())},
                         ],
                     },
                 }],
@@ -301,7 +302,7 @@ class TestRouter:
                     "value": {
                         "messaging_product": "whatsapp",
                         "metadata": {"display_phone_number": "391234567890", "phone_number_id": "1234567890"},
-                        "statuses": [{"id": "wamid.dup", "status": "delivered", "timestamp": "1712345678", "recipient_id": "391234567890"}],
+                        "statuses": [{"id": "wamid.dup", "status": "delivered", "timestamp": str(int(time.time())), "recipient_id": "391234567890"}],
                     },
                 }],
             }],
@@ -332,7 +333,7 @@ class TestRouter:
                         "messaging_product": "whatsapp",
                         "metadata": {"display_phone_number": "391234567890", "phone_number_id": "1234567890"},
                         "contacts": [{"profile": {"name": "Mario"}, "wa_id": "391234567890"}],
-                        "messages": [{"from": "391234567890", "id": "wamid.inbound.dup", "timestamp": "1712345678", "type": "text", "text": {"body": "Ciao"}}],
+                        "messages": [{"from": "391234567890", "id": "wamid.inbound.dup", "timestamp": str(int(time.time())), "type": "text", "text": {"body": "Ciao"}}],
                     },
                 }],
             }],
@@ -360,7 +361,7 @@ class TestRouter:
                     "value": {
                         "messaging_product": "whatsapp",
                         "metadata": {"display_phone_number": "391234567890", "phone_number_id": "1234567890"},
-                        "statuses": [{"id": "wamid.test", "status": "delivered", "timestamp": "1712345678", "recipient_id": "391234567890"}],
+                        "statuses": [{"id": "wamid.test", "status": "delivered", "timestamp": str(int(time.time())), "recipient_id": "391234567890"}],
                     },
                 }],
             }],
@@ -383,7 +384,7 @@ class TestRouter:
                         "messaging_product": "whatsapp",
                         "metadata": {"display_phone_number": "391234567890", "phone_number_id": "1234567890"},
                         "contacts": [],
-                        "messages": [{"from": "391234567890", "id": "wamid.inbound.nocontact", "timestamp": "1712345678", "type": "text", "text": {"body": "Ciao"}}],
+                        "messages": [{"from": "391234567890", "id": "wamid.inbound.nocontact", "timestamp": str(int(time.time())), "type": "text", "text": {"body": "Ciao"}}],
                     },
                 }],
             }],
@@ -408,9 +409,9 @@ class TestRouter:
                         "messaging_product": "whatsapp",
                         "metadata": {"display_phone_number": "391234567890", "phone_number_id": "1234567890"},
                         "statuses": [
-                            {"id": "wamid.seq", "status": "sent", "timestamp": "1712345676", "recipient_id": "391234567890"},
-                            {"id": "wamid.seq", "status": "delivered", "timestamp": "1712345677", "recipient_id": "391234567890"},
-                            {"id": "wamid.seq", "status": "read", "timestamp": "1712345678", "recipient_id": "391234567890"},
+                            {"id": "wamid.seq", "status": "sent", "timestamp": str(int(time.time())), "recipient_id": "391234567890"},
+                            {"id": "wamid.seq", "status": "delivered", "timestamp": str(int(time.time())), "recipient_id": "391234567890"},
+                            {"id": "wamid.seq", "status": "read", "timestamp": str(int(time.time())), "recipient_id": "391234567890"},
                         ],
                     },
                 }],
@@ -434,8 +435,8 @@ class TestRouter:
                     "value": {
                         "messaging_product": "whatsapp",
                         "metadata": {"display_phone_number": "391234567890", "phone_number_id": "1234567890"},
-                        "statuses": [{"id": "wamid.bad", "status": "delivered", "timestamp": "1712345678", "recipient_id": "391234567890", "biz_opaque_callback_data": "not-a-uuid"}],
-                        "messages": [{"from": "391234567890", "id": "wamid.good", "timestamp": "1712345678", "type": "text", "text": {"body": "Prenoto"}}],
+                        "statuses": [{"id": "wamid.bad", "status": "delivered", "timestamp": str(int(time.time())), "recipient_id": "391234567890", "biz_opaque_callback_data": "not-a-uuid"}],
+                        "messages": [{"from": "391234567890", "id": "wamid.good", "timestamp": str(int(time.time())), "type": "text", "text": {"body": "Prenoto"}}],
                     },
                 }],
             }],

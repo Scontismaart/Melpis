@@ -49,6 +49,7 @@ async def test_instagram_actual_ingestion_minimizes(monkeypatch):
 @pytest.mark.parametrize('channel', ['whatsapp', 'instagram'])
 def test_webhook_minimizes_before_inbox_enqueue(monkeypatch, channel):
     import json
+    import time
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
     from src.whatsapp import router as wa
@@ -60,10 +61,10 @@ def test_webhook_minimizes_before_inbox_enqueue(monkeypatch, channel):
     repo.get_org_by_phone_number_id = AsyncMock(return_value={'organization_id': org})
     igrepo = MagicMock(get_org_by_instagram_user_id=AsyncMock(return_value={'organization_id': org}))
     if channel == 'whatsapp':
-        raw = {'object':'whatsapp_business_account','entry':[{'id':'entry','changes':[{'field':'messages','value':{'metadata':{'phone_number_id':'1', 'display_phone_number':'referto segreto'},'contacts':[{'profile':{'name':'sensitive name'}}], 'messages':[{'id':'m','from':'123','type':'text','text':{'body':'STOP referto segreto'}, 'context':{'id':'referto segreto', 'from':'referto segreto'}}], 'statuses':[{'id':'status1','status':'failed','timestamp':'1','errors':[{'title':'referto segreto'}], 'conversation':{'secret':'referto segreto'}}]}}]}]}
+        raw = {'object':'whatsapp_business_account','entry':[{'id':'entry','changes':[{'field':'messages','value':{'metadata':{'phone_number_id':'1', 'display_phone_number':'referto segreto'},'contacts':[{'profile':{'name':'sensitive name'}}], 'messages':[{'id':'m','timestamp':str(int(time.time())),'from':'123','type':'text','text':{'body':'STOP referto segreto'}, 'context':{'id':'referto segreto', 'from':'referto segreto'}}], 'statuses':[{'id':'status1','status':'failed','timestamp':'1','errors':[{'title':'referto segreto'}], 'conversation':{'secret':'referto segreto'}}]}}]}]}
         mod = wa
     else:
-        raw = {'object':'instagram','entry':[{'id':'entry','messaging':[{'sender':{'id':'123'},'recipient':{'id':'456'},'message':{'mid':'m','text':'referto segreto','attachments':[{'payload':'secret'}]}, 'unexpected':{'secret':'referto segreto'}}]}]}
+        raw = {'object':'instagram','entry':[{'id':'entry','messaging':[{'timestamp':int(time.time() * 1000),'sender':{'id':'123'},'recipient':{'id':'456'},'message':{'mid':'m','text':'referto segreto','attachments':[{'payload':'secret'}]}, 'unexpected':{'secret':'referto segreto'}}]}]}
         mod = ig
     security = MagicMock(app_secret='', verify_token='')
     security.authenticate_and_read = AsyncMock(return_value=json.dumps(raw).encode())
