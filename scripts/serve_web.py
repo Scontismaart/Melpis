@@ -204,7 +204,7 @@ class DevHandler(BaseHTTPRequestHandler):
                 target = candidate
             elif not Path(rel_sub).suffix:
                 target = WEB / "index.html"
-        elif path in ("/login.js", "/register.js", "/auth.js", "/auth.css", "/config.js"):
+        elif path in ("/login.js", "/register.js", "/auth.js", "/auth.css", "/auth-v2.css", "/config.js"):
             target = WEB / path.lstrip("/")
         elif (LANDING / path.lstrip("/")).is_file():
             target = LANDING / path.lstrip("/")

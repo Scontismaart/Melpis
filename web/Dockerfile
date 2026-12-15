@@ -60,7 +60,7 @@ COPY --from=landing-builder /landing-v2/dist/images/ /usr/share/nginx/html/landi
 COPY --from=landing-builder /landing-v2/nginx-policy.conf /etc/nginx/melpis-landing-v2.conf
 
 # â”€â”€ Pagine di accesso e registrazione dedicate (/accedi/, /registrati/) â”€â”€
-COPY login.html login.js register.html register.js auth.js auth.css /usr/share/nginx/html/
+COPY login.html login.js register.html register.js auth.js auth.css auth-v2.css /usr/share/nginx/html/
 
 # â”€â”€ Dashboard (sotto /app/) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 COPY --from=dashboard-builder /tmp/style.css /usr/share/nginx/html/app/style.css

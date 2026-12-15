@@ -678,12 +678,24 @@ function localizeAuth(html, routeKey, lang, bundle) {
 
   if (lang === 'it') return res;
 
+  const story = {
+    en: ['AI customer support.', 'Automation for your business.', 'Melpis helps you manage customers, automate bookings and simplify your day-to-day work.', 'or'],
+    es: ['Atención al cliente con IA.', 'Automatización para tu negocio.', 'Melpis te ayuda a gestionar clientes, automatizar reservas y simplificar tu trabajo diario.', 'o'],
+    fr: ['Service client avec l’IA.', 'Automatisation pour votre entreprise.', 'Melpis vous aide à gérer vos clients, à automatiser les réservations et à simplifier votre quotidien.', 'ou'],
+    de: ['Kundenservice mit KI.', 'Automatisierung für Ihr Unternehmen.', 'Melpis hilft Ihnen, Kunden zu betreuen, Buchungen zu automatisieren und Ihren Arbeitsalltag zu vereinfachen.', 'oder'],
+  }[lang];
+  if (story) {
+    const [headline, automation, description, divider] = story;
+    res = res.replace(/(<p class="mv2-auth-story-title">)[\s\S]*?(<\/p>)/, `$1<span>${headline}</span> <span>${automation}</span>$2`);
+    res = res.replace(/(<p class="mv2-auth-story-text">)[\s\S]*?(<\/p>)/, `$1${description}$2`);
+    res = res.replace('<div class="accedi-divider">oppure</div>', `<div class="accedi-divider">${divider}</div>`);
+  }
+
   if (routeKey === 'login' && a.login) {
     const l = a.login;
     res = res.replace(/<h1 id="accesso-title">.*?<\/h1>/, `<h1 id="accesso-title">${l.heading}</h1>`);
     res = res.replace(/<p class="accesso-help" id="accesso-help">.*?<\/p>/, `<p class="accesso-help" id="accesso-help">${l.subtitle}</p>`);
     res = res.replace(/<\/svg>\s*Accedi con Google/i, `</svg>\n      ${l.google_btn}`);
-    res = res.replace(/<div class="accedi-divider">oppure con email<\/div>/, `<div class="accedi-divider">${l.divider}</div>`);
     res = res.replace(/<label for="accesso-email">Email<\/label>/, `<label for="accesso-email">${l.email_label}</label>`);
     res = res.replace(/<label for="accesso-password">Password<\/label>/, `<label for="accesso-password">${l.password_label}</label>`);
     res = res.replace(/placeholder="nome@attivita\.it"/g, `placeholder="${l.email_placeholder || 'name@business.com'}"`);
@@ -694,6 +706,7 @@ function localizeAuth(html, routeKey, lang, bundle) {
 
     if (a.recover) {
       res = res.replace(/Inserisci l'email con cui ti sei registrato.*?nuova password\./, a.recover.instructions);
+      res = res.replace('<label for="recover-email">Email</label>', `<label for="recover-email">${a.recover.email_label}</label>`);
       res = res.replace(/<button type="submit" class="review-analyze" id="recover-save">Invia link di recupero<\/button>/, `<button type="submit" class="review-analyze" id="recover-save">${a.recover.submit_btn}</button>`);
       res = res.replace(/← Torna al login/, a.recover.back_to_login);
     }
@@ -709,7 +722,6 @@ function localizeAuth(html, routeKey, lang, bundle) {
     res = res.replace(/<h1 id="register-title">.*?<\/h1>/, `<h1 id="register-title">${r.heading}</h1>`);
     res = res.replace(/<p class="accesso-help" id="register-help">.*?<\/p>/, `<p class="accesso-help" id="register-help">${r.subtitle}</p>`);
     res = res.replace(/<\/svg>\s*Continua con Google/i, `</svg>\n      ${r.google_btn}`);
-    res = res.replace(/<div class="accedi-divider">oppure con email<\/div>/, `<div class="accedi-divider">${r.divider}</div>`);
     res = res.replace(/<label for="reg-nome">Nome dell'attività<\/label>/, `<label for="reg-nome">${r.business_label}</label>`);
     res = res.replace(/placeholder="Es\. Trattoria Da Mario"/, `placeholder="${r.business_placeholder}"`);
     res = res.replace(/<label for="reg-email">Email di lavoro<\/label>/, `<label for="reg-email">${r.email_label}</label>`);
