@@ -1,5 +1,7 @@
 # Prompt operativi per la roadmap del SaaS
 
+> **ARCHIVIO STORICO SUPERATO (aggiornamento 2026-12-16):** I prezzi (€49/€99/€199) e i vecchi requisiti citati nei prompt storici sottostanti sono superati dalle decisioni V1 vigenti (€29/€69/€149 mensili-only, RAG incluso in tutti i piani; vedi `src/core/billing/plans.py` e `docs/operations/billing-release-runbook.md`).
+
 > **Nota sulle skill citate**: questo documento è pensato per più AI operative in parallelo su questo progetto (Codex, DeepSeek, GLM), ciascuna con il proprio pacchetto skill configurato nel proprio ambiente. Skill come `systematic-debugging`, `using-git-worktrees`, `dispatching-parallel-agents`, `subagent-driven-development`, `design-taste-frontend`, `minimalist-ui`, `high-end-visual-design`, `brandkit`, `finishing-a-development-branch`, `full-output-enforcement` non sono disponibili in Claude via questa chat (verificato in `/mnt/skills/user/`, che contiene solo: `brainstorming`, `writing-plans`, `test-driven-development`, `executing-plans`, `verification-before-completion`, `requesting-code-review`, più le skill di marketing). Se questo prompt viene incollato qui, Claude userà solo il sottoinsieme disponibile e ignorerà silenziosamente il resto — non è un errore, è previsto. Per Codex/DeepSeek/GLM, verificare che il pacchetto skill referenziato sia effettivamente installato nel loro ambiente prima di incollare.
 
 Ogni blocco = un punto della roadmap. Contiene:

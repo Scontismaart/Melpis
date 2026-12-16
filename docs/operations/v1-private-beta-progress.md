@@ -1,10 +1,23 @@
 # Melpis V1 private beta progress register
 
-**Intake snapshot date:** 2026-10-24; historical cycle update: 2026-10-26; current evidence refresh: 2026-11-15
+**Intake snapshot date:** 2026-10-24; historical cycle update: 2026-10-26; prior refresh: 2026-11-15; **Phase A refresh: 2026-12-16**
 **Repository:** [Scontismaart/Melpis](https://github.com/Scontismaart/Melpis)
 **Purpose:** evidence-based readiness register for the private beta. This records GitHub state and the roadmap snapshot; it does not certify remote infrastructure, providers, or production.
 
-## Current evidence refresh — 2026-11-15
+## Current evidence refresh — 2026-12-16 (Phase A)
+
+Only four V1 issues remain open: **#97 (C02 Infrastructure)**, **#98 (C03 Meta & Google Calendar)**, **#101 (D01 Integrated release & commercial readiness)**, and **#102 (D02 Beta onboarding)**. All other V1 issues (#85–#96, #99, #100, #121, #196) have completed their respective approved scopes on `main` (`9e5c5177`, PR #277).
+
+| Area | Phase A verified state (2026-12-16) | Remaining Phase B operational boundary |
+|---|---|---|
+| #97 Infra software & Compose | Single-VPS topology consolidated: duplicate `worker-inbound`/`worker-retry` removed from `compose.production.yml`; `api` runs in-process loops (`--workers 1`, `MELPIS_COMPOSE_RUNTIME=true`) with `/api/health` + `/api/health/live` staleness checks; `supervisor` isolated on `supervisor_egress` with `.runtime/supervisor.dsn` secret and `/tmp/reap.ok` probe; Caddy pinned to `172.30.0.2/32`; Valkey unprivileged on internal `cache_private`; bounded log rotation across all services; `scripts/backup_supabase_r2.sh` preserves owners/privileges, uses `--if-none-match '*'`, enforces EU R2 endpoint and removes automatic deletion; `scripts/c01_staging_snapshot.py` adds `capture_inventory_candidate`; `scripts/release_preflight.py` adds `--staging-transport`; SQL116–122 blob hashes re-verified unchanged. | Domain purchase, VPS provisioning, real TLS/DNS, 4 email addresses + transactional SMTP, external uptime monitor, clean SQL115 backup + v5 journal anchor + SQL116–122 cutover, live host capacity test and restore/rollback drill. |
+| #101 Commercial software & QA | Early failed Stripe renewal preserves remaining paid period until `current_period_end` without early quota reset and blocks AI on expiry while preserving dashboard/manual operations; atomic global + per-tenant USD budget caps and kill switch (`MELPIS_AI_SPEND_MODE`) implemented over A03 evidence (`src/core/provider_budget.py`); multilingual booking completion lexical guard extended across IT/EN/FR/DE/ES; obsolete pricing/infra docs reconciled. | Legal/fiscal professional sign-off & `LEGAL_*` identity tokens, B2B/B2C & PDF quota founder decisions, live OpenRouter EU benchmark (20B vs 120B) & commercial AI GO, Stripe Test/Live public webhook & historical trial check, Production schema certification. |
+| #98 Meta & Calendar prep | Unified Meta staging E2E runbook (`docs/operations/c03-meta-staging-e2e.md`), C05/A06 provider commissioning checklist, architecture docs (`messaging.md`, `integrations.md`), and offline integrated Meta E2E regression added alongside existing `b01-google-staging-e2e.md` and `calendar-production-readiness.md`. | Real HTTPS callback, authorized Meta test recipients, real Google OAuth Test account & calendar create/update/delete/revoke E2E, provider terms/account receipts. |
+| #102 Onboarding prep | Updated `docs/SMOKE-ONBOARDING.md`, beta onboarding & escalation/AI-stop rehearsal runbook, read-only operator metrics/cost SQL pack, daily beta ops checklist, and sanitized feedback log template. | D01 GO beta, selecting 3–5 real businesses, assisted setup and live daily monitoring. |
+
+The dated sections below remain preserved as historical audit trail.
+
+## Prior evidence refresh — 2026-11-15
 
 This addendum updates only evidence that changed after the 2026-10-26 snapshot below. The dated sections remain historical; their old `main` SHA and CI totals are not current.
 

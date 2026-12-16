@@ -30,6 +30,12 @@ def assert_ai_generation_allowed(billing: dict | None) -> None:
     status = billing.get("subscription_status")
     if status not in {"active", "trialing"} or is_org_suspended(status, billing.get("trial_end")):
         raise AIGenerationBlocked("subscription is not active")
+    # Some callers only carry a quota projection. Reservation and dispatch
+    # always verify the full period again from the locked organization.
+    if status == "active" and "current_period_end" in billing:
+        end = billing["current_period_end"]
+        if not isinstance(end, datetime) or end.tzinfo is None or end <= datetime.now(timezone.utc):
+            raise AIGenerationBlocked("paid period unavailable or expired")
     limit = billing.get("messages_limit")
     used = billing.get("messages_used_this_period")
     if (not isinstance(limit, int) or isinstance(limit, bool) or limit <= 0

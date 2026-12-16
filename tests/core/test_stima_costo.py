@@ -29,3 +29,15 @@ def test_stima_modelli_default_di_routing():
     for model in modelli:
         assert stima_costo_eur(model, 1000, 1000) is not None, \
             f"modello di default senza prezzo: {model}"
+
+
+def test_stima_openrouter_paid_non_zero_vs_free_models():
+    paid = stima_costo_eur("openrouter/openai/gpt-oss-20b", 1_000_000, 1_000_000)
+    assert paid is not None and paid > 0.0
+    assert paid == round(0.07 + 0.15, 6)
+
+    paid_120b = stima_costo_eur("openrouter/openai/gpt-oss-120b", 1_000_000, 1_000_000)
+    assert paid_120b == round(0.15 + 0.60, 6)
+
+    assert stima_costo_eur("groq/openai/gpt-oss-20b", 1_000_000, 1_000_000) == 0.0
+    assert stima_costo_eur("openrouter/meta-llama/llama-3.3-70b-instruct:free", 100_000, 50_000) == 0.0

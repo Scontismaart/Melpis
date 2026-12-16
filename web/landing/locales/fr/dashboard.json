@@ -603,6 +603,7 @@
     "trial_quota_reached": "L’essai a pris fin car le quota a été atteint.",
     "trial_ends": "L’essai prend fin le {{date}} ou lorsque le quota est atteint.",
     "trial_ended": "L’essai est terminé.",
-    "period_ends": "La période en cours prend fin le {{date}}."
+    "period_ends": "La période en cours prend fin le {{date}}.",
+    "period_expired": "Période payée expirée le {{date}}. Les réponses IA sont suspendues jusqu’au renouvellement ; le tableau de bord et les actions manuelles restent disponibles."
   }
 }

@@ -86,8 +86,35 @@ def test_candidate_deployment_uses_one_private_encoder_and_no_caller_fallback():
     assert encoder["command"][encoder["command"].index("--limit-concurrency") + 1] == "32"
     assert encoder["mem_limit"] == "1536m"
     assert encoder["read_only"] is True
-    for name in ["api", "worker-inbound", "worker-retry", "supervisor"]:
-        assert services[name]["environment"]["MELPIS_EMBEDDING_BACKEND"] == "shared"
-        assert services[name]["environment"]["MELPIS_EMBEDDING_ENGINE"] == "onnx"
-        assert services[name]["secrets"] == ["embedding_token"]
-        assert "embedding_private" in services[name]["networks"]
+    assert set(services) == {"api", "embedding"}
+    assert services["api"]["environment"]["MELPIS_EMBEDDING_BACKEND"] == "shared"
+    assert services["api"]["environment"]["MELPIS_EMBEDDING_ENGINE"] == "onnx"
+    assert services["api"]["secrets"] == ["embedding_token"]
+    assert "embedding_private" in services["api"]["networks"]
+
+
+def test_compose_worker_and_network_isolation():
+    root = Path(__file__).resolve().parents[2]
+    base = yaml.safe_load((root / "compose.production.yml").read_text(encoding="utf-8"))
+    services = base["services"]
+    assert set(services) == {"caddy", "api", "web", "supervisor", "valkey"}
+    assert services["valkey"]["networks"] == ["cache_private"]
+    assert base["networks"]["cache_private"]["internal"] is True
+    assert "cache_private" in services["api"]["networks"]
+    assert "cache_private" not in services["web"]["networks"]
+    import ipaddress
+    ip = services["caddy"]["networks"]["app_internal"]["ipv4_address"]
+    subnet = base["networks"]["app_internal"]["ipam"]["config"][0]
+    assert ipaddress.ip_address(ip) not in ipaddress.ip_network(subnet["ip_range"])
+    api = services["api"]
+    assert api["environment"]["TRUSTED_PROXY_CIDRS"] == ip + "/32"
+    assert api["environment"]["MELPIS_COMPOSE_RUNTIME"] == "true"
+    assert api["command"][api["command"].index("--workers") + 1] == "1"
+    assert "env_file" not in services["supervisor"]
+    assert services["supervisor"]["secrets"] == ["supervisor_dsn"]
+    assert "reap.ok" in str(services["supervisor"]["healthcheck"])
+    for name in ("caddy", "web", "api", "supervisor", "valkey"):
+        logging_cfg = services[name].get("logging") or {}
+        assert logging_cfg.get("driver") == "json-file", name
+        assert logging_cfg.get("options", {}).get("max-size") == "10m", name
+        assert str(logging_cfg.get("options", {}).get("max-file")) == "3", name

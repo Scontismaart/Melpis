@@ -1,5 +1,11 @@
 # A06 GDPR rights operations runbook
 
+> **Staging baseline status (2026-12-16):** Staging (`ucncxwnhcdrqonknkvau`) is
+> currently aligned through **SQL115** (61 migration entries). References below
+> to "Staging migration 104 baseline" or "candidate SQL106/109/113/114/115"
+> reflect historical dated milestones preserved for auditability. Pending
+> cutover is strictly **SQL116–SQL122** (`docs/operations/c01-staging-cutover-116-122.md`).
+
 ## Meta receipt expiry and restore
 
 This procedure requires the coordinated SQL122 cutover and the reviewed API

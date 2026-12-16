@@ -37,10 +37,11 @@ supersede the pending commissioning statements in the historical evidence below.
   without claiming those copies were deleted. Active-provider specific
   adapters and authorization remain deployment-dependent.
 - The backup candidate detects overdue ordinary backups at the exact 30-day
-  boundary. The seven-day ordinary backup rotation validates the full
-  expired-object listing and confirms exact remote ciphertext and manifest
-  readback before deleting old objects. A failed inventory or a missing
-  replacement is an error. Independent journal inventory retirement still
+  boundary. *(2026-12-16 Phase A update: `scripts/backup_supabase_r2.sh` no
+  longer performs automatic `delete-object` rotation after seven days; it
+  preserves owners/privileges, uploads with `--if-none-match '*'`, verifies
+  readback, and reports `objects due for review` only. Retiring recoverable
+  copies is a separate authorized operation.)* Independent journal inventory retirement still
   requires its signed exact-unrecoverable evidence before advancing the
   authoritative coverage floor. The deployed backup job and monitoring
   remain subject to the operational gate.

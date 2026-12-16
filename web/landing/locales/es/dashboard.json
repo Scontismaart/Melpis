@@ -603,6 +603,7 @@
     "trial_quota_reached": "La prueba terminó al alcanzar la cuota.",
     "trial_ends": "La prueba termina el {{date}} o al alcanzar la cuota.",
     "trial_ended": "La prueba ha terminado.",
-    "period_ends": "El periodo actual termina el {{date}}."
+    "period_ends": "El periodo actual termina el {{date}}.",
+    "period_expired": "El periodo de pago venció el {{date}}. Las respuestas de IA están pausadas hasta la renovación; el panel y las acciones manuales siguen disponibles."
   }
 }

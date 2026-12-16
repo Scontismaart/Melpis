@@ -60,3 +60,37 @@ def test_runtime_env_exposes_only_allowlisted_public_legal_values(tmp_path):
     content = output.read_text(encoding="utf-8")
     assert "DATABASE_URL" not in content
     assert set(line.split("=", 1)[0] for line in content.splitlines()) == set(_MODULE.LEGAL_FIELDS)
+
+
+@pytest.mark.parametrize(
+    "bad_value",
+    [
+        "ITXXXXXXXXXXX",
+        "changeme@melpis.invalid",
+        "your-company-name",
+        "insert_here",
+        "da definire",
+    ],
+)
+def test_renderer_rejects_placeholder_markers(tmp_path, bad_value):
+    values = reviewed_values()
+    values["LEGAL_ENTITY_NAME"] = bad_value
+    with pytest.raises(ValueError, match="placeholder"):
+        _MODULE.render_tree(Path("web/landing"), tmp_path / "runtime-legal", values)
+
+
+def test_api_direct_legal_route_fails_closed_when_unrendered_in_production(tmp_path, monkeypatch):
+    from src.api import main as api_main
+
+    unrendered = tmp_path / "privacy.html"
+    unrendered.write_text("<html><body>{{LEGAL_ENTITY_NAME}}</body></html>", encoding="utf-8")
+    monkeypatch.setattr(api_main, "_landing_dir", str(tmp_path))
+    monkeypatch.setenv("APP_ENV", "production")
+
+    resp = api_main._serve_legal_html("privacy.html")
+    assert resp.status_code == 503
+
+    rendered = tmp_path / "termini.html"
+    rendered.write_text("<html><body>Melpis S.r.l.</body></html>", encoding="utf-8")
+    ok_resp = api_main._serve_legal_html("termini.html")
+    assert getattr(ok_resp, "status_code", 200) == 200

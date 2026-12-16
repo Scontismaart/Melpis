@@ -39,7 +39,7 @@ _STREAMED = {"renew_stream_true": "true", "renew_stream_null": "null", "renew_st
 _EPOCH5 = (*_STREAMED, "renew_stream_parent", "renew_stream_404")
 _INVALID_HISTORY = {"renew_worker", "renew_prior", "renew_marker", "renew_next_foreign", "renew_stream_parent"}
 _NEXT = ("renew_next", "renew_next_foreign", "renew_next_rejected", "renew_next_chat", *_EPOCH5)
-_SUCCESS = {"recover", "concurrent", "renew", "renew_next", *_STREAMED}
+_SUCCESS = {"bounded", "recover", "concurrent", "renew", "renew_next", *_STREAMED}
 _RENEWALS = (
     *_NEXT, "renew_cancel", "renew_multi", "renew", "renew_404", "renew_price", "renew_chat_cost", "renew_cache", "renew_extra",
     "renew_missing", "renew_tier", "renew_rollback", "renew_worker", "renew_prior", "renew_marker",
@@ -110,12 +110,12 @@ async def _fixture_expired_second_claim(pool, org_id, attempt_id, scenario):
      (True, "rollback"), (True, "uncertified"), (True, "changed_key"), (True, "over_budget"),
      (True, "zero_cost"), (True, "missing_cost"), (True, "wrong_region"),
      (True, "wrong_endpoint"), (True, "missing_endpoint"), (True, "wrong_tier"),
-     (True, "wrong_provider_organization"), (True, "concurrent"), (True, "http_400"), (True, "no_tier"),
+     (True, "wrong_provider_organization"), (True, "concurrent"), (True, "http_400"), (True, "no_tier"), (True, "bounded"),
      *((True, case) for case in _RENEWALS)],
     ids=["free", "eu-paid-test", "eu-no-permit", "eu-revoked-owner", "eu-audit-rollback",
          "eu-uncertified-bound", "eu-changed-key", "eu-over-budget", "eu-zero-cost",
          "eu-missing-cost", "eu-wrong-region", "eu-wrong-endpoint", "eu-missing-endpoint",
-         "eu-wrong-tier", "eu-wrong-provider-organization", "eu-concurrent", "eu-http-400", "eu-no-tier",
+         "eu-wrong-tier", "eu-wrong-provider-organization", "eu-concurrent", "eu-http-400", "eu-no-tier", "eu-bounded",
          *("eu-" + case.replace("_", "-") for case in _RENEWALS)],
 )
 async def test_openrouter_recovery_through_authenticated_simulator(
@@ -128,6 +128,10 @@ async def test_openrouter_recovery_through_authenticated_simulator(
     from src.core.receptionist.conversation_orchestrator import ConversationOrchestrator
 
     org_id = sample_org["id"]
+    if scenario == "bounded":
+        monkeypatch.setenv("MELPIS_AI_SPEND_MODE", "bounded")
+        monkeypatch.setenv("MELPIS_AI_GLOBAL_USD", "0.0100046")
+        monkeypatch.setenv("MELPIS_AI_TENANT_USD_" + org_id.hex.upper(), "0.0100046")
     workspace_id = str(uuid.uuid4())
     provider_organization_id = "org_fixture_121"
     auth_user_id = uuid.uuid4()
@@ -729,3 +733,18 @@ async def test_openrouter_recovery_through_authenticated_simulator(
             WHERE organization_id=$1 AND target_id=$2 AND action='provider_attempt.reconciled'""",
         org_id, prior["id"],
     ) == (1 if scenario in _SUCCESS else 0)
+
+    if scenario == "bounded":
+        from src.core.provider_budget import reserve_dispatch, SpendDenied
+        # A second *economic check* fits only once the real application
+        # transaction replaced the hold by exactly the simulated charge.
+        assert await pg_pool.fetchval(
+            """SELECT details->>'budget_hold_usd' FROM provider_attempt_evidence
+                WHERE organization_id=$1 AND attempt_id=$2 AND event_type='dispatch_authorized'""",
+            org_id, prior["id"],
+        ) == "0.01"
+        async with pg_pool.acquire() as conn, conn.transaction():
+            await reserve_dispatch(conn, org_id, uuid.uuid4(), route)
+            monkeypatch.setenv("MELPIS_AI_GLOBAL_USD", "0.0100045")
+            with pytest.raises(SpendDenied):
+                await reserve_dispatch(conn, org_id, uuid.uuid4(), route)

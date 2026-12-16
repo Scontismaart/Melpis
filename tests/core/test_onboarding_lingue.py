@@ -28,7 +28,7 @@ def _profile(**overrides):
     return OnboardingProfileInput(**data)
 
 
-[pytest.mark.asyncio]
+@pytest.mark.asyncio
 async def test_save_e_get_con_lingue_personalizzate(repo, sample_org):
     saved = await onboarding.save_profile(
         sample_org["id"],
@@ -45,14 +45,14 @@ async def test_save_e_get_con_lingue_personalizzate(repo, sample_org):
     assert fetched["profilo"]["lingue_supportate"] == ["it", "en", "de"]
 
 
-[pytest.mark.asyncio]
+@pytest.mark.asyncio
 async def test_default_italiano_senza_lingue(repo, sample_org):
     saved = await onboarding.save_profile(sample_org["id"], _profile(), repo)
     assert saved["lingue_supportate"] == ["it"]
     assert saved["lingua_default"] == "it"
 
 
-[pytest.mark.asyncio]
+@pytest.mark.asyncio
 async def test_sync_business_profile_round_trip_con_lingue(repo, sample_org):
     """Il JSON su organizations.business_profile deve portare anche le lingue:
     _profile_from_dict (responder reale) deve rileggerle 1:1."""
@@ -72,7 +72,7 @@ async def test_sync_business_profile_round_trip_con_lingue(repo, sample_org):
     assert riletto.verticale == "parrucchiere"
 
 
-[pytest.mark.asyncio]
+@pytest.mark.asyncio
 async def test_profile_from_dict_default_italiano_senza_lingue():
     riletto = _profile_from_dict(
         {"nome": "X", "tipo_attivita": "ristorante", "tono": "t", "orari": "9-18"}
@@ -82,7 +82,7 @@ async def test_profile_from_dict_default_italiano_senza_lingue():
     assert riletto.verticale is None
 
 
-[pytest.mark.asyncio]
+@pytest.mark.asyncio
 async def test_profile_from_dict_carica_verticale_e_lingue():
     riletto = _profile_from_dict(
         {

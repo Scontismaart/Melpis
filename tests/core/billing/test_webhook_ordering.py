@@ -1173,3 +1173,52 @@ async def test_equal_timestamp_trial_deadlines_converge_to_shortest(repo, sample
     assert billing["trial_end"] == shortened
     assert billing["messages_limit"] == 150
     assert billing["messages_used_this_period"] == 149
+
+
+@pytest.mark.parametrize("snapshot_first", [False, True])
+async def test_early_failure_preserves_paid_period_until_expiry(repo, sample_org, snapshot_first):
+    from src.core.billing.webhook_handler import handle_stripe_webhook
+    from src.core.billing.suspension import (
+        AIGenerationBlocked, assert_ai_generation_allowed, is_org_suspended,
+    )
+
+    org_id = sample_org["id"]
+    now = int(datetime.now(timezone.utc).timestamp())
+    end = now + 3600
+    await _bound_org(repo, org_id, status="active", period_start=end - 30 * 86400,
+                     period_end=end, used=11)
+    await repo.update_organization_billing(org_id, {"plan": "starter", "messages_limit": 150})
+    before = await repo.get_organization_billing(org_id)
+    next_period = dict(period_start=end, period_end=end + 30 * 86400)
+    failure = _current_paid_invoice("evt_early_failure", 3000 + int(snapshot_first),
+                                    amount=0, **next_period)
+    failure["type"] = "invoice.payment_failed"
+    failure["data"]["object"]["status"] = "open"
+    snapshot = _subscription_snapshot("evt_early_past_due", 3000 + int(not snapshot_first),
+                                      status="past_due", **next_period)
+    for event in sorted((snapshot, failure), key=lambda item: item["created"]):
+        await handle_stripe_webhook(event, repo, 7)
+        assert await _processed(repo, event["id"])
+        assert await repo.get_organization_billing(org_id) == before
+    assert_ai_generation_allowed(before)
+    assert await _audit_count(repo, org_id, "billing.webhook.payment_failed") == 1
+
+    paid = _current_paid_invoice("evt_early_paid", 3002, **next_period)
+    with pytest.raises(HTTPException, match="not yet effective"):
+        await handle_stripe_webhook(paid, repo, 7)
+    assert not await _processed(repo, paid["id"])
+    assert await repo.get_organization_billing(org_id) == before
+
+    # Advance the stored period fixture without sleeping or calling Stripe.
+    await _bound_org(repo, org_id, status="active", period_start=now - 30 * 86400,
+                     period_end=now, used=11)
+    expired = await repo.get_organization_billing(org_id)
+    assert not is_org_suspended(expired["subscription_status"])
+    with pytest.raises(AIGenerationBlocked, match="expired"):
+        assert_ai_generation_allowed(expired)
+    renewal = _current_paid_invoice("evt_effective_paid", 3003, period_start=now,
+                                    period_end=now + 30 * 86400)
+    assert (await handle_stripe_webhook(renewal, repo, 7))["action"] == "subscription_activated"
+    after = await repo.get_organization_billing(org_id)
+    assert after["messages_used_this_period"] == 0
+    assert_ai_generation_allowed(after)

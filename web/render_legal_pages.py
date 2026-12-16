@@ -25,7 +25,24 @@ LEGAL_FIELDS = (
     "LEGAL_DOCUMENT_EFFECTIVE_DATE",
 )
 LEGAL_TOKEN = re.compile(r"\{\{LEGAL_[A-Z_]+\}\}")
-PLACEHOLDER_MARKERS = ("<", ">", "placeholder", "replace-me", "example", "dummy")
+PLACEHOLDER_MARKERS = (
+    "<",
+    ">",
+    "xxx",
+    "placeholder",
+    "your-",
+    "your_",
+    "changeme",
+    "change-me",
+    "replace-me",
+    "example",
+    "dummy",
+    "_here",
+    "da definire",
+    "da compilare",
+    "user:pass@",
+    "username:password@",
+)
 TEMPLATE_PATHS = (
     "privacy.html",
     "termini.html",

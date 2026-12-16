@@ -1,5 +1,11 @@
 # Melpis — Piano di Abbonamento e Pricing Definitivo
 
+> **ARCHIVIO STORICO SUPERATO (aggiornamento 2026-12-16).**
+> Questo documento riflette una proposta iniziale (€49/€99/€199, prezzi annuali, RAG solo su Scala, overage soft-cap) **integralmente superata** dalle decisioni commerciali V1 approvate in #95/#99/#100:
+> - **Piani V1 mensili-only** (`STRIPE_ANNUAL_PRICING_ENABLED=false`): **Essenziale €29/mese** (500 risposte), **Crescita €69/mese** (2.000 risposte), **Scala €149/mese** (10.000 risposte), prezzi imponibili IVA esclusa, RAG incluso su tutti e tre i piani, trial 7 giorni / 150 risposte, hard cap applicativo A04.
+> - Fonti canoniche vigenti: `src/core/billing/plans.py`, `docs/operations/billing-release-runbook.md`, `docs/operations/b04-commercial-copy-parity-20261025.md`, `docs/operations/c05-unit-economics.md`.
+> Non utilizzare le cifre sottostanti per copy, configurazione Stripe o offerte commerciali.
+
 ## Decisione di fondo
 
 **Modello: Free-trial, non Freemium.** Da ottobre 2026 Meta fa pagare anche i messaggi di servizio WhatsApp — un piano gratuito permanente sarebbe un costo variabile infinito, non uno sconto una tantum. Un trial a tempo/conversazioni limitate dà lo stesso effetto "provo senza rischio" sul conversion rate, con un tetto di spesa noto in anticipo.

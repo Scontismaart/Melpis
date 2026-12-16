@@ -1,5 +1,20 @@
 # C01 staging cutover from SQL115 to SQL122
 
+> **Phase A commissioning addendum (2026-12-16):** All seven raw Git blob SHA-256
+> hashes for `SQL116`–`SQL122` in the table below remain **unchanged and verified
+> byte-for-byte** on `main` (`9e5c5177`, PR #277) and the Phase A branch. On
+> **13 December 2026 (#91 PR #277)**, the founder (1) approved bounded Meta
+> receipt expiry (A3), superseding the old universal anti-replay proof
+> retirement requirement in section "Founder-approved acceptance split" below,
+> and (2) classified all **42 quarantined Staging bookings** as test fixtures
+> (`scripts/a06_review_test_cohort.sql`, `tests/core/gdpr/test_a06_test_cohort.py`),
+> superseding the 21 December review deadline while preserving the active SQL115
+> quarantine fence pending safe cleanup and retirement of older backup copies.
+> During Phase B commissioning, re-pin the GHCR API/web image digests to the
+> merged Phase A release commit and use `scripts/c01_staging_snapshot.py`
+> (`capture_inventory_candidate`) to bind the clean SQL115 capture to the exact
+> tenant scope and current v5 journal anchor before cutover.
+
 Prepared 2026-11-30 for [#96](https://github.com/Scontismaart/Melpis/issues/96). Status **release pinned, SQL115 database recovery and historical journal custody verified, current journal binding pending**. This is the preparatory ordered manifest for the verified release. Reconfirm it against the definitive commissioning release. SQL116–122 have not been applied to Staging. Execution is assigned to [#97](https://github.com/Scontismaart/Melpis/issues/97) and requires the complete recovery evidence and separate cutover GO.
 
 ## Target and release

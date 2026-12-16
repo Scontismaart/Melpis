@@ -129,6 +129,45 @@ def _require_temporary_host(config, errors):
         errors.append("PUBLIC_HOST: must be a valid temporary FQDN")
 
 
+def validate_staging_transport(config):
+    """Check a private, quiescent staging host only. Never approve a release."""
+    from urllib.parse import parse_qs, urlparse
+    from cryptography.fernet import Fernet
+
+    errors = network_config_errors(config)
+    for name in IMAGE_REFERENCE_ENV_NAMES:
+        _require_digest_image_reference(config, errors, name)
+    expected = {
+        "APP_ENV": "staging", "LAUNCH_PROFILE": "sandbox", "SANDBOX_ONLY": "true",
+        "MELPIS_BACKGROUND_JOBS_ENABLED": "false", "AUTH_COOKIE_SECURE": "true",
+        "GOOGLE_CALENDAR_ENABLED": "false", "GOOGLE_BUSINESS_ENABLED": "false",
+        "DEMO_MODE": "false", "CADDY_SITE_MODE": "temporary",
+        "TRUSTED_PROXY_CIDRS": "172.30.0.2/32", "RATE_LIMIT_BACKEND": "redis",
+        "REDIS_URL": "redis://valkey:6379/0",
+    }
+    for name, value in expected.items():
+        if config.get(name) != value:
+            errors.append(f"{name}: must be {value} for isolated staging")
+    _require_temporary_host(config, errors)
+    if config.get("PUBLIC_APP_URL") != "https://" + str(config.get("PUBLIC_HOST") or ""):
+        errors.append("PUBLIC_APP_URL: temporary host mismatch")
+    try:
+        if parse_qs(urlparse(config.get("DATABASE_URL") or "").query).get("sslmode") != ["verify-full"]:
+            raise ValueError
+    except ValueError:
+        errors.append("DATABASE_URL: verify-full required")
+    try:
+        Fernet((config.get("ENCRYPTION_KEY") or "").encode())
+    except (ValueError, TypeError):
+        errors.append("ENCRYPTION_KEY: invalid Fernet key")
+    for name in ("GROQ_API_KEY", "OPENROUTER_API_KEY", "AI_API_KEY", "OPENAI_API_KEY",
+                 "STRIPE_SECRET_KEY", "STRIPE_PUBLISHABLE_KEY", "STRIPE_WEBHOOK_SECRET",
+                 "META_APP_SECRET", "SMTP_PASSWORD"):
+        if config.get(name):
+            errors.append(f"{name}: omit provider credentials during transport checks")
+    return errors
+
+
 def validate(config):
     errors = []
     profile = str(config.get("LAUNCH_PROFILE") or "").strip().lower()
@@ -257,10 +296,15 @@ def validate(config):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--env-file", type=Path, required=True)
+    parser.add_argument("--staging-transport", action="store_true",
+                        help="Check private staging transport only. No release approval.")
     args = parser.parse_args()
     if not args.env_file.is_file():
         parser.error("Environment file not found")
-    findings = validate(dotenv_values(args.env_file))
+    check = validate_staging_transport if args.staging_transport else validate
+    findings = check(dotenv_values(args.env_file))
+    if args.staging_transport:
+        print("Private staging transport only. Release and external traffic NOT approved.")
     for finding in findings:
         print(f"BLOCK: {finding}")
     print(

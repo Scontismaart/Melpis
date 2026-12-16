@@ -415,3 +415,24 @@ def test_release_preflight_accepts_explicit_openrouter_free_profile():
     config["OPENROUTER_APPROVED_UPSTREAM"] = "reviewed-upstream"
     config["AI_MODEL_FALLBACKS"] = "openrouter/vendor/paid"
     assert "AI_MODEL_FALLBACKS: model outside free allowlist" in validate(config)
+
+
+def test_private_transport_does_not_authorize_release():
+    cfg = common_config()
+    cfg.pop("META_APP_SECRET")
+    cfg.pop("GROQ_API_KEY")
+    cfg.pop("STRIPE_WEBHOOK_SECRET")
+    cfg.update(APP_ENV="staging", LAUNCH_PROFILE="sandbox", SANDBOX_ONLY="true",
+               MELPIS_BACKGROUND_JOBS_ENABLED="false", DEMO_MODE="false",
+               TRUSTED_PROXY_CIDRS="172.30.0.2/32", REDIS_URL="redis://valkey:6379/0",
+               DATABASE_URL="postgresql://db.internal/test?sslmode=verify-full",
+               PUBLIC_APP_URL="https://temporary.melpis.test", CORS_ORIGINS="https://temporary.melpis.test")
+    assert _MODULE.validate_staging_transport(cfg) == []
+    assert validate(cfg)
+    for name, value in {"APP_ENV": "production", "MELPIS_BACKGROUND_JOBS_ENABLED": "true",
+                        "OPENROUTER_API_KEY": "sensitive-fixture", "STRIPE_SECRET_KEY": "sensitive-fixture",
+                        "TRUSTED_PROXY_CIDRS": "172.30.0.0/24", "AUTH_COOKIE_SECURE": "false",
+                        "DATABASE_URL": "postgresql://db.internal/test?sslmode=require",
+                        "CADDY_SITE_MODE": "final", "GOOGLE_CALENDAR_ENABLED": "true"}.items():
+        errors = _MODULE.validate_staging_transport({**cfg, name: value})
+        assert errors and "sensitive-fixture" not in str(errors)

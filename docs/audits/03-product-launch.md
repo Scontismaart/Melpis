@@ -1,4 +1,7 @@
 # Product Launch Readiness Audit
+
+> **Historical Audit Snapshot (2026-08-21) — Superseded:** Old €49/€99/€199 pricing and pre-V1 blockers below are superseded by V1 decisions (€29/€69/€149 monthly-only in `src/core/billing/plans.py` and `docs/operations/v1-private-beta-progress.md`).
+
 **Phase:** 03
 **Role:** CTO + Product Lead + SaaS Operations
 **Date:** 2026-08-21

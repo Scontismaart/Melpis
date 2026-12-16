@@ -1,4 +1,10 @@
-# Oracle VM bootstrap and release runbook
+# Ubuntu 24.04 VPS bootstrap and release runbook (formerly Oracle VM runbook)
+
+> **2026-12-16 Phase A update**: This runbook applies to **any single European
+> Ubuntu 24.04 `amd64` or `arm64` VPS** (OVH VPS-2 or Hetzner CX33 recommended;
+> Oracle Always Free remains optional only). `scripts/bootstrap_oracle_vm.sh`
+> retains its historical filename for script/CI compatibility and performs
+> standard Ubuntu 24.04 Docker + UFW + SSH hardening.
 
 This runbook deploys a reviewed Melpis release to one Ubuntu 24.04 `amd64` or
 `arm64` VM. It does not create an Oracle VM, purchase a domain, enable billing,
@@ -259,6 +265,16 @@ The repository checks validate Compose/Caddy syntax and the API health routes, b
 - The rollback instructions already preserve the prior immutable image references and prohibit `docker compose down -v`. Reuse them. During deployment, verify a process exit/restart, a stuck/unhealthy worker alert, and recovery from the retained image digest without deleting volumes or replaying uncertain external work.
 
 No code change is justified by this offline review. The health-check, worker-topology, alert, and recovery gaps require decisions or evidence from the selected host; existing Compose security controls, log rotation, startup preflight, and API probes remain reusable.
+
+### Phase A resolution — 2026-12-16
+
+The software topology, health-check, network isolation, and log-rotation items from the 2026-11-15 review above have been resolved locally in `compose.production.yml`, `compose.inf01.candidate.yml`, `src/api/main.py`, and `run_supervisor.py`:
+
+- `worker-inbound` and `worker-retry` duplicate containers have been removed from `compose.production.yml`. One `api` container (`--workers 1`, `MELPIS_COMPOSE_RUNTIME=true`) owns `inbox_task`, `inbound_task`, `retry_task`, and `governance_task` with 300s progress staleness checks in `/api/health/live`.
+- `api` now health-checks both `/api/health` and `/api/health/live` (`--fail-early`).
+- `supervisor` runs under `--profile jobs` on isolated `supervisor_egress` using file-backed `.runtime/supervisor.dsn` (no `env_file`), with a `/tmp/reap.ok` healthcheck.
+- `caddy` is pinned to `172.30.0.2/32` outside the dynamic `app_internal` IP range (`TRUSTED_PROXY_CIDRS=172.30.0.2/32`), `valkey` runs unprivileged on internal `cache_private` (unreachable from `web`), and bounded `json-file` log rotation (`10m` × 3) applies across all services.
+- Host-side monitoring alerts, real TLS/DNS, backup cron execution, and restore/rollback drills remain mandatory Phase B operational gates on the acquired VPS.
 
 For an application rollback, retain the prior immutable image digest references
 and a private copy of the prior root-managed env file. Change only

@@ -270,6 +270,7 @@
         if (!pill) return;
         if (state === "active") { pill.textContent = "Attivo"; pill.className = "account-stato-pill"; }
         else if (state === "trialing") { pill.textContent = "Prova gratuita"; pill.className = "account-stato-pill stato-trial"; }
+        else if (state === "expired") { pill.textContent = "Periodo scaduto"; pill.className = "account-stato-pill stato-pausa"; }
         else if (state === "canceled" || state === "past_due") { pill.textContent = "In pausa"; pill.className = "account-stato-pill stato-pausa"; }
         else { pill.textContent = "Nessun abbonamento"; pill.className = "account-stato-pill stato-pausa"; }
       }
@@ -396,7 +397,9 @@
           const subscription = await response.json();
           if (!current(token)) return null;
           const state = subscription.subscription_status || "none";
-          accountStatePill(state);
+          const periodDeadline = subscription.current_period_end && Date.parse(subscription.current_period_end);
+          const paidExpired = state === "active" && Number.isFinite(periodDeadline) && periodDeadline <= Date.now();
+          accountStatePill(paidExpired ? "expired" : state);
           const currentPlan = accountPlans.find((plan) => plan.slug === subscription.plan);
           const name = currentPlan ? currentPlan.nome : "Nessun piano";
           const price = currentPlan ? `${currentPlan.prezzo}${currentPlan.cadenza || "/mese"}` : "";
@@ -446,6 +449,7 @@
               ? _tDash("account_usage.trial_ends", "Scadenza della prova il {{date}} o al raggiungimento della quota.", { date: trialEnd })
               : _tDash("account_usage.trial_ended", "Prova conclusa.");
             else if (state === "canceled") renewal.textContent = "Abbonamento disattivato.";
+            else if (paidExpired && periodEnd) renewal.textContent = _tDash("account_usage.period_expired", "Periodo pagato scaduto il {{date}}. Le generazioni AI sono sospese fino al rinnovo; dashboard e operazioni manuali restano disponibili.", { date: periodEnd });
             else if (paidPeriod && periodEnd) renewal.textContent = _tDash("account_usage.period_ends", "Fine del periodo corrente il {{date}}.", { date: periodEnd });
             else renewal.textContent = "Nessun rinnovo programmato.";
           }
@@ -457,7 +461,7 @@
               const card = document.createElement("div");
               card.className = `account-plan-card${isCurrent ? " account-plan-attuale" : ""}${plan.popolare ? " popolare" : ""}`;
               const popularBadge = plan.popolare ? '<span class="account-badge-popolare">Consigliato</span>' : "";
-              const activeBadge = isCurrent && state === "active" ? '<span class="account-stato-pill">Piano Attivo</span>' : "";
+              const activeBadge = isCurrent && state === "active" && !paidExpired ? '<span class="account-stato-pill">Piano Attivo</span>' : "";
               const features = plan.features.map((feature) => `<li class="account-plan-feat-item"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" class="account-feat-check"><polyline points="20 6 9 17 4 12"/></svg><span>${sanitize(feature)}</span></li>`).join("");
               card.innerHTML = `${popularBadge}<div class="dash-card-header" style="margin-bottom: 0;"><span class="dash-card-title">${sanitize(plan.nome)}</span>${activeBadge}</div><div class="account-plan-price-row"><span class="account-plan-price-amount">${sanitize(plan.prezzo)}</span><span class="account-plan-price-period">${sanitize(plan.cadenza || "/mese")}</span></div><p class="account-plan-limit">${sanitize(plan.limite)}</p><ul class="account-plan-feat-list">${features}</ul>`;
               const actions = document.createElement("div");
@@ -465,10 +469,12 @@
               const button = document.createElement("button");
               button.type = "button";
               button.className = isCurrent ? "report-refresh" : (plan.popolare ? "review-analyze" : "report-refresh");
-              const canSelect = !isCurrent || state === "canceled" || trialFinished;
-              button.textContent = canSelect
-                ? (state === "canceled" ? `Riattiva ${plan.nome}` : `Passa a ${plan.nome}`)
-                : (state === "active" ? "Piano in uso" : "Piano associato");
+              const canSelect = !isCurrent || state === "canceled" || trialFinished || paidExpired;
+              button.textContent = isCurrent && paidExpired
+                ? "Rinnova nel portale"
+                : canSelect
+                  ? (state === "canceled" ? `Riattiva ${plan.nome}` : `Passa a ${plan.nome}`)
+                  : (state === "active" ? "Piano in uso" : "Piano associato");
               if (!canSelect) button.disabled = true;
               else button.addEventListener("click", () => {
                 if (paidPeriod) void openBillingPortal();
@@ -510,7 +516,12 @@
             const data = await response.json().catch(() => ({}));
             if (!currentAfterRequest || !current(token)) return null;
             if (!response.ok) {
-              if (response.status === 403) return null;
+              if (response.status === 403) {
+                if (!data.detail?.mfa_required) {
+                  accountStatus("Operazione riservata al titolare con verifica MFA recente.");
+                }
+                return null;
+              }
               if (response.status === 409 && data.detail?.code === "trial_active_checkout_deferred") {
                 const deadline = new Date(data.detail.trial_end);
                 const formatted = Number.isNaN(deadline.getTime())
@@ -552,7 +563,15 @@
             const currentAfterRequest = current(token);
             const data = await response.json().catch(() => ({}));
             if (!currentAfterRequest || !current(token)) return null;
-            if (!response.ok) { if (response.status === 403) return null; throw new Error("portale non disponibile"); }
+            if (!response.ok) {
+              if (response.status === 403) {
+                if (!data.detail?.mfa_required) {
+                  accountStatus("Operazione riservata al titolare con verifica MFA recente.");
+                }
+                return null;
+              }
+              throw new Error("portale non disponibile");
+            }
             if (data.url) redirect(data.url);
             return data;
           } catch {

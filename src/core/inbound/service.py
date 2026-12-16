@@ -93,12 +93,23 @@ def _explicit_booking_intent(newest_first: list[str]) -> bool:
 
 
 def _claims_booking_completion(text: str) -> bool:
-    """Recognize explicit completion claims in otherwise untyped or historical replies."""
+    """Recognize explicit completion claims across all 5 supported languages (IT/EN/FR/DE/ES)."""
     return re.search(
-        r"\b(?:prenotazione|appuntamento)\s+(?:(?:è|risulta|[èe] stat[ao])\s+)?"
+        # Italian
+        r"\b(?:prenotazione|appuntamento)\s+(?:(?:è|e'|risulta|[èe] stat[ao])\s+)?"
         r"(?:confermat[ao]|annullat[ao]|cancellat[ao]|fissat[ao]|spostat[ao])\b"
-        r"|\b(?:your\s+)?(?:booking|appointment)\s+(?:(?:is|was|has been)\s+)?"
-        r"(?:confirmed|cancelled|canceled|rescheduled)\b",
+        # English
+        r"|\b(?:your\s+)?(?:booking|appointment|reservation)\s+(?:(?:is|was|has been)\s+)?"
+        r"(?:confirmed|cancelled|canceled|rescheduled|booked)\b"
+        # French
+        r"|\b(?:votre\s+|la\s+)?(?:r[ée]servation|rendez-vous)\s+(?:(?:est|a [ée]t[ée])\s+)?"
+        r"(?:confirm[ée]e?|annul[ée]e?|d[ée]plac[ée]e?|reprogramm[ée]e?)\b"
+        # German (supports verb-final clauses with short intervening adverbials)
+        r"|\b(?:ihre?\s+|die\s+|der\s+)?(?:buchung|reservierung|termin)\s+(?:(?:ist|wurde)\s+(?:[^.!?;,\s]+\s+){0,6})?"
+        r"(?:best[äa]tigt|storniert|abgesagt|verschoben|gebucht)\b"
+        # Spanish
+        r"|\b(?:tu\s+|su\s+|la\s+)?(?:reserva|cita)\s+(?:(?:est[áa]|fue|ha sido)\s+)?"
+        r"(?:confirmad[ao]|cancelad[ao]|anulad[ao]|reprogramad[ao])\b",
         text, flags=re.IGNORECASE,
     ) is not None
 

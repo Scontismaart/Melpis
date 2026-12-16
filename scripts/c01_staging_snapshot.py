@@ -1022,7 +1022,7 @@ async def _role_snapshot(settings: SourceSettings, ca_file: str | Path) -> tuple
 
 
 @asynccontextmanager
-async def source_snapshot(settings: SourceSettings, ca_file: str | Path):
+async def source_snapshot(settings: SourceSettings, ca_file: str | Path, *, scope=None):
     """Keep the exporting transaction open while pg_dump imports its snapshot."""
     context = verified_ssl_context(ca_file)
     conn = None
@@ -1043,6 +1043,13 @@ async def source_snapshot(settings: SourceSettings, ca_file: str | Path):
         snapshot = await _fetch_catalog_snapshot(conn)
         if not snapshot_id:
             raise C01SnapshotError("c01_snapshot_unavailable")
+        if scope is not None:
+            rows = await conn.fetch("SELECT id FROM public.organizations ORDER BY id")
+            scope.extend(str(row["id"]) for row in rows)
+            expected = [r["count"] for r in snapshot["row_counts"]
+                        if (r["schema"], r["name"]) == ("public", "organizations")]
+            if expected != [len(scope)] or not scope:
+                raise C01SnapshotError("c01_scope_mismatch")
         yield snapshot_id, snapshot
     except C01SnapshotError:
         raise
@@ -1208,12 +1215,13 @@ def dump_with_docker(
 
 async def create_staging_backup(
     env_file: str | Path, ca_file: str | Path, backup_dir: str | Path,
-    master_key: bytes,
+    master_key: bytes, *, _scope=None,
 ) -> tuple[Path, Path, dict[str, Any]]:
     """Capture and encrypt a Staging-only snapshot; caller retains its transaction through pg_dump."""
     env_path, ca_path = Path(env_file).resolve(), Path(ca_file).resolve()
     settings = load_source_settings(env_path)
-    async with source_snapshot(settings, ca_path) as (snapshot_id, snapshot):
+    options = {} if _scope is None else {"scope": _scope}
+    async with source_snapshot(settings, ca_path, **options) as (snapshot_id, snapshot):
         database_dump, roles_sql = dump_with_docker(settings, env_path, ca_path, snapshot_id)
         roles_after, memberships_after = await _role_snapshot(settings, ca_path)
         if roles_after != snapshot["roles"] or memberships_after != snapshot["memberships"]:
@@ -1232,6 +1240,43 @@ async def create_staging_backup(
         backup_dir, artifact_name, database_dump, roles_sql, snapshot, master_key,
     )
     return artifact_path, manifest_path, snapshot
+
+
+async def capture_inventory_candidate(env_file, ca_file, backup_dir, master_key, *,
+                                      authority, installation_id):
+    """Return a private candidate only. No publication, retirement or traffic.
+
+    Operator must quiesce writers and verify custody first. An authority
+    conflict leaves the captured pair quarantined, never silently re-anchored.
+    """
+    from dataclasses import asdict
+    from src.core.gdpr.backup_coverage import _backups
+
+    if authority.installation_id != installation_id:
+        raise C01SnapshotError("c01_authority_mismatch")
+    anchor = authority.current()
+    authority.chain_page_after(anchor, anchor, max_segments=1)
+    scope = []
+    artifact, manifest, _ = await create_staging_backup(
+        env_file, ca_file, backup_dir, master_key, _scope=scope,
+    )
+    raw = manifest.read_bytes()
+    verify_persisted_backup(artifact, manifest, master_key)
+    public = verify_integrity_manifest(artifact.read_bytes(), raw, master_key)
+    row = {
+        "backup_id": artifact.stem, "manifest_sha256": hashlib.sha256(raw).hexdigest(),
+        "completed_at": public["created_at"], "organizations": scope,
+        "anchor": asdict(anchor), "exception": None,
+    }
+    candidate = _json_bytes({"version": 1, "installation_id": str(installation_id),
+                             "backups": [row]})
+    # Validate just the new entry. Independent publication must retain all
+    # other recoverable entries and verify the full signed chain.
+    list(_backups(candidate, hashlib.sha256(candidate).hexdigest(), installation_id,
+                  datetime.now(timezone.utc)))
+    if authority.current() != anchor or authority.installation_id != installation_id:
+        raise C01SnapshotError("c01_authority_changed")
+    return artifact, manifest, row
 
 
 def _database_dump_args(snapshot_id: str) -> list[str]:

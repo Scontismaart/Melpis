@@ -16,6 +16,7 @@ questo e' il fallback per quando non lo e'.
 import asyncio
 import logging
 import os
+from pathlib import Path
 import asyncpg
 from src.whatsapp.repository import Repository
 from src.core.logging_filter import configure_logging
@@ -31,11 +32,14 @@ LOOP_INTERVAL_SECONDS = int(os.getenv("SUPERVISOR_LOOP_INTERVAL_SECONDS", "30"))
 
 
 async def main():
-    dsn = os.getenv("DATABASE_URL", "")
+    secret = os.getenv("SUPERVISOR_DSN_FILE")
+    dsn = Path(secret).read_text(encoding="utf-8").strip() if secret else os.getenv("DATABASE_URL", "")
     if not dsn:
-        logger.error("DATABASE_URL non impostata, il supervisor non puo' partire.")
-        return
-    pool = await asyncpg.create_pool(dsn=dsn, min_size=1, max_size=2)
+        raise RuntimeError("Missing supervisor DSN")
+    try:
+        pool = await asyncpg.create_pool(dsn=dsn, min_size=1, max_size=2, command_timeout=30)
+    except Exception:
+        raise RuntimeError("Supervisor connection failed") from None
     repo = Repository(pool)
     logger.info(
         "Supervisor avviato: timeout=%s min, dead_letter_threshold=%s, intervallo=%ss",
@@ -56,11 +60,13 @@ async def main():
             recovered = [r for r in reaped if r.get("status") != "dead"]
             if recovered:
                 logger.info("%s claim stale liberati e rimessi in coda", len(recovered))
-        except Exception as e:
+            if secret:
+                Path("/tmp/reap.ok").touch()
+        except Exception:
             # Il supervisor non deve mai morire per un errore transitorio
             # sul DB (es. connessione persa momentaneamente): logga e ritenta
             # al giro successivo, e' l'unica rete di sicurezza rimasta.
-            logger.error("Errore nel ciclo di reap: %s", e)
+            logger.error("Supervisor reap failed")
         await asyncio.sleep(LOOP_INTERVAL_SECONDS)
 
 

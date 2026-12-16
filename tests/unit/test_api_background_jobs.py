@@ -50,11 +50,13 @@ def test_background_jobs_setting_rejects_ambiguous_values(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_staging_lifespan_with_jobs_disabled_starts_no_background_services(
-    monkeypatch,
+@pytest.mark.parametrize("enabled", [False, True])
+async def test_staging_compose_has_one_consumer_per_enabled_job(
+    monkeypatch, enabled,
 ):
     monkeypatch.setenv("APP_ENV", "staging")
-    monkeypatch.setenv("MELPIS_BACKGROUND_JOBS_ENABLED", "false")
+    monkeypatch.setenv("MELPIS_COMPOSE_RUNTIME", "true")
+    monkeypatch.setenv("MELPIS_BACKGROUND_JOBS_ENABLED", str(enabled).lower())
     monkeypatch.setenv("DATABASE_URL", "postgresql://qa:qa@127.0.0.1:5432/qa")
     monkeypatch.delenv("META_APP_SECRET", raising=False)
     monkeypatch.delenv("META_VERIFY_TOKEN", raising=False)
@@ -78,7 +80,6 @@ async def test_staging_lifespan_with_jobs_disabled_starts_no_background_services
     monkeypatch.setattr(main, "ferma_scheduler", Mock())
     monkeypatch.setattr(main, "reset_memory_rate_limiter", Mock())
     monkeypatch.setattr("src.core.startup_guard.assert_production_safe", Mock())
-    monkeypatch.setattr("src.core.bookings.BookingService", Mock(return_value=object()))
     monkeypatch.setattr("src.whatsapp.service.WhatsAppService", Mock(return_value=whatsapp_service))
     monkeypatch.setattr(
         "src.core.db.repositories.booking_repo.BookingRepository",
@@ -96,15 +97,31 @@ async def test_staging_lifespan_with_jobs_disabled_starts_no_background_services
         "src.core.receptionist.conversation_orchestrator.ConversationOrchestrator",
         Mock(return_value=object()),
     )
-    monkeypatch.setattr(
-        "src.whatsapp.inbound_processor.InboundProcessor", Mock(return_value=object())
-    )
-    monkeypatch.setattr("src.whatsapp.retry_worker.RetryWorker", Mock(return_value=object()))
-
+    inbox = AsyncMock()
+    inbound = AsyncMock()
+    retry = AsyncMock()
+    repo.billing_repo = AsyncMock()
+    repo.billing_repo.drain_governance_outbox.return_value = 0
+    monkeypatch.setattr("src.core.workers.webhook_inbox_worker.WebhookInboxWorker", Mock(return_value=inbox))
+    monkeypatch.setattr("src.whatsapp.inbound_processor.InboundProcessor", Mock(return_value=inbound))
+    monkeypatch.setattr("src.whatsapp.retry_worker.RetryWorker", Mock(return_value=retry))
+    monkeypatch.setattr("src.core.bookings.BookingService", Mock(return_value=AsyncMock()))
+    monkeypatch.setattr(main, "_reconcile_local_simulator_histories", AsyncMock())
     app = FastAPI()
     async with main.lifespan(app):
         assert app.state.pool is pool
-        assert app.state.background_jobs_enabled is False
+        assert app.state.background_jobs_enabled is enabled
+        if enabled:
+            await main.asyncio.sleep(0)
+            for worker in (inbox, inbound, retry):
+                worker.process_next_batch.assert_awaited_once()
+            repo.billing_repo.drain_governance_outbox.assert_awaited_once()
+            request = SimpleNamespace(app=app)
+            assert (await main.liveness_check(request))["status"] == "ok"
+            app.state.job_progress["inbox_task"] -= 301
+            assert (await main.liveness_check(request)).status_code == 503
+            return
+        assert app.state.inbox_task is None
         assert app.state.inbound_task is None
         assert app.state.retry_task is None
         assert app.state.governance_task is None
@@ -129,3 +146,14 @@ def test_liveness_identifies_intentionally_disabled_jobs(monkeypatch):
     assert response.status_code == 200
     assert response.json()["background_jobs"] == "disabled"
     assert set(response.json()["workers"].values()) == {"disabled"}
+
+
+@pytest.mark.asyncio
+async def test_compose_fails_closed_without_database(monkeypatch):
+    monkeypatch.setenv("MELPIS_COMPOSE_RUNTIME", "true")
+    monkeypatch.setenv("APP_ENV", "staging")
+    monkeypatch.setenv("MELPIS_BACKGROUND_JOBS_ENABLED", "false")
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    with pytest.raises(RuntimeError, match="Compose requires"):
+        async with main.lifespan(FastAPI()):
+            pytest.fail("unexpected startup")

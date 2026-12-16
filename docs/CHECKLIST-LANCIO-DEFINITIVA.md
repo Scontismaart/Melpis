@@ -1,6 +1,13 @@
-# Checklist lancio definitiva — commercial bootstrap a costi fissi €0
+# Checklist lancio definitiva — commercial bootstrap
 
-Ultimo aggiornamento: 22 settembre 2026. Le voci sono basate su evidenza
+> **Aggiornamento Fase A (2026-12-16):** Lo snapshot del 22 settembre 2026
+> sottostante resta come traccia storica. Stato aggiornato delle voci superate:
+> - **Piani Stripe V1**: **solo 3 piani mensili** (`STRIPE_PRICE_STARTER/PRO/BUSINESS`, €29/€69/€149 imponibili, `STRIPE_ANNUAL_PRICING_ENABLED=false`). Prezzi annuali (€288/€708/€1.548) disattivati in V1.
+> - **Hosting**: singolo **VPS europeo Ubuntu 24.04** (OVH VPS-2 / Hetzner CX33 raccomandati; Oracle Always Free opzionale non prioritario). Vedi `docs/DEPLOY.md` e `docs/operations/oracle_vm_bootstrap.md`.
+> - **Database**: Staging Supabase UE `ucncxwnhcdrqonknkvau` allineato a **SQL115** (cutover pianificato SQL116–122 in `docs/operations/c01-staging-cutover-116-122.md`); riferimento storico `Selecta SaaS` 052–054 superato.
+> - **AI / Compliance**: #91 (GDPR A3 + triage 42 test fixture), #96 prep, #99 prep, #100 prep e #121 (OpenRouter recovery Test) concluse nei rispettivi ambiti. Profilo AI commerciale e budget caps in finalizzazione nella #101.
+
+Ultimo aggiornamento storico: 22 settembre 2026. Le voci sono basate su evidenza
 verificabile; nessuna risorsa cloud è considerata pronta solo perché configurata
 nel codice.
 

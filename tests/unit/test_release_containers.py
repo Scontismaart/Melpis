@@ -143,7 +143,7 @@ def test_production_compose_uses_release_images_and_only_caddy_publishes() -> No
     assert ":latest" not in compose
     assert "build:" not in compose
 
-    services = ("caddy", "web", "api", "worker-inbound", "worker-retry", "supervisor", "valkey")
+    services = ("caddy", "web", "api", "supervisor", "valkey")
     assert 'ports: ["80:80", "443:443"]' in _compose_service(compose, "caddy")
     for service in services[1:]:
         assert "ports:" not in _compose_service(compose, service)

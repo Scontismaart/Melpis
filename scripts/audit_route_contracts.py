@@ -24,7 +24,13 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT))
 
-LLM_ROUTES_EXPECTED = {"/api/messaggio", "/api/recensione", "/api/documenti/chiedi"}
+LLM_ROUTES_EXPECTED = {
+    "/api/messaggio",
+    "/api/recensione",
+    "/api/documenti/chiedi",
+    "/api/reviews/google/sync",
+    "/api/onboarding/preview",
+}
 
 
 def _extract_required_roles(dependency_callable) -> list[str] | None:
@@ -40,15 +46,29 @@ def _extract_required_roles(dependency_callable) -> list[str] | None:
     return None
 
 
-def _collect_routes(routes) -> list:
+def _collect_routes(routes, prefix: str = "") -> list[tuple[str, object]]:
+    from fastapi.routing import APIRoute
+
     collected = []
     for r in routes:
-        if type(r).__name__ == "APIRoute":
-            collected.append(r)
+        if isinstance(r, APIRoute):
+            full_path = f"{prefix}{r.path}" if prefix and not r.path.startswith(prefix) else r.path
+            collected.append((full_path, r))
+        elif hasattr(r, "effective_route_contexts"):
+            for ctx in r.effective_route_contexts():
+                orig = getattr(ctx, "original_route", None)
+                if isinstance(orig, APIRoute):
+                    full_path = f"{prefix}{ctx.path}" if prefix and not ctx.path.startswith(prefix) else ctx.path
+                    collected.append((full_path, ctx))
         elif hasattr(r, "original_router") and r.original_router:
-            collected.extend(_collect_routes(r.original_router.routes))
+            inc = getattr(r, "include_context", None)
+            inc_prefix = getattr(inc, "prefix", "") or ""
+            orig_prefix = getattr(r.original_router, "prefix", "") or ""
+            sub_prefix = prefix + inc_prefix + ("" if orig_prefix and (prefix + inc_prefix).endswith(orig_prefix) else orig_prefix)
+            collected.extend(_collect_routes(r.original_router.routes, sub_prefix))
         elif hasattr(r, "routes"):
-            collected.extend(_collect_routes(r.routes))
+            sub_prefix = getattr(r, "prefix", "") or ""
+            collected.extend(_collect_routes(r.routes, prefix + sub_prefix))
     return collected
 
 
@@ -64,6 +84,7 @@ def extract_route_contracts(app=None) -> dict:
     # resource token, so it cannot use the ordinary JIT org resolver. Count
     # only this concrete runtime dependency, never arbitrary endpoint/dep tags.
     from src.core.gdpr.routes import require_gdpr_download_authorization
+    from src.core.auth.oauth_state import oauth_start_owner
 
     def has_download_guard(dep):
         # The actual guard now runs through the preflight dependency before
@@ -72,11 +93,16 @@ def extract_route_contracts(app=None) -> dict:
             has_download_guard(child) for child in dep.dependencies
         )
 
+    def has_oauth_owner_guard(dep):
+        return dep.call is oauth_start_owner or any(
+            has_oauth_owner_guard(child) for child in dep.dependencies
+        )
+
     contracts = {}
 
     all_routes = _collect_routes(app.routes)
 
-    for route in all_routes:
+    for full_path, route in all_routes:
 
         # Ispezione dipendenze per autorizzazioni e ruoli
         required_roles = None
@@ -86,24 +112,25 @@ def extract_route_contracts(app=None) -> dict:
             call = dep.call
             roles = _extract_required_roles(call)
             download_guard = has_download_guard(dep)
-            if download_guard:
+            oauth_owner = has_oauth_owner_guard(dep)
+            if download_guard or oauth_owner:
                 roles = ["owner"]
             if roles:
                 required_roles = roles
             call_name = getattr(call, "__name__", "")
-            if call_name in ("get_organization_context", "get_current_org_id") or download_guard:
+            if (call_name in ("get_organization_context", "get_current_org_id")
+                    or download_guard or oauth_owner):
                 has_org_context = True
 
-
-        key = f"{route.path}::{','.join(sorted(route.methods))}"
+        key = f"{full_path}::{','.join(sorted(route.methods))}"
         contracts[key] = {
-            "path": route.path,
+            "path": full_path,
             "methods": sorted(list(route.methods)),
             "endpoint_name": route.endpoint.__name__,
             "required_roles": required_roles,
             "has_org_context": has_org_context,
             "response_model": str(route.response_model) if route.response_model else None,
-            "is_llm_route": route.path in LLM_ROUTES_EXPECTED,
+            "is_llm_route": full_path in LLM_ROUTES_EXPECTED,
         }
 
     return dict(sorted(contracts.items()))

@@ -603,6 +603,7 @@
     "trial_quota_reached": "Die Testphase ist beendet, da das Kontingent ausgeschöpft ist.",
     "trial_ends": "Die Testphase endet am {{date}} oder wenn das Kontingent ausgeschöpft ist.",
     "trial_ended": "Die Testphase ist beendet.",
-    "period_ends": "Der laufende Zeitraum endet am {{date}}."
+    "period_ends": "Der laufende Zeitraum endet am {{date}}.",
+    "period_expired": "Der bezahlte Zeitraum ist am {{date}} abgelaufen. KI-Antworten sind bis zur Verlängerung pausiert; Dashboard und manuelle Aktionen bleiben verfügbar."
   }
 }

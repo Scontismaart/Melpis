@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import os
-from src.core.cost_policy import DEFAULT_FREE_MODEL, is_openrouter_free_model
+from src.core.cost_policy import DEFAULT_FREE_MODEL, FREE_MODELS, is_openrouter_free_model
 from dataclasses import dataclass
 from typing import Literal
 
@@ -161,18 +161,16 @@ def budget_ratio_from_billing(billing: dict | None) -> float | None:
 
 # Prezzi INDICATIVI per 1M token (prompt, completion) in EUR, per la stima
 # di costo dell'invariante 8. Non sono fatture: sono stime lato app.
-# Chiavi: nome modello senza prefisso provider, incluse le varianti dei
-# default di routing (mistral-small-latest, mistral-medium-2508).
+# I modelli gratuiti sono riconosciuti solo per ID completo autorizzato
+# (`FREE_MODELS` o `:free`), mai per nome breve condiviso con endpoint pagati
+# (es. `openrouter/openai/gpt-oss-20b` non deve mai risultare 0 EUR).
 _TOKEN_PRICES_EUR_PER_1M: dict[str, tuple[float, float]] = {
-    # The launch policy permits these models only on a user-confirmed Groq
-    # free account, therefore their application-side estimated spend is zero.
-    "llama-3.1-8b-instant": (0.0, 0.0),
-    "gpt-oss-20b": (0.0, 0.0),
     "mistral-small": (0.2, 0.6),
     "mistral-small-latest": (0.2, 0.6),
     "mistral-medium": (2.7, 8.1),
     "mistral-medium-2508": (2.7, 8.1),
-    "gpt-oss-120b": (0.1, 0.5),
+    "gpt-oss-20b": (0.07, 0.15),
+    "gpt-oss-120b": (0.15, 0.60),
     "gpt-4o-mini": (0.15, 0.6),
 }
 
@@ -182,11 +180,10 @@ def stima_costo_eur(model, prompt_tokens, completion_tokens):
     non e' in tabella o i token mancano."""
     if prompt_tokens is None or completion_tokens is None:
         return None
-    # Client creation separately verifies this model's current zero pricing
-    # in the official catalog before any request can be sent.
-    if is_openrouter_free_model(model or ""):
+    normalized = (model or "").strip()
+    if normalized in FREE_MODELS or is_openrouter_free_model(normalized):
         return 0.0
-    nome = (model or "").split("/")[-1].strip().lower()
+    nome = normalized.split("/")[-1].strip().lower()
     prezzi = _TOKEN_PRICES_EUR_PER_1M.get(nome)
     if not prezzi:
         return None

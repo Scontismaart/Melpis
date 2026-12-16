@@ -113,7 +113,11 @@ async def check_feature_blocked_by_plan(repo, org_id: str | None, feature: str) 
     status = billing.get("subscription_status")
     trial_end = billing.get("trial_end")
 
-    # 1. Verifica sospensione abbonamento / scadenza trial (Invariante 8)
+    # 1. Verifica sospensione abbonamento / scadenza trial (Invariante 8).
+    # Nota: come is_org_suspended, preserva accesso dashboard e operazioni manuali
+    # (es. lettura/approvazione recensioni, gestione documenti) durante past_due
+    # o rinnovo pendente; ogni generazione AI e' bloccata fail-closed su
+    # current_period_end scaduto/assente da assert_ai_generation_allowed().
     from src.core.billing.suspension import is_org_suspended
     if is_org_suspended(status, trial_end) or status in ("canceled", "unpaid", "incomplete_expired"):
         return "Abbonamento sospeso o scaduto. Rinnova l'abbonamento per accedere a questa funzionalità."
