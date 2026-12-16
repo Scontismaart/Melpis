@@ -810,6 +810,36 @@ async def test_runner_fallback_is_metered_and_invalid_usage_stops_second_dispatc
 
 
 @pytest.mark.asyncio
+async def test_stop_after_admission_blocks_any_dispatch(pg_pool, sample_org, monkeypatch):
+    org_id = sample_org["id"]
+    actor = await _tenant(pg_pool, org_id)
+    context = await _open_test_context(
+        pg_pool, org_id, task_type="customer_message", actor_auth_user_id=actor,
+    )
+    try:
+        attempt = await context.begin("groq", "groq/llama-3.1-8b-instant", "primary_model")
+        for value in ("stop", "invalid", "bounded"):
+            monkeypatch.setenv("MELPIS_AI_SPEND_MODE", value)
+            with pytest.raises(ProviderAccountingError):
+                await context.mark_dispatching(attempt)
+        monkeypatch.setenv("MELPIS_AI_SPEND_MODE", "off")
+        await pg_pool.execute(
+            """UPDATE provider_attempt_runtime SET lease_expires_at=clock_timestamp()-interval '1 second'
+               WHERE organization_id=$1 AND attempt_id=$2""", org_id, attempt.attempt_id,
+        )
+        with pytest.raises(ProviderAccountingError):
+            await context.mark_dispatching(attempt)
+        await context.fail_before_dispatch(attempt, "local_setup_error", 1)
+        assert not await pg_pool.fetchval(
+            """SELECT EXISTS(SELECT FROM provider_attempt_evidence
+               WHERE organization_id=$1 AND attempt_id=$2 AND event_type='dispatch_authorized')""",
+            org_id, attempt.attempt_id,
+        )
+    finally:
+        await context.close()
+
+
+@pytest.mark.asyncio
 async def test_retry_attempts_are_distinct_and_terminal_updates_are_idempotent(
     pg_pool, sample_org,
 ):

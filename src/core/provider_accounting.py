@@ -8,6 +8,7 @@ or unknown provider usage therefore prevents later dispatches until reconciled.
 
 import asyncio
 import json
+import os
 import re
 import threading
 from dataclasses import dataclass
@@ -662,12 +663,27 @@ class ProviderAccountingContext:
                 details["openrouter_route_sha256"] = attempt.route_sha256
                 if self._paid_test is not None:
                     details["openrouter_paid_test"] = True
+            # Never grant a route here. This guard can only further restrict a
+            # server-verified paid dispatch, including an offline rehearsal.
+            mode = os.getenv("MELPIS_AI_SPEND_MODE", "off")
+            if mode not in {"off", "bounded"}:  # stop and unknown values
+                _deny()
+            if mode == "bounded":
+                if self._paid_test is None or attempt.route_sha256 is None:
+                    _deny()
+                from src.core.provider_budget import SpendDenied, reserve_dispatch
+                try:
+                    details.update(await reserve_dispatch(
+                        conn, self.organization_id, attempt.attempt_id, route,
+                    ))
+                except SpendDenied:
+                    _deny()
             row = await conn.fetchrow(
                 """UPDATE provider_attempt_runtime
                       SET dispatch_state='dispatching',updated_at=now()
                     WHERE organization_id=$1 AND attempt_id=$2 AND worker_id=$3
                       AND lease_epoch=$4 AND dispatch_state='prepared'
-                      AND lease_expires_at > now()
+                      AND lease_expires_at > clock_timestamp()
                     RETURNING attempt_id""",
                 self.organization_id, attempt.attempt_id, attempt.worker_id, attempt.lease_epoch,
             )

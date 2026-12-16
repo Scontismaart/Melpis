@@ -117,6 +117,61 @@
     "response_model": null,
     "is_llm_route": false
   },
+  "/api/auth/mfa/challenge::POST": {
+    "path": "/api/auth/mfa/challenge",
+    "methods": [
+      "POST"
+    ],
+    "endpoint_name": "mfa_challenge",
+    "required_roles": null,
+    "has_org_context": false,
+    "response_model": null,
+    "is_llm_route": false
+  },
+  "/api/auth/mfa/enroll::POST": {
+    "path": "/api/auth/mfa/enroll",
+    "methods": [
+      "POST"
+    ],
+    "endpoint_name": "mfa_enroll",
+    "required_roles": null,
+    "has_org_context": false,
+    "response_model": null,
+    "is_llm_route": false
+  },
+  "/api/auth/mfa/factors/{factor_id}::DELETE": {
+    "path": "/api/auth/mfa/factors/{factor_id}",
+    "methods": [
+      "DELETE"
+    ],
+    "endpoint_name": "mfa_cancel_pending",
+    "required_roles": null,
+    "has_org_context": false,
+    "response_model": null,
+    "is_llm_route": false
+  },
+  "/api/auth/mfa/verify::POST": {
+    "path": "/api/auth/mfa/verify",
+    "methods": [
+      "POST"
+    ],
+    "endpoint_name": "mfa_verify",
+    "required_roles": null,
+    "has_org_context": false,
+    "response_model": null,
+    "is_llm_route": false
+  },
+  "/api/auth/mfa::GET": {
+    "path": "/api/auth/mfa",
+    "methods": [
+      "GET"
+    ],
+    "endpoint_name": "mfa_status",
+    "required_roles": null,
+    "has_org_context": false,
+    "response_model": null,
+    "is_llm_route": false
+  },
   "/api/auth/password::POST": {
     "path": "/api/auth/password",
     "methods": [
@@ -183,6 +238,28 @@
     "response_model": null,
     "is_llm_route": false
   },
+  "/api/auth/signup/callback::GET": {
+    "path": "/api/auth/signup/callback",
+    "methods": [
+      "GET"
+    ],
+    "endpoint_name": "signup_callback_get",
+    "required_roles": null,
+    "has_org_context": false,
+    "response_model": null,
+    "is_llm_route": false
+  },
+  "/api/auth/signup/callback::POST": {
+    "path": "/api/auth/signup/callback",
+    "methods": [
+      "POST"
+    ],
+    "endpoint_name": "signup_callback_post",
+    "required_roles": null,
+    "has_org_context": false,
+    "response_model": null,
+    "is_llm_route": false
+  },
   "/api/billing/create-checkout-session::POST": {
     "path": "/api/billing/create-checkout-session",
     "methods": [
@@ -203,6 +280,62 @@
     ],
     "endpoint_name": "create_portal_session",
     "required_roles": [
+      "owner"
+    ],
+    "has_org_context": false,
+    "response_model": null,
+    "is_llm_route": false
+  },
+  "/api/billing/provider-attempts/reconciliation/approvals::POST": {
+    "path": "/api/billing/provider-attempts/reconciliation/approvals",
+    "methods": [
+      "POST"
+    ],
+    "endpoint_name": "approve_provider_attempt_reconciliation",
+    "required_roles": [
+      "manager",
+      "owner"
+    ],
+    "has_org_context": false,
+    "response_model": null,
+    "is_llm_route": false
+  },
+  "/api/billing/provider-attempts/reconciliation/proposals::POST": {
+    "path": "/api/billing/provider-attempts/reconciliation/proposals",
+    "methods": [
+      "POST"
+    ],
+    "endpoint_name": "propose_provider_attempt_reconciliation",
+    "required_roles": [
+      "manager",
+      "owner"
+    ],
+    "has_org_context": false,
+    "response_model": null,
+    "is_llm_route": false
+  },
+  "/api/billing/provider-attempts/recovery::GET": {
+    "path": "/api/billing/provider-attempts/recovery",
+    "methods": [
+      "GET"
+    ],
+    "endpoint_name": "list_provider_attempt_recovery",
+    "required_roles": [
+      "manager",
+      "owner"
+    ],
+    "has_org_context": false,
+    "response_model": null,
+    "is_llm_route": false
+  },
+  "/api/billing/provider-attempts/{attempt_id}/recover::POST": {
+    "path": "/api/billing/provider-attempts/{attempt_id}/recover",
+    "methods": [
+      "POST"
+    ],
+    "endpoint_name": "recover_provider_attempt",
+    "required_roles": [
+      "manager",
       "owner"
     ],
     "has_org_context": false,
@@ -250,6 +383,101 @@
     "response_model": null,
     "is_llm_route": false
   },
+  "/api/bookings/c24-status::GET": {
+    "path": "/api/bookings/c24-status",
+    "methods": [
+      "GET"
+    ],
+    "endpoint_name": "booking_c24_status",
+    "required_roles": [
+      "manager",
+      "owner",
+      "staff"
+    ],
+    "has_org_context": false,
+    "response_model": null,
+    "is_llm_route": false
+  },
+  "/api/bookings/catalog/audit::GET": {
+    "path": "/api/bookings/catalog/audit",
+    "methods": [
+      "GET"
+    ],
+    "endpoint_name": "catalog_audit",
+    "required_roles": [
+      "manager",
+      "owner"
+    ],
+    "has_org_context": false,
+    "response_model": null,
+    "is_llm_route": false
+  },
+  "/api/bookings/catalog/draft::PUT": {
+    "path": "/api/bookings/catalog/draft",
+    "methods": [
+      "PUT"
+    ],
+    "endpoint_name": "save_catalog_draft",
+    "required_roles": [
+      "owner"
+    ],
+    "has_org_context": false,
+    "response_model": null,
+    "is_llm_route": false
+  },
+  "/api/bookings/catalog/publish::POST": {
+    "path": "/api/bookings/catalog/publish",
+    "methods": [
+      "POST"
+    ],
+    "endpoint_name": "publish_catalog",
+    "required_roles": [
+      "owner"
+    ],
+    "has_org_context": false,
+    "response_model": null,
+    "is_llm_route": false
+  },
+  "/api/bookings/catalog/sector-admission::GET": {
+    "path": "/api/bookings/catalog/sector-admission",
+    "methods": [
+      "GET"
+    ],
+    "endpoint_name": "sector_admission_status",
+    "required_roles": [
+      "owner"
+    ],
+    "has_org_context": false,
+    "response_model": null,
+    "is_llm_route": false
+  },
+  "/api/bookings/catalog/sector-admission::PUT": {
+    "path": "/api/bookings/catalog/sector-admission",
+    "methods": [
+      "PUT"
+    ],
+    "endpoint_name": "sector_admission",
+    "required_roles": [
+      "owner"
+    ],
+    "has_org_context": false,
+    "response_model": null,
+    "is_llm_route": false
+  },
+  "/api/bookings/catalog::GET": {
+    "path": "/api/bookings/catalog",
+    "methods": [
+      "GET"
+    ],
+    "endpoint_name": "get_catalog",
+    "required_roles": [
+      "manager",
+      "owner"
+    ],
+    "has_org_context": false,
+    "response_model": null,
+    "is_llm_route": false
+  },
   "/api/bookings/semaforo::GET": {
     "path": "/api/bookings/semaforo",
     "methods": [
@@ -293,14 +521,26 @@
     "response_model": null,
     "is_llm_route": false
   },
-  "/api/bookings/{booking_id}/cancel::POST": {
-    "path": "/api/bookings/{booking_id}/cancel",
+  "/api/bookings/typed-mutations::POST": {
+    "path": "/api/bookings/typed-mutations",
     "methods": [
       "POST"
     ],
-    "endpoint_name": "cancel_booking",
+    "endpoint_name": "owner_mutation",
     "required_roles": [
-      "manager",
+      "owner"
+    ],
+    "has_org_context": false,
+    "response_model": null,
+    "is_llm_route": false
+  },
+  "/api/bookings/{booking_id}/c24-context::GET": {
+    "path": "/api/bookings/{booking_id}/c24-context",
+    "methods": [
+      "GET"
+    ],
+    "endpoint_name": "booking_c24_context",
+    "required_roles": [
       "owner"
     ],
     "has_org_context": false,
@@ -313,6 +553,19 @@
       "POST"
     ],
     "endpoint_name": "retry_calendar_sync",
+    "required_roles": [
+      "owner"
+    ],
+    "has_org_context": false,
+    "response_model": null,
+    "is_llm_route": false
+  },
+  "/api/bookings/{booking_id}/cancel::POST": {
+    "path": "/api/bookings/{booking_id}/cancel",
+    "methods": [
+      "POST"
+    ],
+    "endpoint_name": "cancel_booking",
     "required_roles": [
       "manager",
       "owner"
@@ -441,6 +694,19 @@
       "GET"
     ],
     "endpoint_name": "calendar_auth",
+    "required_roles": [
+      "owner"
+    ],
+    "has_org_context": true,
+    "response_model": null,
+    "is_llm_route": false
+  },
+  "/api/calendar/check::POST": {
+    "path": "/api/calendar/check",
+    "methods": [
+      "POST"
+    ],
+    "endpoint_name": "calendar_check",
     "required_roles": [
       "owner"
     ],
@@ -717,6 +983,35 @@
     "response_model": null,
     "is_llm_route": false
   },
+  "/api/documenti/limiti::GET": {
+    "path": "/api/documenti/limiti",
+    "methods": [
+      "GET"
+    ],
+    "endpoint_name": "limiti_documenti",
+    "required_roles": [
+      "manager",
+      "owner",
+      "staff"
+    ],
+    "has_org_context": false,
+    "response_model": null,
+    "is_llm_route": false
+  },
+  "/api/documenti/{documento_id}/reindicizza::POST": {
+    "path": "/api/documenti/{documento_id}/reindicizza",
+    "methods": [
+      "POST"
+    ],
+    "endpoint_name": "reindicizza_file_documento",
+    "required_roles": [
+      "manager",
+      "owner"
+    ],
+    "has_org_context": false,
+    "response_model": null,
+    "is_llm_route": false
+  },
   "/api/documenti/{documento_id}/toggle::PATCH": {
     "path": "/api/documenti/{documento_id}/toggle",
     "methods": [
@@ -786,6 +1081,19 @@
     "response_model": null,
     "is_llm_route": false
   },
+  "/api/gdpr/download/revoke::POST": {
+    "path": "/api/gdpr/download/revoke",
+    "methods": [
+      "POST"
+    ],
+    "endpoint_name": "gdpr_revoke_download",
+    "required_roles": [
+      "owner"
+    ],
+    "has_org_context": true,
+    "response_model": null,
+    "is_llm_route": false
+  },
   "/api/gdpr/download::GET": {
     "path": "/api/gdpr/download",
     "methods": [
@@ -823,6 +1131,45 @@
     "response_model": null,
     "is_llm_route": false
   },
+  "/api/gdpr/export::POST": {
+    "path": "/api/gdpr/export",
+    "methods": [
+      "POST"
+    ],
+    "endpoint_name": "gdpr_scoped_export",
+    "required_roles": [
+      "owner"
+    ],
+    "has_org_context": false,
+    "response_model": null,
+    "is_llm_route": false
+  },
+  "/api/gdpr/operations/{operation_id}/retry::POST": {
+    "path": "/api/gdpr/operations/{operation_id}/retry",
+    "methods": [
+      "POST"
+    ],
+    "endpoint_name": "gdpr_operation_retry",
+    "required_roles": [
+      "owner"
+    ],
+    "has_org_context": false,
+    "response_model": null,
+    "is_llm_route": false
+  },
+  "/api/gdpr/operations/{operation_id}::GET": {
+    "path": "/api/gdpr/operations/{operation_id}",
+    "methods": [
+      "GET"
+    ],
+    "endpoint_name": "gdpr_operation_status",
+    "required_roles": [
+      "owner"
+    ],
+    "has_org_context": false,
+    "response_model": null,
+    "is_llm_route": false
+  },
   "/api/gdpr/retention-policy::GET": {
     "path": "/api/gdpr/retention-policy",
     "methods": [
@@ -834,12 +1181,45 @@
     "response_model": null,
     "is_llm_route": false
   },
+  "/api/health/ai::GET": {
+    "path": "/api/health/ai",
+    "methods": [
+      "GET"
+    ],
+    "endpoint_name": "ai_availability_check",
+    "required_roles": null,
+    "has_org_context": false,
+    "response_model": null,
+    "is_llm_route": false
+  },
+  "/api/health/live::GET": {
+    "path": "/api/health/live",
+    "methods": [
+      "GET"
+    ],
+    "endpoint_name": "liveness_check",
+    "required_roles": null,
+    "has_org_context": false,
+    "response_model": null,
+    "is_llm_route": false
+  },
+  "/api/health/ready::GET": {
+    "path": "/api/health/ready",
+    "methods": [
+      "GET"
+    ],
+    "endpoint_name": "readiness_check",
+    "required_roles": null,
+    "has_org_context": false,
+    "response_model": null,
+    "is_llm_route": false
+  },
   "/api/health::GET": {
     "path": "/api/health",
     "methods": [
       "GET"
     ],
-    "endpoint_name": "health_check",
+    "endpoint_name": "readiness_check",
     "required_roles": null,
     "has_org_context": false,
     "response_model": null,
@@ -1030,7 +1410,6 @@
     ],
     "endpoint_name": "delete_account",
     "required_roles": [
-      "manager",
       "owner"
     ],
     "has_org_context": false,
@@ -1059,7 +1438,6 @@
     ],
     "endpoint_name": "save_account",
     "required_roles": [
-      "manager",
       "owner"
     ],
     "has_org_context": false,
@@ -1120,7 +1498,7 @@
     ],
     "has_org_context": false,
     "response_model": "<class 'src.models.schemas.RispostaOutput'>",
-    "is_llm_route": false
+    "is_llm_route": true
   },
   "/api/onboarding/profilo::GET": {
     "path": "/api/onboarding/profilo",
@@ -1307,7 +1685,7 @@
     "required_roles": [
       "owner"
     ],
-    "has_org_context": false,
+    "has_org_context": true,
     "response_model": null,
     "is_llm_route": false
   },
@@ -1374,6 +1752,126 @@
     ],
     "has_org_context": false,
     "response_model": null,
+    "is_llm_route": true
+  },
+  "/api/team/invitations/accept::POST": {
+    "path": "/api/team/invitations/accept",
+    "methods": [
+      "POST"
+    ],
+    "endpoint_name": "accept_team_invitation",
+    "required_roles": null,
+    "has_org_context": false,
+    "response_model": null,
+    "is_llm_route": false
+  },
+  "/api/team/invitations/{invitation_id}/resend::POST": {
+    "path": "/api/team/invitations/{invitation_id}/resend",
+    "methods": [
+      "POST"
+    ],
+    "endpoint_name": "resend_team_invitation",
+    "required_roles": [
+      "manager",
+      "owner"
+    ],
+    "has_org_context": false,
+    "response_model": null,
+    "is_llm_route": false
+  },
+  "/api/team/invitations/{invitation_id}::DELETE": {
+    "path": "/api/team/invitations/{invitation_id}",
+    "methods": [
+      "DELETE"
+    ],
+    "endpoint_name": "revoke_team_invitation",
+    "required_roles": [
+      "manager",
+      "owner"
+    ],
+    "has_org_context": false,
+    "response_model": null,
+    "is_llm_route": false
+  },
+  "/api/team/invitations::GET": {
+    "path": "/api/team/invitations",
+    "methods": [
+      "GET"
+    ],
+    "endpoint_name": "list_team_invitations",
+    "required_roles": [
+      "manager",
+      "owner"
+    ],
+    "has_org_context": false,
+    "response_model": null,
+    "is_llm_route": false
+  },
+  "/api/team/members/{member_user_id}::DELETE": {
+    "path": "/api/team/members/{member_user_id}",
+    "methods": [
+      "DELETE"
+    ],
+    "endpoint_name": "remove_team_member",
+    "required_roles": [
+      "manager",
+      "owner"
+    ],
+    "has_org_context": false,
+    "response_model": null,
+    "is_llm_route": false
+  },
+  "/api/team/members/{member_user_id}::PATCH": {
+    "path": "/api/team/members/{member_user_id}",
+    "methods": [
+      "PATCH"
+    ],
+    "endpoint_name": "update_team_member_role",
+    "required_roles": [
+      "owner"
+    ],
+    "has_org_context": false,
+    "response_model": null,
+    "is_llm_route": false
+  },
+  "/api/team/members::GET": {
+    "path": "/api/team/members",
+    "methods": [
+      "GET"
+    ],
+    "endpoint_name": "list_team_members",
+    "required_roles": [
+      "manager",
+      "owner",
+      "staff"
+    ],
+    "has_org_context": false,
+    "response_model": "<class 'src.api.routes.team.TeamListResponse'>",
+    "is_llm_route": false
+  },
+  "/api/team/members::POST": {
+    "path": "/api/team/members",
+    "methods": [
+      "POST"
+    ],
+    "endpoint_name": "add_team_member",
+    "required_roles": [
+      "manager",
+      "owner"
+    ],
+    "has_org_context": false,
+    "response_model": null,
+    "is_llm_route": false
+  },
+  "/api/team/organizations::GET": {
+    "path": "/api/team/organizations",
+    "methods": [
+      "GET"
+    ],
+    "endpoint_name": "list_my_organizations",
+    "required_roles": null,
+    "has_org_context": false,
+    "response_model": null,
     "is_llm_route": false
   },
   "/api/ui/summary::GET": {
@@ -1391,6 +1889,155 @@
     "response_model": null,
     "is_llm_route": false
   },
+  "/api/v1/integrations/airtable/connect::POST": {
+    "path": "/api/v1/integrations/airtable/connect",
+    "methods": [
+      "POST"
+    ],
+    "endpoint_name": "connect_airtable",
+    "required_roles": [
+      "owner"
+    ],
+    "has_org_context": false,
+    "response_model": null,
+    "is_llm_route": false
+  },
+  "/api/v1/integrations/airtable/status::GET": {
+    "path": "/api/v1/integrations/airtable/status",
+    "methods": [
+      "GET"
+    ],
+    "endpoint_name": "airtable_status",
+    "required_roles": [
+      "manager",
+      "owner",
+      "staff"
+    ],
+    "has_org_context": false,
+    "response_model": null,
+    "is_llm_route": false
+  },
+  "/api/v1/integrations/airtable/validate-schema::POST": {
+    "path": "/api/v1/integrations/airtable/validate-schema",
+    "methods": [
+      "POST"
+    ],
+    "endpoint_name": "validate_table_schema",
+    "required_roles": [
+      "manager",
+      "owner"
+    ],
+    "has_org_context": false,
+    "response_model": null,
+    "is_llm_route": false
+  },
+  "/api/v1/integrations/airtable/webhook::POST": {
+    "path": "/api/v1/integrations/airtable/webhook",
+    "methods": [
+      "POST"
+    ],
+    "endpoint_name": "airtable_webhook_endpoint",
+    "required_roles": null,
+    "has_org_context": false,
+    "response_model": null,
+    "is_llm_route": false
+  },
+  "/api/v1/integrations/airtable/webhooks/events::GET": {
+    "path": "/api/v1/integrations/airtable/webhooks/events",
+    "methods": [
+      "GET"
+    ],
+    "endpoint_name": "list_webhook_events",
+    "required_roles": [
+      "manager",
+      "owner",
+      "staff"
+    ],
+    "has_org_context": false,
+    "response_model": null,
+    "is_llm_route": false
+  },
+  "/api/v1/integrations/airtable/webhooks/subscribe::POST": {
+    "path": "/api/v1/integrations/airtable/webhooks/subscribe",
+    "methods": [
+      "POST"
+    ],
+    "endpoint_name": "subscribe_webhook",
+    "required_roles": [
+      "owner"
+    ],
+    "has_org_context": false,
+    "response_model": null,
+    "is_llm_route": false
+  },
+  "/api/v1/integrations/airtable::DELETE": {
+    "path": "/api/v1/integrations/airtable",
+    "methods": [
+      "DELETE"
+    ],
+    "endpoint_name": "disconnect_airtable",
+    "required_roles": [
+      "owner"
+    ],
+    "has_org_context": false,
+    "response_model": null,
+    "is_llm_route": false
+  },
+  "/api/v1/integrations/booking/mode::PATCH": {
+    "path": "/api/v1/integrations/booking/mode",
+    "methods": [
+      "PATCH"
+    ],
+    "endpoint_name": "aggiorna_modalita_booking",
+    "required_roles": [
+      "manager",
+      "owner"
+    ],
+    "has_org_context": false,
+    "response_model": null,
+    "is_llm_route": false
+  },
+  "/api/v1/integrations/booking/status::GET": {
+    "path": "/api/v1/integrations/booking/status",
+    "methods": [
+      "GET"
+    ],
+    "endpoint_name": "stato_integrazione_booking",
+    "required_roles": [
+      "manager",
+      "owner",
+      "staff"
+    ],
+    "has_org_context": false,
+    "response_model": null,
+    "is_llm_route": false
+  },
+  "/api/v1/integrations/booking::DELETE": {
+    "path": "/api/v1/integrations/booking",
+    "methods": [
+      "DELETE"
+    ],
+    "endpoint_name": "elimina_integrazione_booking",
+    "required_roles": [
+      "owner"
+    ],
+    "has_org_context": false,
+    "response_model": null,
+    "is_llm_route": false
+  },
+  "/api/v1/integrations/booking::POST": {
+    "path": "/api/v1/integrations/booking",
+    "methods": [
+      "POST"
+    ],
+    "endpoint_name": "configura_integrazione_booking",
+    "required_roles": [
+      "owner"
+    ],
+    "has_org_context": false,
+    "response_model": null,
+    "is_llm_route": false
+  },
   "/api/whatsapp/account::DELETE": {
     "path": "/api/whatsapp/account",
     "methods": [
@@ -1398,7 +2045,6 @@
     ],
     "endpoint_name": "disconnect_whatsapp_account",
     "required_roles": [
-      "manager",
       "owner"
     ],
     "has_org_context": false,
@@ -1427,7 +2073,6 @@
     ],
     "endpoint_name": "connect_whatsapp_account",
     "required_roles": [
-      "manager",
       "owner"
     ],
     "has_org_context": false,
@@ -1441,7 +2086,6 @@
     ],
     "endpoint_name": "connect_whatsapp_account",
     "required_roles": [
-      "manager",
       "owner"
     ],
     "has_org_context": false,
@@ -1455,7 +2099,6 @@
     ],
     "endpoint_name": "disconnect_whatsapp_account",
     "required_roles": [
-      "manager",
       "owner"
     ],
     "has_org_context": false,
@@ -1675,58 +2318,6 @@
     ],
     "endpoint_name": "receive_webhook",
     "required_roles": null,
-    "has_org_context": false,
-    "response_model": null,
-    "is_llm_route": false
-  },
-  "/api/gdpr/download/revoke::POST": {
-    "path": "/api/gdpr/download/revoke",
-    "methods": [
-      "POST"
-    ],
-    "endpoint_name": "gdpr_revoke_download",
-    "required_roles": [
-      "owner"
-    ],
-    "has_org_context": true,
-    "response_model": null,
-    "is_llm_route": false
-  },
-  "/api/gdpr/export::POST": {
-    "path": "/api/gdpr/export",
-    "methods": [
-      "POST"
-    ],
-    "endpoint_name": "gdpr_scoped_export",
-    "required_roles": [
-      "owner"
-    ],
-    "has_org_context": false,
-    "response_model": null,
-    "is_llm_route": false
-  },
-  "/api/gdpr/operations/{operation_id}/retry::POST": {
-    "path": "/api/gdpr/operations/{operation_id}/retry",
-    "methods": [
-      "POST"
-    ],
-    "endpoint_name": "gdpr_operation_retry",
-    "required_roles": [
-      "owner"
-    ],
-    "has_org_context": false,
-    "response_model": null,
-    "is_llm_route": false
-  },
-  "/api/gdpr/operations/{operation_id}::GET": {
-    "path": "/api/gdpr/operations/{operation_id}",
-    "methods": [
-      "GET"
-    ],
-    "endpoint_name": "gdpr_operation_status",
-    "required_roles": [
-      "owner"
-    ],
     "has_org_context": false,
     "response_model": null,
     "is_llm_route": false

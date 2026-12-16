@@ -1,15 +1,16 @@
+x-logging: &logging
+  driver: json-file
+  options: {max-size: 10m, max-file: "3"}
+
 x-api: &api
   image: ${MELPIS_API_IMAGE_REF:?set MELPIS_API_IMAGE_REF to repository@sha256:<64 lowercase hex>}
-  env_file: ${MELPIS_ENV_FILE:-.env.production}
   restart: unless-stopped
   networks: [app_internal]
   read_only: true
   tmpfs: [/tmp]
   security_opt: [no-new-privileges:true]
   cap_drop: [ALL]
-  logging:
-    driver: json-file
-    options: {max-size: 10m, max-file: "3"}
+  logging: *logging
 
 services:
   caddy:
@@ -21,10 +22,13 @@ services:
       - ./Caddyfile.${CADDY_SITE_MODE:?set CADDY_SITE_MODE to temporary or final}:/etc/caddy/Caddyfile:ro
       - caddy_data:/data
       - caddy_config:/config
-    networks: [app_internal]
+    networks:
+      app_internal:
+        ipv4_address: 172.30.0.2
     security_opt: [no-new-privileges:true]
     cap_drop: [ALL]
     cap_add: [NET_BIND_SERVICE]
+    logging: *logging
     depends_on:
       api: {condition: service_healthy}
       web: {condition: service_started}
@@ -43,36 +47,39 @@ services:
     security_opt: [no-new-privileges:true]
     cap_drop: [ALL]
     cap_add: [CHOWN, SETGID, SETUID]
+    logging: *logging
 
   api:
     <<: *api
-    command: [uvicorn, src.api.main:app, --host, 0.0.0.0, --port, "8000", --no-proxy-headers, --no-access-log]
-    mem_limit: 1536m
-    cpus: 0.75
+    env_file: ${MELPIS_ENV_FILE:-.env.production}
+    networks: [app_internal, cache_private]
+    environment:
+      MELPIS_COMPOSE_RUNTIME: "true"
+      TRUSTED_PROXY_CIDRS: 172.30.0.2/32
+    command: [uvicorn, src.api.main:app, --host, 0.0.0.0, --port, "8000", --workers, "1", --no-proxy-headers, --no-access-log]
+    mem_limit: 2048m
+    cpus: 1.25
     healthcheck:
-      test: [CMD, curl, -fsS, http://localhost:8000/api/health]
+      test: [CMD, curl, -fsS, http://127.0.0.1:8000/api/health, http://127.0.0.1:8000/api/health/live, --fail-early]
       interval: 30s
       timeout: 5s
       start_period: 30s
       retries: 5
-    depends_on: [valkey]
-
-  worker-inbound:
-    <<: *api
-    command: [python, run_inbound_processor.py]
-    mem_limit: 1024m
-    cpus: 0.5
-    depends_on: [valkey]
-
-  worker-retry:
-    <<: *api
-    command: [python, run_retry_worker.py]
-    mem_limit: 512m
-    cpus: 0.25
-    depends_on: [valkey]
+    depends_on:
+      valkey: {condition: service_healthy}
 
   supervisor:
     <<: *api
+    profiles: [jobs]
+    networks: [supervisor_egress]
+    secrets: [supervisor_dsn]
+    environment:
+      SUPERVISOR_DSN_FILE: /run/secrets/supervisor_dsn
+    healthcheck:
+      test: [CMD, python, -c, "import os,time,sys; sys.exit(time.time()-os.stat('/tmp/reap.ok').st_mtime > 100)"]
+      interval: 30s
+      timeout: 5s
+      retries: 2
     command: [python, run_supervisor.py]
     mem_limit: 256m
     cpus: 0.1
@@ -81,7 +88,13 @@ services:
     image: valkey/valkey:8.1.3-alpine
     command: [valkey-server, --appendonly, "yes", --maxmemory, 96mb, --maxmemory-policy, noeviction]
     restart: unless-stopped
-    networks: [app_internal]
+    networks: [cache_private]
+    user: valkey
+    healthcheck:
+      test: [CMD-SHELL, "valkey-cli ping | grep -qx PONG"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
     volumes: [valkey_data:/data]
     mem_limit: 128m
     cpus: 0.1
@@ -89,12 +102,19 @@ services:
     tmpfs: [/tmp]
     security_opt: [no-new-privileges:true]
     cap_drop: [ALL]
+    logging: *logging
+
+secrets:
+  supervisor_dsn:
+    file: .runtime/supervisor.dsn
 
 networks:
+  cache_private: {internal: true}
+  supervisor_egress: {}
   app_internal:
     internal: false
     ipam:
-      config: [{subnet: 172.30.0.0/24}]
+      config: [{subnet: 172.30.0.0/24, ip_range: 172.30.0.128/25}]
 
 volumes:
   caddy_data:

@@ -2,8 +2,8 @@
 
 ## Decision and scope
 
-Use one private, preloaded **ONNX FP32** encoder per service instance. API,
-inbound, retry and supervisor processes use the same authenticated service when
+Use one private, preloaded **ONNX FP32** encoder per service instance. The API
+and its inbound and retry tasks use the same authenticated service when
 the explicitly reviewed candidate overlay is selected. The default deployment
 is unchanged: no flag or operational environment was activated. There is no
 local-model fallback when shared mode is configured and the service fails.
@@ -69,7 +69,28 @@ It adds an internal-only embedding network, no published encoder port, a
 read-only verified model mount, a file-backed shared secret, one uvicorn worker,
 1536 MiB memory / two CPU / 128 PID ceilings, read-only filesystem and bounded
 tmpfs. All possible application callers select shared mode explicitly. Existing
-application, database and provider networking is not replaced.
+outbound application access to the database and providers remains available.
+
+Validate the combined configuration locally with `docker compose --profile jobs
+-f compose.production.yml -f compose.inf01.candidate.yml config --quiet`.
+Use the same profile and files for an authorized rollout. Mount the dedicated
+least-privilege supervisor database URL in `.runtime/supervisor.dsn` with
+read access restricted to UID 1000. This separate process reaps stale claims.
+It receives neither the application environment nor model credentials. For
+auth-only staging, set `MELPIS_BACKGROUND_JOBS_ENABLED=false` and omit
+`--profile jobs`. Never run the standalone inbound or retry launchers
+alongside this Compose API. One API process owns the durable inbox, inbound,
+retry, Calendar and governance loops.
+
+Caddy alone is the trusted proxy at 172.30.0.2/32, outside the dynamic IP range.
+Recreate any existing app_internal network with the new IPAM before rollout,
+retaining the volumes and checking for overlapping host routes. Valkey has its own internal
+network. Validate clean volume permissions for the unprivileged Valkey user.
+Monitor both API probes, supervised inbox depth and oldest pending age.
+A loop without a successful cycle for five minutes fails the live probe.
+The independent supervisor checks its last successful database reap.
+Docker does not automatically restart an unhealthy container solely due
+to a failed probe. Alert externally and investigate before restarting.
 
 Prepare the model outside the runtime using
 `scripts/provision_embedding_assets.py --destination <protected-directory>`.

@@ -565,3 +565,45 @@ def test_master_key_persists_only_as_mocked_dpapi_blob(tmp_path, monkeypatch):
     assert len(first) == 32 and first not in key_path.read_bytes()
     assert key_path.read_bytes().startswith(b"C01DPAPI1")
     assert load_or_create_master_key(key_path) == first
+
+
+@pytest.mark.parametrize("drift", [False, True])
+def test_inventory_capture_binds_exact_pair_scope_and_tip(tmp_path, monkeypatch, drift):
+    from contextlib import asynccontextmanager
+    from hashlib import sha256
+    from uuid import uuid4
+    from src.core.gdpr.restore_journal import JournalCheckpoint
+
+    org, installation = str(uuid4()), uuid4()
+    tip = JournalCheckpoint(3, "a" * 64)
+    tips = iter([tip, JournalCheckpoint(4, "b" * 64) if drift else tip])
+    authority = SimpleNamespace(installation_id=installation, current=lambda: next(tips),
+                                chain_page_after=lambda *a, **k: ())
+    source = _snapshot()
+
+    @asynccontextmanager
+    async def exported(settings, ca, *, scope):
+        scope.append(org)
+        yield "00000003-0000001B-1", source
+
+    async def roles(*args):
+        return source["roles"], source["memberships"]
+
+    monkeypatch.setattr(_MODULE, "_enforce_private_directory", lambda path: None)
+    monkeypatch.setattr(_MODULE, "_assert_private_file", lambda path: None)
+    monkeypatch.setattr(_MODULE, "load_source_settings", lambda path: object())
+    monkeypatch.setattr(_MODULE, "source_snapshot", exported)
+    monkeypatch.setattr(_MODULE, "_role_snapshot", roles)
+    monkeypatch.setattr(_MODULE, "dump_with_docker", lambda *args: (b"archive", b"CREATE ROLE synthetic;"))
+    capture = _MODULE.capture_inventory_candidate("source.env", "ca.crt", tmp_path, _KEY,
+                                                 authority=authority, installation_id=installation)
+    if drift:
+        with pytest.raises(C01SnapshotError, match="authority_changed"):
+            asyncio.run(capture)
+        assert len(list(tmp_path.iterdir())) == 2
+        return
+    archive, manifest, row = asyncio.run(capture)
+    assert row["manifest_sha256"] == sha256(manifest.read_bytes()).hexdigest()
+    assert row["anchor"] == {"sequence": 3, "sha256": "a" * 64}
+    assert row["organizations"] == [org] and row["backup_id"] == archive.stem
+    assert org.encode() not in manifest.read_bytes()

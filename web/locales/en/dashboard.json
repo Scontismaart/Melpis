@@ -603,6 +603,7 @@
     "trial_quota_reached": "The trial ended because its allowance was reached.",
     "trial_ends": "The trial ends on {{date}} or when its allowance is reached.",
     "trial_ended": "The trial has ended.",
-    "period_ends": "The current period ends on {{date}}."
+    "period_ends": "The current period ends on {{date}}.",
+    "period_expired": "Paid period expired on {{date}}. AI replies are paused until renewal; dashboard and manual operations remain available."
   }
 }

@@ -13,24 +13,6 @@ services:
     secrets: [embedding_token]
     depends_on:
       embedding: {condition: service_healthy}
-  worker-inbound:
-    environment: *shared-client
-    networks: [app_internal, embedding_private]
-    secrets: [embedding_token]
-    depends_on:
-      embedding: {condition: service_healthy}
-  worker-retry:
-    environment: *shared-client
-    networks: [app_internal, embedding_private]
-    secrets: [embedding_token]
-    depends_on:
-      embedding: {condition: service_healthy}
-  supervisor:
-    environment: *shared-client
-    networks: [app_internal, embedding_private]
-    secrets: [embedding_token]
-    depends_on:
-      embedding: {condition: service_healthy}
   embedding:
     # Same reviewed runtime and immutable digest as the application, separate process.
     image: ${MELPIS_API_IMAGE_REF:?set reviewed immutable API image digest}

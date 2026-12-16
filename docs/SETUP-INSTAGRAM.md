@@ -65,6 +65,7 @@ curl -X POST https://<host>/api/instagram/account \
 - Un account Instagram per organizzazione.
 - Stato di consegna (sent/delivered/read) non tracciato per IG: l'outbound
   passa a `sent` dopo l'ACK di Graph API.
-- Nessun gate di quota specifico IG (il metering generale su
-  `usage_events` resta attivo; il limite messaggi e' valutato dal canale
-  WhatsApp).
+- **Metering e quota (aggiornato A04)**: tutte le risposte AI generate sul canale
+  Instagram concorrono alla stessa quota commerciale mensile A04
+  (`organizations.messages_used_this_period`) e ai controlli di billing/sospensione
+  del canale WhatsApp (`docs/operations/billing-release-runbook.md`).

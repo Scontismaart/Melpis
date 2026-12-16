@@ -6,14 +6,17 @@ Il prodotto permette a ogni tenant di collegare i propri canali WhatsApp e Insta
 
 ## Architettura
 
-Il sistema è composto da 4 servizi Docker, tutti dalla stessa immagine:
+In produzione (`compose.production.yml`, singolo VPS europeo Ubuntu 24.04) il sistema è composto da 5 servizi (+ encoder condiviso opzionale via `compose.inf01.candidate.yml`):
 
-- **api** — FastAPI: REST API, dashboard, webhook per WhatsApp/Instagram (Meta Cloud API) e Google OAuth. Unico servizio che espone una porta pubblica.
-- **worker-inbound** — processa i messaggi in ingresso usando claim transazionali sul database (ogni messaggio è "preso in carico" da un solo worker, evitando doppie risposte).
-- **worker-retry** — ritenta le consegne fallite dei messaggi in uscita.
-- **supervisor** — rete di sicurezza indipendente: libera i claim stale (reaper) anche quando i worker che li avevano presi in carico sono morti.
+- **caddy** — unico servizio esposto (porte 80/443): TLS automatico, header di sicurezza, log redatti e proxy same-origin verso `web` e `api`.
+- **web** — Nginx: serve landing, dashboard `/app/` e pagine legali renderizzate da `.runtime/legal.env` senza accesso ai segreti applicativi o a Valkey.
+- **api** — FastAPI (`--workers 1`, `MELPIS_COMPOSE_RUNTIME=true`): REST API, webhook WhatsApp/Instagram/Stripe, Google OAuth e loop asincroni in-process per inbox durabile, inbound, retry/Calendar e governance outbox.
+- **supervisor** (`--profile jobs`) — rete di sicurezza indipendente con secret file dedicato (`.runtime/supervisor.dsn`): libera i claim stale (reaper) anche se il processo API viene riavviato.
+- **valkey** — rate limiting su rete interna isolata `cache_private`, utente non privilegiato e persistenza AOF.
 
-Il database è **Supabase Postgres** con estensione **pgvector**. Il profilo di lancio usa solo modelli ammessi sul tier **Groq FREE**, con attestazione esplicita dell'account e nessun fallback a pagamento. Meta opera esclusivamente in sandbox. L'immagine Docker gira con utente **non-root**.
+In sviluppo locale (`docker-compose.yml`), i launcher standalone (`run_inbound_processor.py`, `run_retry_worker.py`) restano disponibili separatamente ma non vanno affiancati al Compose di produzione.
+
+Il database è **Supabase Postgres 17** (regione UE) con estensione **pgvector**. Il profilo di lancio corrente (`LLM_COST_POLICY=free_only`) ammette solo modelli verificati su **Groq FREE** o **OpenRouter `:free` ZDR**, senza fallback a pagamento (il profilo AI commerciale con cap globale/tenant e kill switch è in preparazione nella #101). Meta opera in sandbox/allowlist fino al GO operativo. L'immagine Docker gira con utente **non-root**.
 
 ## Setup sviluppo
 
@@ -47,16 +50,16 @@ Su Unix: `PYTHONUTF8=1 python -m pytest -q`. Alcuni test richiedono Docker (Post
 
 ## Deploy
 
-- `docs/DEPLOY.md` — deploy sandbox a costo zero, preflight, rollback e verifiche esterne.
-- `docs/CHECKLIST-PRE-LANCIO.md` — cosa verificare prima di andare in produzione.
+- `docs/DEPLOY.md` — deploy su singolo VPS europeo con Docker Compose, preflight staging/produzione, rollback e verifiche esterne.
+- `docs/CHECKLIST-LANCIO-DEFINITIVA.md` — checklist delle verifiche pre-lancio.
 
 ## Documentazione
 
-- `docs/DEPLOY.md` — deploy a costo zero con immagini immutabili e TLS.
-- `docs/CHECKLIST-PRE-LANCIO.md` — checklist viva delle verifiche pre-lancio.
+- `docs/DEPLOY.md` — deploy con immagini immutabili `@sha256` e Caddy TLS.
+- `docs/CHECKLIST-LANCIO-DEFINITIVA.md` — checklist delle verifiche pre-lancio.
 - `docs/GUARDRAILS.md` — controlli di qualità e sicurezza sulla risposta (intent classifier, validatore post-LLM, cache FAQ, A/B test prompt).
 - `docs/SETUP-INSTAGRAM.md` — setup del canale Instagram DM riusando la stessa app Meta del WhatsApp Cloud API.
-- `docs/SMOKE-ONBOARDING.md` — smoke test manuale del wizard di onboarding (org-scoped, RLS, preview con LLM + RAG).
+- `docs/SMOKE-ONBOARDING.md` — smoke test manuale e guida onboarding beta.
 
 ## Note sicurezza
 

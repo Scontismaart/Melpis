@@ -1,4 +1,5 @@
 import asyncio
+import time
 import os
 import json
 import threading
@@ -129,6 +130,12 @@ async def lifespan(app: FastAPI):
     assert_production_safe()
     background_jobs_enabled = _background_jobs_enabled_from_env()
     dsn = os.getenv("DATABASE_URL")
+    compose = os.getenv("MELPIS_COMPOSE_RUNTIME") == "true"
+    if compose and (not dsn or os.getenv("APP_ENV") not in {"production", "staging"}):
+        raise RuntimeError("Compose requires a staging or production database")
+    app.state.compose_runtime = compose
+    app.state.job_progress = {}
+    app.state.inbox_task = None
     if google_calendar_enabled() and not dsn:
         raise RuntimeError("Calendar enabled requires verified database and worker readiness")
     app.state.background_jobs_enabled = background_jobs_enabled
@@ -265,10 +272,20 @@ async def lifespan(app: FastAPI):
                 service=wservice,
             )
 
+            async def _inbox_loop(worker):
+                while True:
+                    try:
+                        await worker.process_next_batch()
+                        app.state.job_progress["inbox_task"] = time.monotonic()
+                    except Exception:
+                        logger.error("Webhook inbox cycle failed")
+                    await asyncio.sleep(1.0)
+
             async def _inbound_loop():
                 while True:
                     try:
                         await inbound_processor.process_next_batch()
+                        app.state.job_progress["inbound_task"] = time.monotonic()
                     except asyncio.CancelledError:
                         break
                     except Exception as e:
@@ -280,6 +297,7 @@ async def lifespan(app: FastAPI):
                     try:
                         await retry_worker.process_next_batch()
                         await app.state.booking_service.process_pending_calendar_sync()
+                        app.state.job_progress["retry_task"] = time.monotonic()
                     except asyncio.CancelledError:
                         break
                     except Exception as e:
@@ -291,6 +309,7 @@ async def lifespan(app: FastAPI):
                 while True:
                     try:
                         processed = await billing_repo.drain_governance_outbox(limit=100)
+                        app.state.job_progress["governance_task"] = time.monotonic()
                     except asyncio.CancelledError:
                         break
                     except Exception as e:
@@ -301,6 +320,12 @@ async def lifespan(app: FastAPI):
                     await asyncio.sleep(0.05 if processed else 1.0)
 
             if background_jobs_enabled:
+                if compose:
+                    from src.core.workers.webhook_inbox_worker import WebhookInboxWorker
+                    app.state.job_progress = dict.fromkeys(
+                        ("inbox_task", "inbound_task", "retry_task", "governance_task"), time.monotonic()
+                    )
+                    app.state.inbox_task = asyncio.create_task(_inbox_loop(WebhookInboxWorker(wrepo)))
                 app.state.inbound_task = asyncio.create_task(_inbound_loop())
                 app.state.retry_task = asyncio.create_task(_retry_loop())
                 app.state.governance_task = asyncio.create_task(_governance_loop())
@@ -323,6 +348,12 @@ async def lifespan(app: FastAPI):
                 raise RuntimeError("Private booking worker database readiness failed") from None
             if google_calendar_enabled():
                 raise RuntimeError("Calendar enabled requires verified database and worker readiness") from None
+            if compose:
+                if background_jobs_enabled:
+                    stop_email_worker()
+                if "pool" in locals():
+                    await pool.close()
+                raise RuntimeError("Compose database initialization failed") from None
             logger.warning("[startup] Database connection failed: %s. Running without pool.", e)
             app.state.repo = None
             app.state.pool = None
@@ -369,6 +400,7 @@ async def lifespan(app: FastAPI):
         stop_email_worker()
     background_tasks = [
         task for task in (
+            getattr(app.state, "inbox_task", None),
             getattr(app.state, "inbound_task", None),
             getattr(app.state, "retry_task", None),
             getattr(app.state, "governance_task", None),
@@ -587,7 +619,13 @@ async def liveness_check(request: Request):
     workers_ok = True
     worker_status = {}
     jobs_enabled = getattr(request.app.state, "background_jobs_enabled", True)
-    for task_name in ("inbound_task", "retry_task", "governance_task"):
+    compose = getattr(request.app.state, "compose_runtime", False)
+    names = ["inbound_task", "retry_task", "governance_task"]
+    if compose:
+        names.append("inbox_task")
+        if getattr(request.app.state, "private_booking_task", None) is not None:
+            names.append("private_booking_task")
+    for task_name in names:
         task = getattr(request.app.state, task_name, None)
         if not jobs_enabled:
             worker_status[task_name] = "disabled"
@@ -595,12 +633,17 @@ async def liveness_check(request: Request):
             if task.done():
                 exc = task.exception() if not task.cancelled() else "cancelled"
                 worker_status[task_name] = "stopped: worker failure" if exc else "stopped"
-                if exc:
-                    workers_ok = False
+                workers_ok = False
+            elif (compose and task_name != "private_booking_task"
+                  and time.monotonic() - request.app.state.job_progress[task_name] > 300):
+                workers_ok = False
+                worker_status[task_name] = "stale"
             else:
                 worker_status[task_name] = "running"
         else:
             worker_status[task_name] = "not_started"
+            if compose:
+                workers_ok = False
 
     payload = {
         "status": "ok" if workers_ok else "unhealthy",
@@ -687,29 +730,33 @@ async def serve_accedi():
 async def serve_registrati():
     return FileResponse(os.path.join(_web_dir, "register.html"))
 
+def _serve_legal_html(filename: str):
+    """Serve local legal HTML in dev only; fail closed if unrendered placeholders exist in deployed envs."""
+    p = os.path.join(_landing_dir, filename)
+    if not os.path.exists(p):
+        return FileResponse(os.path.join(_web_dir, "login.html"))
+    if os.getenv("APP_ENV", os.getenv("ENVIRONMENT", "")).strip().lower() in {"production", "prod", "staging"}:
+        with open(p, encoding="utf-8", errors="ignore") as legal_file:
+            content = legal_file.read()
+        if "{{LEGAL_" in content:
+            return JSONResponse(status_code=503, content={"detail": "Public legal documents not rendered"})
+    return FileResponse(p)
+
+
 @app.get("/privacy", include_in_schema=False)
 @app.get("/privacy/", include_in_schema=False)
 async def serve_privacy():
-    p = os.path.join(_landing_dir, "privacy.html")
-    if os.path.exists(p):
-        return FileResponse(p)
-    return FileResponse(os.path.join(_web_dir, "login.html"))
+    return _serve_legal_html("privacy.html")
 
 @app.get("/termini", include_in_schema=False)
 @app.get("/termini/", include_in_schema=False)
 async def serve_termini():
-    p = os.path.join(_landing_dir, "termini.html")
-    if os.path.exists(p):
-        return FileResponse(p)
-    return FileResponse(os.path.join(_web_dir, "login.html"))
+    return _serve_legal_html("termini.html")
 
 @app.get("/cookie", include_in_schema=False)
 @app.get("/cookie/", include_in_schema=False)
 async def serve_cookie():
-    p = os.path.join(_landing_dir, "cookie.html")
-    if os.path.exists(p):
-        return FileResponse(p)
-    return FileResponse(os.path.join(_web_dir, "login.html"))
+    return _serve_legal_html("cookie.html")
 
 @app.get("/app", include_in_schema=False)
 async def serve_app_redirect():

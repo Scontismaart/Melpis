@@ -603,6 +603,7 @@
     "trial_quota_reached": "Prova conclusa per raggiungimento della quota.",
     "trial_ends": "Scadenza della prova il {{date}} o al raggiungimento della quota.",
     "trial_ended": "Prova conclusa.",
-    "period_ends": "Fine del periodo corrente il {{date}}."
+    "period_ends": "Fine del periodo corrente il {{date}}.",
+    "period_expired": "Periodo pagato scaduto il {{date}}. Le generazioni AI sono sospese fino al rinnovo; dashboard e operazioni manuali restano disponibili."
   }
 }

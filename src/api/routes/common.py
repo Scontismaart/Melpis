@@ -113,10 +113,16 @@ async def check_feature_blocked_by_plan(repo, org_id: str | None, feature: str) 
     status = billing.get("subscription_status")
     trial_end = billing.get("trial_end")
 
-    # 1. Verifica sospensione abbonamento / scadenza trial (Invariante 8)
+    # 1. Verifica sospensione abbonamento / scadenza trial o periodo pagato (Invariante 8)
+    from datetime import datetime, timezone
     from src.core.billing.suspension import is_org_suspended
     if is_org_suspended(status, trial_end) or status in ("canceled", "unpaid", "incomplete_expired"):
         return "Abbonamento sospeso o scaduto. Rinnova l'abbonamento per accedere a questa funzionalità."
+    if status == "active" and "current_period_end" in billing:
+        period_end = billing["current_period_end"]
+        if (not isinstance(period_end, datetime) or period_end.tzinfo is None
+                or period_end <= datetime.now(timezone.utc)):
+            return "Periodo di abbonamento scaduto. Regolarizza il rinnovo per riattivare le funzionalità AI."
 
     # 2. Risoluzione piano effettivo
     plan_slug = billing.get("plan")

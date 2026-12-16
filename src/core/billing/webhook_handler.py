@@ -273,6 +273,22 @@ def _normalize_invoice_snapshot(data):
     return data
 
 
+def _next_period_while_paid(org, period):
+    """Keep only an existing, unexpired entitlement on a bound subscription.
+
+    Called under the organization lock after customer/subscription binding.
+    No invoice audit row, provider retry deadline or trial can grant access.
+    """
+    start, end = org.get("current_period_start"), org.get("current_period_end")
+    return (
+        org.get("subscription_status") == "active" and bool(org.get("subscription_id"))
+        and isinstance(start, datetime) and start.tzinfo is not None
+        and isinstance(end, datetime) and end.tzinfo is not None
+        and start <= datetime.now(timezone.utc) < end
+        and period is not None and period[0] >= end
+    )
+
+
 def _validated_subscription_state(org, data):
     """Snapshots may preserve verified rights or restrict them, never grant."""
     status = data.get("status")
@@ -946,6 +962,10 @@ async def _handle_invoice_paid(conn, repo, data, event_id, *, scope=None):
         raise HTTPException(503, "Stripe invoice price requires reconciliation")
 
     period_start, period_end = period
+    if org.get("subscription_id") == data.get("subscription") and _next_period_while_paid(org, period):
+        # A retry may succeed before the current period expires. Leave it
+        # retryable rather than replacing paid access or resetting quota early.
+        raise HTTPException(503, "Stripe paid renewal is not yet effective")
     current_start = org.get("current_period_start")
     current_end = org.get("current_period_end")
     if (
@@ -1006,11 +1026,16 @@ async def _handle_payment_failed(conn, repo, data, event_id):
     if not await repo.process_stripe_event_in_tx(conn, event_id, org["id"]):
         return {"action": "duplicate", "status": "skipped", "organization_id": org["id"]}
 
-    await conn.execute(
-        "UPDATE organizations SET subscription_status = 'past_due' WHERE id = $1",
-        org["id"],
-    )
-    return {"action": "payment_failed", "status": "past_due", "organization_id": org["id"]}
+    # Keep the failure receipt and cursor, but never grant access, extend
+    # the current window or relax a more restrictive subscription status.
+    status = org["subscription_status"]
+    if status in {"active", "trialing"} and not _next_period_while_paid(org, _invoice_period(data)):
+        status = "past_due"
+        await conn.execute(
+            "UPDATE organizations SET subscription_status = 'past_due' WHERE id = $1",
+            org["id"],
+        )
+    return {"action": "payment_failed", "status": status, "organization_id": org["id"]}
 
 
 async def _handle_subscription_updated(conn, repo, data, event_id):
@@ -1022,6 +1047,12 @@ async def _handle_subscription_updated(conn, repo, data, event_id):
     status, trial_end_to_store = _validated_subscription_state(org, data)
     if not await repo.process_stripe_event_in_tx(conn, event_id, org["id"]):
         return {"action": "duplicate", "status": "skipped", "organization_id": org["id"]}
+
+    if status == "past_due" and _resolve_plan_from_subscription(data) is not None:
+        period = _subscription_period(data, data["items"]["data"][0])
+        if _next_period_while_paid(org, period):
+            return {"action": "subscription_updated", "plan": org.get("plan"),
+                    "status": "active", "organization_id": org["id"]}
 
     # Paid invoices alone own plan, limits, service periods and quota resets.
     await conn.execute("""

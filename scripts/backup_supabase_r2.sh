@@ -6,7 +6,7 @@ IFS=$'\n\t'
 umask 077
 export PATH=/usr/bin:/bin
 
-readonly RETENTION_DAYS=7
+readonly REVIEW_AFTER_DAYS=7
 readonly DEFAULT_PREFIX="supabase-backups"
 work_dir=""
 
@@ -27,7 +27,7 @@ for name in BACKUP_PGHOST BACKUP_PGPORT BACKUP_PGDATABASE BACKUP_PGUSER BACKUP_P
 done
 
 [[ "${BACKUP_PGSSLMODE:-verify-full}" == "verify-full" ]] || die "BACKUP_PGSSLMODE must be verify-full"
-[[ "$R2_ENDPOINT" =~ ^https:// ]] || die "R2_ENDPOINT must be an HTTPS URL"
+[[ "$R2_ENDPOINT" =~ ^https://[a-f0-9]{32}\.eu\.r2\.cloudflarestorage\.com$ ]] || die "R2_ENDPOINT must be an EU R2 endpoint"
 [[ "$R2_BUCKET" =~ ^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$ ]] || die "R2_BUCKET is not a valid bucket name"
 [[ "$BACKUP_AGE_RECIPIENT" == age1* ]] || die "BACKUP_AGE_RECIPIENT must be an age recipient"
 
@@ -73,7 +73,7 @@ artifact_key="$prefix/$artifact_base"
 manifest_key="$artifact_key.sha256"
 
 # The custom format supports pg_restore verification and a transactional drill.
-/usr/bin/pg_dump --format=custom --no-owner --no-privileges --file="$dump_file"
+/usr/bin/pg_dump --format=custom --file="$dump_file"
 /usr/bin/age --encrypt --recipient "$BACKUP_AGE_RECIPIENT" --output "$artifact_file" "$dump_file"
 /usr/bin/rm -f -- "$dump_file"
 
@@ -83,10 +83,10 @@ manifest_key="$artifact_key.sha256"
   | /usr/bin/pg_restore --list >/dev/null 2>&1 || die "encrypted artifact failed local authentication/archive verification"
 /usr/bin/sha256sum "$artifact_file" | /usr/bin/awk -v n="$artifact_base" '{print $1 "  " n}' > "$manifest_file"
 
-/usr/bin/aws --endpoint-url "$R2_ENDPOINT" s3api put-object --bucket "$R2_BUCKET" --key "$artifact_key" \
-  --body "$artifact_file" --metadata "sha256=$(/usr/bin/awk '{print $1}' "$manifest_file")" --no-progress >/dev/null
-/usr/bin/aws --endpoint-url "$R2_ENDPOINT" s3api put-object --bucket "$R2_BUCKET" --key "$manifest_key" \
-  --body "$manifest_file" --content-type text/plain --no-progress >/dev/null
+/usr/bin/aws --endpoint-url "$R2_ENDPOINT" s3api put-object --if-none-match '*' --bucket "$R2_BUCKET" --key "$artifact_key" \
+  --body "$artifact_file" --metadata "sha256=$(/usr/bin/awk '{print $1}' "$manifest_file")" >/dev/null
+/usr/bin/aws --endpoint-url "$R2_ENDPOINT" s3api put-object --if-none-match '*' --bucket "$R2_BUCKET" --key "$manifest_key" \
+  --body "$manifest_file" --content-type text/plain >/dev/null
 
 # Confirm R2 stored the complete object and immutable digest metadata.
 remote_size=$(/usr/bin/aws --endpoint-url "$R2_ENDPOINT" s3api head-object --bucket "$R2_BUCKET" --key "$artifact_key" --query ContentLength --output text)
@@ -103,7 +103,7 @@ local_sha=$(/usr/bin/awk '{print $1}' "$manifest_file")
 
 # Preserve a recoverable backup during an outage. Inventory and validate the
 # complete rotation set only after the replacement has been verified.
-cutoff=$(/usr/bin/date -u -d "${RETENTION_DAYS} days ago" +%Y-%m-%dT%H:%M:%SZ)
+cutoff=$(/usr/bin/date -u -d "${REVIEW_AFTER_DAYS} days ago" +%Y-%m-%dT%H:%M:%SZ)
 old_keys=$(/usr/bin/aws --endpoint-url "$R2_ENDPOINT" s3api list-objects-v2 --bucket "$R2_BUCKET" --prefix "$prefix/" \
   --query "Contents[?LastModified<=\`${cutoff}\`].Key" --output text) || die "R2 retention inventory listing failed"
 rotation_keys=()
@@ -115,8 +115,6 @@ while IFS= read -r old_key; do
     || die "refusing to delete unexpected R2 key"
   rotation_keys+=("$old_key")
 done <<< "$(/usr/bin/tr '\t' '\n' <<< "$old_keys")"
-for old_key in "${rotation_keys[@]}"; do
-  /usr/bin/aws --endpoint-url "$R2_ENDPOINT" s3api delete-object --bucket "$R2_BUCKET" --key "$old_key" >/dev/null
-done
-
-printf 'backup: verified encrypted artifact uploaded: s3://%s/%s\n' "$R2_BUCKET" "$artifact_key"
+# Retiring a recoverable copy is a separate authorized operation. Never
+# infer approval from age, upload success or the presence of a newer dump.
+printf 'backup: verified encrypted artifact uploaded, objects due for review: %s\n' "${#rotation_keys[@]}"

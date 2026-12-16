@@ -88,7 +88,7 @@ run_rotation() {
   TEST_KEYS="$1" TEST_LIST_STATUS="$2" TEST_LOG="$rotation_log" /usr/bin/bash -c '
     set -euo pipefail
     die() { printf "%s\n" "$*" >&2; exit 1; }
-    RETENTION_DAYS=7
+    REVIEW_AFTER_DAYS=7
     R2_ENDPOINT=https://test.invalid
     R2_BUCKET=synthetic-backups
     prefix=synthetic
@@ -101,5 +101,7 @@ expect_fail 'R2 retention inventory listing failed' run_rotation "$old_key" 1
 expect_fail 'refusing to delete unexpected R2 key' run_rotation "$old_key"$'\n'synthetic/foreign-object 0
 [[ ! -e "$rotation_log" ]]
 run_rotation "$old_key"$'\t'"$old_key.sha256" 0
-[[ "$(/usr/bin/wc -l < "$rotation_log")" -eq 2 ]]
+[[ ! -e "$rotation_log" ]]
+! /usr/bin/grep -Eq 'delete-object|--no-privileges|--no-owner' "$root/scripts/backup_supabase_r2.sh" || exit 1
+[[ "$(/usr/bin/grep -c -- 'put-object --if-none-match' "$root/scripts/backup_supabase_r2.sh")" == 2 ]]
 printf 'backup rotation inventory guard tests passed\n'

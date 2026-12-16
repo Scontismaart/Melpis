@@ -253,16 +253,16 @@ test("billing shows canonical AI usage through exhaustion, renewal, trial and un
   await new Promise((resolve) => setImmediate(resolve));
 
   snapshot = { plan: "starter", subscription_status: "active", messages_limit: 500,
-    trial_end: "2026-10-08T12:00:00Z", current_period_end: "2026-11-01T12:00:00Z" };
+    trial_end: "2026-10-08T12:00:00Z", current_period_end: "2099-11-01T12:00:00Z" };
   for (const used of [80, 499, 500, 0]) {
     snapshot.messages_used_this_period = used;
-    if (used === 0) snapshot.current_period_end = "2026-12-01T12:00:00Z";
+    if (used === 0) snapshot.current_period_end = "2099-12-01T12:00:00Z";
     await settings.module.loadAccount();
     assert.ok(usage.textContent.startsWith(`${used} / 500 risposte AI conteggiate nel periodo corrente.`));
     assert.equal(usage.textContent.includes("Quota esaurita"), used === 500);
     assert.ok(renewal.textContent.startsWith("Fine del periodo corrente"));
   }
-  assert.match(renewal.textContent, /01\/12\/2026/);
+  assert.match(renewal.textContent, /01\/12\/2099/);
 
   snapshot = { plan: "starter", subscription_status: "trialing", messages_limit: 150,
     messages_used_this_period: 149, trial_end: new Date(Date.now() + 86_400_000).toISOString() };
@@ -490,5 +490,45 @@ test("audit pagination appends only current-scope results", async () => {
   pending.resolve({ eventi: [{ action: "stale", created_at: "2026-01-02", details: {} }], has_more: false });
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(settings.dom.window.document.querySelectorAll("#audit-list .audit-item").length, 1);
+  settings.dom.window.close();
+});
+
+test("expired paid period shows expired state, portal renewal CTA, and 403 error message without redirecting", async () => {
+  const redirects = [];
+  let portalCalls = 0;
+  const settings = createSettings("owner", async (url) => {
+    if (url.endsWith("/api/billing/subscription")) {
+      return response({
+        plan: "starter",
+        subscription_status: "active",
+        messages_used_this_period: 120,
+        messages_limit: 500,
+        current_period_end: new Date(Date.now() - 86_400_000).toISOString(),
+      });
+    }
+    if (url.endsWith("/api/billing/create-portal-session")) {
+      portalCalls += 1;
+      return response({ detail: "owner required" }, 403);
+    }
+    return response({});
+  }, redirects);
+  settings.module.onEnter("piano");
+  await new Promise((resolve) => setImmediate(resolve));
+
+  const document = settings.dom.window.document;
+  assert.equal(document.getElementById("account-stato").textContent, "Periodo scaduto");
+  assert.match(document.getElementById("account-rinnovo").textContent, /Periodo pagato scaduto il/);
+  const currentCardButton = document.querySelector("#account-plans .account-plan-attuale button");
+  assert.equal(currentCardButton.disabled, false);
+  assert.equal(currentCardButton.textContent, "Rinnova nel portale");
+  assert.equal(document.querySelector("#account-plans .account-plan-attuale .account-stato-pill"), null);
+
+  currentCardButton.click();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(portalCalls, 1);
+  assert.deepEqual(redirects, []);
+  const status = document.getElementById("account-status");
+  assert.equal(status.hidden, false);
+  assert.match(status.textContent, /titolare con verifica MFA recente/);
   settings.dom.window.close();
 });

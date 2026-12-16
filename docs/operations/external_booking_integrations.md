@@ -97,7 +97,7 @@ WuBook ZaK opera tramite l'API gateway proprietaria KAPI (`https://kapi.wubook.n
 
 #### Gestione Soggiorni Multi-Notte e Cambio Ora Legale (DST)
 A differenza degli appuntamenti singoli (taglio capelli, tavolo ristorante), un soggiorno alberghiero è un intervallo di date. 
-- Il modello canonico [`CreateBookingRequest`](file:///C:/Users/muzzo/Desktop/whatsapp-ai-responder/src/core/bookings/ports/base.py#L103) include il campo esplicito `data_fine: date | None = None`.
+- Il modello canonico [`CreateBookingRequest`](../../src/core/bookings/ports/base.py#L103) include il campo esplicito `data_fine: date | None = None`.
 - `ZakAdapter` calcola la data di check-out dando priorità a `data_fine` esplicita e determina le notti di soggiorno tramite differenza di calendario: `nights = (checkout_date - checkin_date).days`.
 - Questo calcolo di calendario è **completamente immune alle anomalie di cambio ora legale (DST)** (giornate di 23 o 25 ore reali a fine marzo o fine ottobre), evitando gli errori dovuti all'aritmetica fittizia sui minuti (`durata_minuti = 1440 * notti`).
 
@@ -252,7 +252,7 @@ In conformità alle regole hospitality e per evitare l'inquinamento del PMS dell
 ```
 
 ### F. Endpoint REST Operativi per la Dashboard Tenant
-L'interazione da parte delle dashboard o dei sistemi di onboarding dei singoli tenant avviene tramite gli endpoint REST implementati in [`src/api/routes/integrations.py`](file:///C:/Users/muzzo/Desktop/whatsapp-ai-responder/src/api/routes/integrations.py):
+L'interazione da parte delle dashboard o dei sistemi di onboarding dei singoli tenant avviene tramite gli endpoint REST implementati in [`src/api/routes/integrations.py`](../../src/api/routes/integrations.py):
 
 1. **`POST /api/v1/integrations/booking`**
    - **Autorizzazione**: `owner`, `manager` (estrazione sicura `organization_id` da contesto JWT, immune a tenant spoofing).
@@ -349,7 +349,7 @@ Prima di attivare `ZakAdapter` per la prima struttura ricettiva reale (Hotel, B&
 
 ### B. Sweep Periodico di Bonifica Sandbox SimplyBook
 Per prevenire l'accumulo di prenotazioni orfane nel calendario di test (causate da eventuali cadute di connessione occorse prima che il client registrasse l'ID per il `finally` locale):
-- È disponibile lo script operatore [`scripts/sweep_simplybook_sandbox.py`](file:///C:/Users/muzzo/Desktop/whatsapp-ai-responder/scripts/sweep_simplybook_sandbox.py).
+- È disponibile lo script operatore [`scripts/sweep_simplybook_sandbox.py`](../../scripts/sweep_simplybook_sandbox.py).
 - Eseguibile manualmente o schedulabile (es. cron settimanale su CI o server staging) con le variabili `SIMPLYBOOK_SANDBOX_COMPANY_LOGIN` e `SIMPLYBOOK_SANDBOX_API_KEY`.
 - Identifica ed elimina in blocco tutte le prenotazioni marcate con la sentinella `[TEST-MELPIS]`.
 

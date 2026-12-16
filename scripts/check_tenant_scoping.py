@@ -172,6 +172,10 @@ ALLOWLISTED_SQL_FINGERPRINTS: dict[tuple[str, str], str] = {
         "parent-derived consent deletion: exact child contact_id=contacts.id join, contacts.organization_id=$1 and optional subject=$2; parser supports derived SELECT only",
     ("src/core/gdpr/deletion.py::advance", "bb690d4a5d40fbbd2a3bcb80dffd00368028d46b26ed7b9eb2e9ce9a0588440b"):
         "parent-derived delivery deletion: exact message FK join and both messages/conversations organization_id=$1, optional subject=$2; cross-tenant regression required",
+    (
+        "src/core/provider_budget.py::reserve_dispatch",
+        "453bde5d9261d9bd980e61d2f31aa636c43a931f1ed29e4d8a6971845118e632",
+    ): "atomic global and per-tenant (FILTER WHERE organization_id=$1) USD spend budget gate over A03 evidence; returns only current UTC YYYY-MM string or NULL with zero foreign tenant IDs, payloads, or mutations",
 }
 
 # system_scope is an annotation, not proof that a query is safe. Only these

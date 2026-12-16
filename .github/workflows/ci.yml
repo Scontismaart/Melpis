@@ -134,11 +134,13 @@ jobs:
 
       - name: Prepare compose syntax-check files
         run: |
-          # Compose validates env_file existence.  This deliberately empty,
-          # non-secret file is only for static config validation; production
-          # generates reviewed public values with write_legal_runtime_env.py.
+          # Compose validates env_file and secret file paths. These deliberately
+          # empty, non-secret files are only for static config validation;
+          # production generates reviewed legal values with write_legal_runtime_env.py
+          # and mounts a dedicated least-privilege supervisor DSN.
           mkdir -p .runtime
           : > .runtime/legal.env
+          : > .runtime/supervisor.dsn
 
       - name: Deployment checks
         env:
@@ -151,10 +153,11 @@ jobs:
           bash tests/scripts/test_oracle_vm_bootstrap.sh
           bash tests/scripts/test_backup_restore_scripts.sh
           docker compose -f compose.production.yml config --quiet
+          docker compose --profile jobs -f compose.production.yml config --quiet
           # Candidate overlay: validate wiring only; do not start services,
           # load model assets, or activate an operational environment.
           MELPIS_EMBEDDING_TOKEN_FILE=/dev/null MELPIS_EMBEDDING_MODEL_DIR=/tmp \
-            docker compose -f compose.production.yml -f compose.inf01.candidate.yml config --quiet
+            docker compose --profile jobs -f compose.production.yml -f compose.inf01.candidate.yml config --quiet
           docker run --rm \
             --env PUBLIC_HOST \
             --volume "$PWD/Caddyfile.temporary:/etc/caddy/Caddyfile:ro" \

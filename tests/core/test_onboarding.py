@@ -51,7 +51,7 @@ async def test_explicitly_cleared_escalation_rules_are_empty_in_storage_and_runt
     assert onboarding.build_business_profile(defaults).note_speciali == onboarding.VERTICAL_TEMPLATES["parrucchiere"]["escalation"]
 
 
-[pytest.mark.asyncio]
+@pytest.mark.asyncio
 async def test_save_e_get_profilo_org_scoped(repo, sample_org, other_org):
     saved = await onboarding.save_profile(sample_org["id"], _profile(), repo)
     assert saved["verticale"] == "parrucchiere"
@@ -64,7 +64,7 @@ async def test_save_e_get_profilo_org_scoped(repo, sample_org, other_org):
     assert await onboarding.get_profile(other_org["id"], repo) is None
 
 
-[pytest.mark.asyncio]
+@pytest.mark.asyncio
 async def test_sync_business_profile_leggibile_dal_responder_reale(repo, sample_org):
     """Il JSON scritto su organizations.business_profile deve avere esattamente
     le chiavi che _profile_from_dict (inbound_processor) si aspetta: se il
@@ -92,7 +92,7 @@ async def test_sync_business_profile_leggibile_dal_responder_reale(repo, sample_
     assert riletto.note_speciali == atteso.note_speciali
 
 
-[pytest.mark.asyncio]
+@pytest.mark.asyncio
 async def test_cross_tenant_non_sovrascrive_business_profile(repo, sample_org, other_org):
     await onboarding.save_profile(sample_org["id"], _profile(nome_attivita="Studio A"), repo)
     await onboarding.save_profile(other_org["id"], _profile(nome_attivita="Studio B"), repo)
@@ -108,7 +108,7 @@ async def test_cross_tenant_non_sovrascrive_business_profile(repo, sample_org, o
     assert json.loads(row_b["business_profile"])["nome"] == "Studio B"
 
 
-[pytest.mark.asyncio]
+@pytest.mark.asyncio
 async def test_upsert_su_secondo_salvataggio_una_sola_riga(repo, sample_org):
     await onboarding.save_profile(sample_org["id"], _profile(), repo)
     saved2 = await onboarding.save_profile(
@@ -123,7 +123,7 @@ async def test_upsert_su_secondo_salvataggio_una_sola_riga(repo, sample_org):
     assert len(rows) == 1
 
 
-[pytest.mark.asyncio]
+@pytest.mark.asyncio
 async def test_save_scrive_evento_su_event_log(repo, sample_org):
     """Audit riusando event_log (stesso feed di task13/HITL): il record lo
     scrive un trigger DB, come per messages/reviews."""
