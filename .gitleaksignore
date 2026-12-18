@@ -77,3 +77,17 @@ e7f21b02074e887db529817c48cf6bfa65c05800:tests/unit/auth/test_oauth_session_bind
 # Reviewed false positive: SHA-256 of the tenant scanner's membership SQL literal,
 # not a credential. Pin the exception to this historical commit, file and line.
 370b93dc64ab376f43085763ebe709442a22c237:scripts/check_tenant_scoping.py:generic-api-key:102
+
+# PR 281 reviewed synthetic preflight values, numeric Fernet fixtures,
+# extraction environment sentinels and a frozen source SHA-256. Historical lines only.
+b807cdd116676a0d035fb7515cb96d96ec074a11:tests/unit/test_commercial_ai_profile.py:generic-api-key:277
+b807cdd116676a0d035fb7515cb96d96ec074a11:tests/unit/test_commercial_ai_profile.py:generic-api-key:278
+b807cdd116676a0d035fb7515cb96d96ec074a11:tests/unit/test_commercial_ai_profile.py:generic-api-key:279
+a287c0d5ce389f1357ec596f56cc554d3e6551bb:eval/ai_reliability/v2/ocr_frozen.json:generic-api-key:13
+b807cdd116676a0d035fb7515cb96d96ec074a11:tests/core/test_commercial_ai_accounting_postgres.py:generic-api-key:643
+a287c0d5ce389f1357ec596f56cc554d3e6551bb:tests/unit/test_phase_a_independent_probes.py:generic-api-key:144
+a287c0d5ce389f1357ec596f56cc554d3e6551bb:tests/unit/test_ai_reliability_phase_a.py:stripe-access-token:149
+a287c0d5ce389f1357ec596f56cc554d3e6551bb:tests/unit/test_ai_reliability_phase_a.py:generic-api-key:150
+a287c0d5ce389f1357ec596f56cc554d3e6551bb:tests/core/test_phase_a_closure_postgres.py:generic-api-key:152
+a287c0d5ce389f1357ec596f56cc554d3e6551bb:tests/core/test_phase_a_closure_postgres.py:generic-api-key:680
+a287c0d5ce389f1357ec596f56cc554d3e6551bb:tests/core/test_phase_a_closure_postgres.py:generic-api-key:681
