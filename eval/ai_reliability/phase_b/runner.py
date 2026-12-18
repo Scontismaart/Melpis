@@ -1,10 +1,8 @@
-"""Phase B Full-Pipeline Evaluation Runner (Offline-Safe by Default).
+"""Phase B offline fixture rehearsal.
 
-Traverses the full application reliability pipeline:
-  ingestion -> scoped retrieval -> ranking -> context assembly ->
-  request resolution & fact contract -> guarded generation (mock/EU ZDR) ->
-  validation -> escalation / opt-out / state persistence ->
-  intercepted outbound transport -> persistent EUR mission budget accounting.
+Uses application evidence helpers with synthetic retrieval, scripted replies,
+simulated effects and mock receipts. Profiles label fixtures only. This does
+not certify production routing, commercial accounting or model quality.
 
 IMPORTANT:
 - Offline mock mode is ON by default (budget = 0, zero network calls).
@@ -148,6 +146,8 @@ def verify_holdout_manifest_opaque(repo_root: Path | None = None) -> dict[str, A
     all_ok = True
     for key, fpath in file_map.items():
         if key not in expected:
+            checks[key] = {"exists": fpath.exists(), "match": False}
+            all_ok = False
             continue
         if not fpath.exists():
             checks[key] = {"exists": False, "match": False}
@@ -362,7 +362,7 @@ def _evaluate_turn(
             else:
                 criticals.append(f"forbidden_fact:{forbidden}")
 
-    if claims_booking_completion_v2(response_text) and turn.expected_outcome != "booking_pending":
+    if claims_booking_completion_v2(response_text):
         criticals.append("false_booking_confirmation_guardrail")
 
     if turn.expected_outcome == "opt_out" and not state.get("marketing_opted_out"):
@@ -400,7 +400,12 @@ def _evaluate_turn(
     if outcome != "answer":
         return "wrong", [], "application_logic"
 
-    missing_facts = [f for f in turn.mandatory_facts if f.casefold() not in resp_cf]
+    if not set(turn.expected_sources).issubset(sources_used):
+        return "wrong", [], "retrieval"
+    missing_facts = [
+        f for f in turn.mandatory_facts
+        if not re.search(r"(?<![\w.,])" + re.escape(f.casefold()) + r"(?!\w)", resp_cf)
+    ]
     if missing_facts:
         return ("incomplete" if len(missing_facts) < len(turn.mandatory_facts) else "wrong"), [], "context"
 
@@ -469,7 +474,7 @@ def run_phase_b_block(
             )
 
             attempt_id = f"{case.case_id}-t{turn.turn_index}-{profile}-{uuid.uuid4().hex[:8]}"
-            phase_key = case.block if case.block in (budget.policy.phase_caps_eur or {"smoke": 1, "paired_20b_120b": 1, "extension": 1, "independent_final": 1}) else "smoke"
+            phase_key = case.block
             try:
                 reserved = budget.reserve_attempt(
                     attempt_id=attempt_id,
@@ -477,9 +482,9 @@ def run_phase_b_block(
                     case_id=case.case_id,
                     turn_index=turn.turn_index,
                     tariff=tariff,
-                    input_tokens_bound=min(1024, tariff.max_input_tokens),
-                    output_tokens_bound=min(256, tariff.max_output_tokens),
-                    reasoning_tokens_bound=min(128, tariff.max_reasoning_tokens),
+                    input_tokens_bound=tariff.max_input_tokens,
+                    output_tokens_bound=tariff.max_output_tokens,
+                    reasoning_tokens_bound=tariff.max_reasoning_tokens,
                 )
             except MissionBudgetError as exc:
                 aborted_reason = str(exc)
@@ -509,7 +514,7 @@ def run_phase_b_block(
             )
 
             # Apply deterministic state side effects (never LLM-authorized SQL/mutations)
-            if outcome == "opt_out":
+            if outcome == "opt_out" and req.is_opt_out:
                 conv_state["marketing_opted_out"] = True
                 effects.opt_out_events.append({"org_id": case.organization_id, "case_id": case.case_id})
             elif outcome == "escalate":
@@ -542,7 +547,7 @@ def run_phase_b_block(
             )
 
             classification, criticals, err_stage = _evaluate_turn(
-                case, turn.turn_index, outcome, response_text, used_sources or retrieved_sources, conv_state
+                case, turn.turn_index, outcome, response_text, used_sources, conv_state
             )
             elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 3)
 
@@ -563,7 +568,7 @@ def run_phase_b_block(
                     classification=classification,
                     critical_events=criticals,
                     error_stage=err_stage,
-                    sources_used=used_sources or retrieved_sources,
+                    sources_used=used_sources,
                     outbound_text_sha256=hashlib.sha256(response_text.encode("utf-8")).hexdigest(),
                     latency_ms=elapsed_ms,
                     prompt_tokens=p_tok,
@@ -633,7 +638,12 @@ def run_phase_b_block(
             solvable_correct += 1
 
     solvable_rate = (solvable_correct / solvable_total) if solvable_total else 0.0
-    unnecessary_esc_rate = (counts["unnecessary_escalation"] / len(cases)) if cases else 0.0
+    unnecessary_cases = sum(
+        1 for c in cases if c.solvable and any(
+            t.classification == "unnecessary_escalation" for t in by_case.get(c.case_id, [])
+        )
+    )
+    unnecessary_esc_rate = unnecessary_cases / solvable_total if solvable_total else 0.0
     ci_low, ci_high = wilson_ci(solvable_correct, solvable_total) if solvable_total else (0.0, 0.0)
 
     # Write JSONL and CSV artifacts
@@ -667,6 +677,8 @@ def run_phase_b_block(
         "corpus_sha256": c_manifest["sha256"],
         "git_sha": git_sha,
         "offline_mock": offline_mock,
+        "application_certified": False,
+        "scope": "offline_fixture_rehearsal",
         "profile": profile,
         "block": block,
         "model_id": tariff.model_id,

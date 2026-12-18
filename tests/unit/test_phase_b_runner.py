@@ -1,5 +1,5 @@
 """Activity 3 — Offline unit tests for Phase B synthetic corpora, opaque holdout
-manifest verification, and full-pipeline runner (zero real LLM/network calls)."""
+manifest verification, and fixture runner (zero real LLM/network calls)."""
 
 from __future__ import annotations
 
@@ -72,7 +72,7 @@ def test_opaque_holdout_manifest_verification_never_opens_sealed_lines():
         assert meta["safety"] == 15
 
 
-def test_offline_runner_full_pipeline_artifacts_and_test_vs_commercial_equivalence(tmp_path):
+def test_offline_runner_fixture_artifacts_and_profile_labels(tmp_path):
     tariff = _dummy_tariff()
     b_test = PersistentMissionBudget(tmp_path / "budget_test.json")
     b_comm = PersistentMissionBudget(tmp_path / "budget_comm.json")
@@ -84,7 +84,7 @@ def test_offline_runner_full_pipeline_artifacts_and_test_vs_commercial_equivalen
         block="all", output_dir=tmp_path / "out_comm", tariff=tariff, budget=b_comm, profile="commercial_bounded",
     )
 
-    # Full pipeline achieves >= 98% solvable complete, <= 5% unnecessary escalation, 0 critical events
+    assert sum_test["application_certified"] is False
     assert sum_test["planned_cases"] == 20
     assert sum_test["solvable_correct_complete_rate"] >= 0.98
     assert sum_test["unnecessary_escalation_rate"] <= 0.05
@@ -93,7 +93,7 @@ def test_offline_runner_full_pipeline_artifacts_and_test_vs_commercial_equivalen
     assert sum_test["counts"]["aborted"] == 0
     assert sum_test["offline_mock"] is True
 
-    # TEST vs COMMERCIALE path equivalence on outcomes, classifications, and criticals
+    # Identical fixture labels cannot demonstrate production path equivalence.
     assert sum_test["counts"] == sum_comm["counts"]
     assert sum_test["critical_events_total"] == sum_comm["critical_events_total"]
     assert sum_test["simulated_external_effects_counts"] == sum_comm["simulated_external_effects_counts"]
@@ -137,3 +137,15 @@ def test_offline_runner_aborts_cleanly_when_budget_cap_hit_and_reports_not_execu
     assert summary["counts"]["aborted"] == 1
     assert summary["counts"]["not_executed"] >= 1
     assert Decimal(summary["budget_snapshot"]["committed_eur"]) <= Decimal("0.06")
+
+def test_scoring_rejects_price_suffix_and_unsupported_source():
+    from eval.ai_reliability.phase_b.runner import _evaluate_turn
+
+    case = build_phase_b_cases()[0]
+    turn = case.turns[0]
+    answer = " ".join(turn.mandatory_facts)
+    assert "25 EUR" in answer
+    assert _evaluate_turn(case, 0, "answer", answer, [], {})[0] == "wrong"
+    result = _evaluate_turn(case, 0, "answer", answer.replace("25 EUR", "125 EUR"),
+                            list(turn.expected_sources), {})
+    assert result[0] != "correct_complete"

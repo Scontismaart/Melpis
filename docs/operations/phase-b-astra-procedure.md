@@ -59,4 +59,10 @@ I blocchi sono definiti staticamente prima delle generazioni (nessuna selezione 
 ```powershell
 python -m eval.ai_reliability.phase_b.runner --block smoke --output-dir eval/ai_reliability/phase_b/local_traces/smoke_offline
 ```
-Il default è `--offline-mock` (trasporti simulati per LLM, Meta, Calendar, Stripe; zero chiamate esterne; verifica equivalenza `TEST` vs `COMMERCIALE` salvo autorizzazione/quote/trasporto).
+Il comando esegue unicamente una simulazione con retrieval e risposte predefiniti. Le etichette TEST e COMMERCIALE non dimostrano equivalenza applicativa. I valori economici di esempio non sono tariffe verificate. Il comando usa un file per directory di output, quindi non impiegare directory distinte come controllo del budget reale.
+
+## 7. Verifica del percorso applicativo
+
+`tests/core/test_phase_b_application_postgres.py` usa il corpus di sviluppo con PostgreSQL, worker, prompt CrewAI, catalogo e trasporto HTTP simulati, ledger e consegna intercettata. Verifica sia la risposta valida sia l’escalation per prezzo errato. Gli embedding sono sintetici. Il test non misura un modello.
+
+Prima della prova autentica occorrono una configurazione regionale e prezzi verificati, un solo stato di spesa persistente dedicato all’intera missione, e il vincolo preventivo applicato a ogni invio del percorso reale. Bloccare la prova se il provider non rende verificabili limiti o ricevute. Non usare il permesso #121 al di fuori del suo contratto.

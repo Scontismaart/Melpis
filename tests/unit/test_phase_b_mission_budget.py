@@ -20,6 +20,7 @@ import pytest
 
 from eval.ai_reliability.phase_b.mission_budget import (
     MissionBudgetConfigError,
+    MissionBudgetError,
     MissionBudgetExceeded,
     MissionBudgetPolicy,
     MissionBudgetUnreconciledError,
@@ -172,6 +173,7 @@ def test_crash_persistence_tariff_drift_and_over_reserve_conflict(tmp_path):
     with pytest.raises(MissionBudgetExceeded, match="exceeded reservation"):
         b2.reconcile_receipt("over-1", generation_id="gen-over", actual_usd=Decimal("0.50"), model_id=tariff.model_id)
     assert "over-1" in b2.snapshot()["unreconciled_attempts"]
+    assert Decimal(b2.snapshot()["held_eur"]) >= Decimal("0.50")
 
 
 def test_concurrent_requests_never_exceed_operational_or_phase_cap(tmp_path):
@@ -180,7 +182,6 @@ def test_concurrent_requests_never_exceed_operational_or_phase_cap(tmp_path):
         hard_cap_eur=Decimal("1.00"),
         operational_cap_eur=Decimal("0.10"),
         phase_caps_eur={"smoke": Decimal("0.10"), "independent_final": Decimal("0.34")},
-        block_on_unreconciled_spend=False,
     )
     tariff = _dummy_tariff(input_usd="0.10", output_usd="0.20", fixed_usd="0.02")
     # Each attempt is ~0.0264 EUR -> at most 3 fit in 0.10 EUR (3 * 0.0264 = 0.0792 <= 0.10; 4th = 0.1056 > 0.10)
@@ -204,3 +205,39 @@ def test_concurrent_requests_never_exceed_operational_or_phase_cap(tmp_path):
     snap = PersistentMissionBudget(state_file, policy=policy).snapshot()
     assert Decimal(snap["committed_eur"]) <= Decimal("0.10")
     assert Decimal(snap["committed_eur"]) <= Decimal("1.00")
+
+def test_no_parallel_dispatch_reused_receipt_or_policy_drift(tmp_path):
+    path = tmp_path / "mission.json"
+    budget = PersistentMissionBudget(path)
+    tariff = _dummy_tariff()
+    for attempt in ("a", "b"):
+        budget.reserve_attempt(
+            attempt_id=attempt, phase="smoke", case_id="c", turn_index=0,
+            tariff=tariff, input_tokens_bound=100, output_tokens_bound=50,
+        )
+    budget.mark_dispatching("a")
+    with pytest.raises(MissionBudgetUnreconciledError):
+        budget.mark_dispatching("b")
+    receipt = dict(generation_id="gen-a", actual_usd=Decimal("0.001"), model_id=tariff.model_id)
+    budget.reconcile_receipt("a", **receipt)
+    budget.mark_dispatching("b")
+    with pytest.raises(MissionBudgetError, match="already used"):
+        budget.reconcile_receipt("b", **receipt)
+    assert PersistentMissionBudget(path).snapshot()["unreconciled_attempts"] == ["b"]
+    with pytest.raises(MissionBudgetError):
+        PersistentMissionBudget(path, MissionBudgetPolicy(tax_and_fee_multiplier=Decimal("1"))).snapshot()
+
+
+def test_phase_call_limit_survives_restart(tmp_path):
+    path = tmp_path / "mission.json"
+    tariff = _dummy_tariff(input_usd="0.1", output_usd="0.2")
+    for n in range(5):
+        PersistentMissionBudget(path).reserve_attempt(
+            attempt_id=str(n), phase="smoke", case_id="c", turn_index=0,
+            tariff=tariff, input_tokens_bound=100, output_tokens_bound=50,
+        )
+    with pytest.raises(MissionBudgetExceeded, match="request limit"):
+        PersistentMissionBudget(path).reserve_attempt(
+            attempt_id="sixth", phase="smoke", case_id="c", turn_index=0,
+            tariff=tariff, input_tokens_bound=100, output_tokens_bound=50,
+        )

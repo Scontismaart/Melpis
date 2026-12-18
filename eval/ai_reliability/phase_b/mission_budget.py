@@ -9,8 +9,7 @@ Enforces:
 - Pre-network fail-closed reservation persisted atomically with cross-process
   file locking across crashes, restarts, models, and concurrent workers.
 - Refusal before network if max cost is uncovered, config is uncertain, tariff
-  drifted from the locked snapshot, or prior spend is unreconciled (unless
-  explicitly permitted within strict pending-hold accounting).
+  drifted from the locked snapshot, or prior spend is unreconciled.
 - Zero implicit retries or fallback routes.
 """
 
@@ -38,6 +37,11 @@ DEFAULT_PHASE_CAPS_EUR: dict[str, Decimal] = {
     "extension": Decimal("0.18"),
     "independent_final": Decimal("0.34"),
 }
+
+
+# Per model, a single pass through the offline fixtures. The final limit
+# applies across all models to prevent double use of the independent sample.
+PHASE_CALL_LIMITS = {"smoke": 5, "paired_20b_120b": 11, "extension": 5, "independent_final": 50}
 
 
 class MissionBudgetError(RuntimeError):
@@ -155,6 +159,8 @@ class MissionBudgetPolicy:
         mult = _dec(self.tax_and_fee_multiplier, field="tax_and_fee_multiplier")
         if hard > ABSOLUTE_HARD_CAP_EUR:
             raise MissionBudgetConfigError("hard_cap_eur cannot exceed 1.00 EUR")
+        if self.block_on_unreconciled_spend is not True:
+            raise MissionBudgetConfigError("Unreconciled spend must block dispatch")
         if op > hard:
             raise MissionBudgetConfigError("operational_cap_eur cannot exceed hard_cap_eur")
         if fx < Decimal("0.80"):
@@ -259,7 +265,9 @@ class PersistentMissionBudget:
     def _default_state(self) -> dict[str, Any]:
         caps = self.policy.phase_caps_eur or DEFAULT_PHASE_CAPS_EUR
         return {
-            "version": 1,
+            "version": 2,
+            "usd_to_eur": str(self.policy.usd_to_eur_conservative),
+            "fee_multiplier": str(self.policy.tax_and_fee_multiplier),
             "hard_cap_eur": str(self.policy.hard_cap_eur),
             "operational_cap_eur": str(self.policy.operational_cap_eur),
             "phase_caps_eur": {k: str(v) for k, v in caps.items()},
@@ -275,13 +283,20 @@ class PersistentMissionBudget:
             data = json.loads(raw)
         except json.JSONDecodeError as exc:
             raise MissionBudgetError(f"Corrupted mission budget ledger: {exc}") from None
-        if not isinstance(data, dict) or data.get("version") != 1:
+        expected = self._default_state()
+        if not isinstance(data, dict) or any(
+            data.get(key) != value for key, value in expected.items()
+            if key not in {"attempts", "tariff_snapshots"}
+        ):
             raise MissionBudgetError("Incompatible mission budget ledger schema")
         return data
 
     def _write_state_unlocked(self, state: dict[str, Any]) -> None:
         tmp = self.state_path.with_suffix(f".tmp.{uuid.uuid4().hex}")
-        tmp.write_text(json.dumps(state, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        with tmp.open("x", encoding="utf-8") as handle:
+            json.dump(state, handle, indent=2, sort_keys=True)
+            handle.flush()
+            os.fsync(handle.fileno())
         os.replace(tmp, self.state_path)
 
     def _totals(self, state: dict[str, Any]) -> tuple[Decimal, Decimal, dict[str, Decimal], list[str]]:
@@ -361,6 +376,13 @@ class PersistentMissionBudget:
                 raise MissionBudgetConfigError(f"Unknown Phase B block/phase: {phase}")
             phase_cap = _dec(phase_caps[phase], field=f"phase_cap[{phase}]")
 
+            calls = sum(
+                1 for row in state["attempts"].values()
+                if row["phase"] == phase and row["status"] != "released_not_sent"
+                and (phase == "independent_final" or row["model_id"] == tariff.model_id)
+            )
+            if calls >= PHASE_CALL_LIMITS.get(phase, 0):
+                raise MissionBudgetExceeded(f"Phase '{phase}' request limit reached")
             prev_fp = state["tariff_snapshots"].get(tariff.model_id)
             if prev_fp is not None and prev_fp != tariff_fp:
                 raise MissionBudgetConfigError(
@@ -416,6 +438,8 @@ class PersistentMissionBudget:
             rec = state["attempts"].get(attempt_id)
             if rec is None or rec["status"] != "reserved":
                 raise MissionBudgetError(f"Attempt {attempt_id} cannot transition to dispatching")
+            if self._totals(state)[3]:
+                raise MissionBudgetUnreconciledError("Unreconciled attempt before dispatch")
             rec["status"] = "dispatching"
 
     def mark_not_sent(self, attempt_id: str, reason: str = "halted_before_network") -> None:
@@ -459,13 +483,26 @@ class PersistentMissionBudget:
             rec = state["attempts"].get(attempt_id)
             if rec is None:
                 raise MissionBudgetError(f"Unknown attempt {attempt_id}")
+            if rec["status"] not in {"dispatching", "uncertain_after_crash", "reconciled"}:
+                raise MissionBudgetError(f"Cannot reconcile attempt in status={rec['status']}")
+            if any(aid != attempt_id and row["generation_id"] == generation_id
+                   for aid, row in state["attempts"].items()):
+                rec["status"] = "receipt_conflict"
+                rec["error"] = "reused_generation_id"
+                self._write_state_unlocked(state)
+                raise MissionBudgetError("Generation ID already used")
             if rec["model_id"] != model_id:
                 rec["status"] = "receipt_conflict"
                 rec["error"] = f"model_mismatch:{model_id}"
+                self._write_state_unlocked(state)
                 raise MissionBudgetError(f"Receipt model mismatch for {attempt_id}")
             if rec["status"] == "reconciled":
-                if rec["generation_id"] == generation_id and rec["settled_eur"] == str(settled_eur):
+                if rec["generation_id"] == generation_id and Decimal(rec["actual_usd"]) == actual_usd:
                     return dict(rec)
+                rec["status"] = "receipt_conflict"
+                rec["error"] = "duplicate_receipt_conflict"
+                rec["reserved_eur"] = str(max(Decimal(rec["reserved_eur"]), settled_eur))
+                self._write_state_unlocked(state)
                 raise MissionBudgetError(f"Conflicting duplicate receipt for {attempt_id}")
             if rec["status"] not in {"dispatching", "uncertain_after_crash"}:
                 raise MissionBudgetError(f"Cannot reconcile attempt in status={rec['status']}")
@@ -478,6 +515,7 @@ class PersistentMissionBudget:
                 rec["generation_id"] = generation_id
                 rec["status"] = "receipt_conflict"
                 rec["error"] = f"receipt_exceeded_reserve:{settled_eur}>{reserved_eur}"
+                self._write_state_unlocked(state)
                 raise MissionBudgetExceeded(
                     f"Receipt {settled_eur} EUR exceeded reservation {reserved_eur} EUR; hold locked"
                 )
