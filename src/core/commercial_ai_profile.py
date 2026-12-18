@@ -386,8 +386,8 @@ def verify_commercial_dispatch(
                     or type(row.get("status")) is not int or row["status"] != 0
                     or row.get("service_tier") not in (None, "default")):
                 raise ValueError("Commercial endpoint is not an available exact pin")
-            row_ep_id = row.get("id") or row.get("endpoint_id")
-            if row_ep_id is not None and row_ep_id != config.endpoint_id:
+            identities = {row[name] for name in ("id", "endpoint_id") if name in row}
+            if identities != {config.endpoint_id}:
                 raise ValueError("Commercial endpoint ID mismatch")
             _verify_commercial_prices(row, config, pin_exact=True)
 

@@ -226,6 +226,11 @@ def test_commercial_catalog_zdr_positive_and_negative_simulations(monkeypatch):
     with pytest.raises(RuntimeError, match="could not be verified"):
         verify_commercial_dispatch(cfg, _SYNTH_KEY, messages, 500)
 
+    for override in ({"id": None}, {"endpoint_id": "unapproved"}):
+        _mock_eu_catalog(monkeypatch, row_override=override)
+        with pytest.raises(RuntimeError, match="could not be verified"):
+            verify_commercial_dispatch(cfg, _SYNTH_KEY, messages, 500)
+
     # Negative: prompt exceeds bound -> fail-closed before any catalog network call
     _, reqs_big = _mock_eu_catalog(monkeypatch)
     with pytest.raises(RuntimeError, match="input token ceiling"):
@@ -297,6 +302,10 @@ def test_preflight_and_startup_guard_coherence_for_commercial_bounded(monkeypatc
         "LEGAL_PAYMENT_SUSPENSION_DAYS": "7",
         "LEGAL_ACCOUNT_TERMINATION_DAYS": "30",
     }
+    flags = ("MELPIS_AI_REL_RUNTIME_V2", "MELPIS_AI_REL_GUARDRAILS_V2", "MELPIS_AI_REL_STRIP_EXTRACT_ENV")
+    base.update(dict.fromkeys(flags, "1"))
+    for flag in flags:
+        assert any(flag in error for error in validate_preflight({**base, flag: "0"}))
     assert validate_preflight(base) == []
 
     # Off mode rejected with commercial_bounded
@@ -311,6 +320,11 @@ def test_preflight_and_startup_guard_coherence_for_commercial_bounded(monkeypatc
     for k, v in base.items():
         monkeypatch.setenv(k, v)
     assert_production_safe()
+    for flag in flags:
+        monkeypatch.setenv(flag, "0")
+        with pytest.raises(RuntimeError, match=flag):
+            assert_production_safe()
+        monkeypatch.setenv(flag, "1")
 
     monkeypatch.setenv("MELPIS_AI_SPEND_MODE", "off")
     with pytest.raises(RuntimeError, match="MELPIS_AI_SPEND_MODE"):

@@ -473,13 +473,13 @@ def _verify_generation(payload, generation_id, attempt_id, requested_model, atte
         checks.check(data.get("service_tier") in (None, "default"), "commercial_tier_conflict")
         checks.check(data.get("response_cache_source_id") is None, "response_cache_present")
         responses = data.get("provider_responses")
-        if responses is not None:
+        if checks.check(responses is not None, "provider_responses_missing"):
             if (checks.check(type(responses) is list and len(responses) == 1 and type(responses[0]) is dict,
                              "provider_responses_invalid")):
                 item = responses[0]
                 checks.check("error" not in item, "provider_attempt_error")
                 checks.check(type(item.get("status")) is int and item["status"] == 200, "provider_attempt_status")
-                checks.check(item.get("endpoint_id", route["endpoint_id"]) == route["endpoint_id"], "provider_attempt_endpoint")
+                checks.check(item.get("endpoint_id") == route["endpoint_id"], "provider_attempt_endpoint")
                 checks.check(item.get("provider_name") == route["provider_name"], "provider_attempt_name")
                 checks.check(item.get("is_byok") is False, "provider_attempt_byok")
                 checks.check(item.get("model_permaslug", route["model"]) == route["model"], "provider_attempt_model")

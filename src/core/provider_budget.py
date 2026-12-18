@@ -64,8 +64,8 @@ SELECT CASE WHEN COALESCE(sum(billed),0)+$3::numeric <= $4::numeric
            ON d2.attempt_id=c.attempt_id
           AND d2.organization_id IS NOT DISTINCT FROM c.organization_id
         WHERE c.event_type IN ('provider_failure_uncertain','openrouter_generation_verified')
-          AND c.details ? 'provider_cost_usd'
-          AND (c.details->>'provider_cost_usd')::numeric > d2.held
+          AND GREATEST((c.details->>'provider_cost_usd')::numeric,
+                       (c.details->>'observed_provider_cost_usd')::numeric) > d2.held
    )
 THEN to_char(statement_timestamp() AT TIME ZONE 'UTC','YYYY-MM') END
 FROM charges

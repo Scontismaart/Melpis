@@ -311,12 +311,25 @@ async def test_commercial_dispatch_global_cap_and_reconciliation_lifecycle(pg_po
     assert (await run_one(lose_org, "R3"))[0] == "denied"
 
     # Authoritative EU receipt arrives -> settles actual 0.0004 USD, freeing ~0.00117 USD!
-    ok_rec = await billing_repo.reconcile_commercial_openrouter_receipt(
-        win_org, attempt_id,
-        _receipt_payload(attempt_id=attempt_id, gen_id=win_gen_id, cost=0.0004),
+    payload = _receipt_payload(attempt_id=attempt_id, gen_id=win_gen_id, cost=0.0004)
+    incomplete = json.loads(payload)
+    del incomplete["data"]["provider_responses"][0]["endpoint_id"]
+    rejected = await billing_repo.reconcile_commercial_openrouter_receipt(
+        win_org, attempt_id, json.dumps(incomplete).encode(),
     )
-    assert ok_rec["status"] == "reconciled"
-    assert ok_rec["provider_cost_usd"] == "0.0004"
+    assert rejected["status"] == "rejected"
+    lookup = AsyncMock(return_value=payload)
+    monkeypatch.setattr("src.core.provider_recovery.fetch_openrouter_generation", lookup)
+    async with pg_pool.acquire() as conn:
+        await conn.execute(
+            """UPDATE provider_attempt_runtime SET updated_at=now()-interval '31 seconds'
+                WHERE organization_id=$1 AND attempt_id=$2""", win_org, attempt_id,
+        )
+    monkeypatch.setenv("MELPIS_AI_SPEND_MODE", "stop")
+    assert await billing_repo.settle_next_commercial_receipt() == "reconciled"
+    assert await billing_repo.settle_next_commercial_receipt() == "idle"
+    lookup.assert_awaited_once_with(_SYNTH_KEY, win_gen_id, gateway=COMMERCIAL_GATEWAY, single_get=True)
+    monkeypatch.setenv("MELPIS_AI_SPEND_MODE", "bounded")
 
     # Duplicate identical receipt is idempotent
     dup_rec = await billing_repo.reconcile_commercial_openrouter_receipt(

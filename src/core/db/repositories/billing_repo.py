@@ -565,6 +565,9 @@ class BillingRepository(TenantScopedRepository):
             diag.step = "metadata_exception"
             metadata = json.loads(row["metadata"]) if isinstance(row["metadata"], str) else dict(row["metadata"])
             paid_route = verified_paid_route(metadata)
+            if "openrouter_commercial_route" in metadata and runtime["dispatch_state"] != "prepared":
+                # Never send commercial IDs to the legacy global recovery endpoint.
+                return {"state": "verified" if metadata.get("cost_status") == "verified" else "uncertain"}
             if paid_test is not None and not openrouter_paid_contract_required(metadata):
                 diag.reject("paid_contract_missing")
                 return {"state": "unavailable"}
@@ -1010,6 +1013,8 @@ class BillingRepository(TenantScopedRepository):
                 diag.reject(diag.step)
                 return False
             diag.step = "contract_exception"
+            if "openrouter_commercial_route" in metadata:
+                return False
             free_route = verified_free_route(metadata)
             paid_route = verified_paid_route(metadata)
             if openrouter_paid_contract_required(metadata) and (
@@ -1705,6 +1710,53 @@ class BillingRepository(TenantScopedRepository):
                 organization_id,
             )
             return dict(row)
+
+    @system_scope("governance worker claims one tenant-bound commercial receipt for EU lookup")
+    async def settle_next_commercial_receipt(self) -> str:
+        """Rotate pending lookups. Network I/O is outside the claim transaction."""
+        from hmac import compare_digest
+        from src.core.provider_evidence import openrouter_key_binding, verified_commercial_route
+        from src.core.provider_recovery import (
+            ProviderReconciliationUnavailable, configured_openrouter_key, fetch_openrouter_generation,
+        )
+
+        async with self.pool.acquire() as conn, conn.transaction():
+            row = await conn.fetchrow(
+                """SELECT r.organization_id, r.attempt_id, r.generation_id, u.metadata
+                     FROM provider_attempt_runtime r
+                     JOIN usage_events u ON u.organization_id=r.organization_id AND u.id=r.attempt_id
+                    WHERE u.event_type='system.provider_attempt'
+                      AND u.metadata ? 'openrouter_commercial_route'
+                      AND u.metadata->>'cost_status' IS DISTINCT FROM 'verified'
+                      AND u.metadata->>'provider_cost_conflict' IS DISTINCT FROM 'true'
+                      AND (r.dispatch_state IN ('verified','uncertain')
+                           OR (r.dispatch_state='dispatching' AND r.lease_expires_at < now()))
+                      AND r.generation_id IS NOT NULL
+                      AND r.updated_at < now() - interval '30 seconds'
+                    ORDER BY r.updated_at, r.attempt_id LIMIT 1 FOR UPDATE OF r SKIP LOCKED"""
+            )
+            if row is None:
+                return "idle"
+            org_id, attempt_id = row["organization_id"], row["attempt_id"]
+            await conn.execute(
+                """UPDATE provider_attempt_runtime SET updated_at=now()
+                    WHERE organization_id=$1 AND attempt_id=$2""", org_id, attempt_id,
+            )
+        metadata = row["metadata"]
+        route = verified_commercial_route(json.loads(metadata) if isinstance(metadata, str) else metadata)
+        try:
+            key = configured_openrouter_key()
+            if route is None or not compare_digest(route["key_binding"], openrouter_key_binding(key, attempt_id)):
+                return "unavailable"
+            raw = await fetch_openrouter_generation(
+                key, row["generation_id"], gateway=route["gateway"], single_get=True,
+            )
+        except ProviderReconciliationUnavailable:
+            return "unavailable"
+        result = await self.reconcile_commercial_openrouter_receipt(
+            org_id, attempt_id, raw, generation_id=row["generation_id"],
+        )
+        return result["status"]
 
     async def reconcile_commercial_openrouter_receipt(
         self,

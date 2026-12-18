@@ -191,6 +191,10 @@ def validate(config):
         from src.core.commercial_ai_profile import load_commercial_openrouter_config
         from src.core.provider_evidence import parse_stored_provider_usd
 
+        if spend_mode == "bounded":
+            for flag in ("MELPIS_AI_REL_RUNTIME_V2", "MELPIS_AI_REL_GUARDRAILS_V2", "MELPIS_AI_REL_STRIP_EXTRACT_ENV"):
+                if str(config.get(flag, "")).strip().lower() not in {"1", "true", "yes", "on"}:
+                    errors.append(f"{flag}: required for commercial generation")
         if spend_mode not in {"bounded", "stop"}:
             errors.append("MELPIS_AI_SPEND_MODE: commercial_bounded requires bounded or stop")
         if provider != "openrouter":

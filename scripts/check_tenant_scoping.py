@@ -174,7 +174,7 @@ ALLOWLISTED_SQL_FINGERPRINTS: dict[tuple[str, str], str] = {
         "parent-derived delivery deletion: exact message FK join and both messages/conversations organization_id=$1, optional subject=$2; cross-tenant regression required",
     (
         "src/core/provider_budget.py::reserve_dispatch",
-        "f05970f7c17fc6623492810063ad9c8f133734296f7c591e26f257f261c30839",
+        "d83b81f8af0b0db53bbfde90b6c77088ec232e20a61de6b43a60e4602cb8c64c",
     ): "atomic global and per-tenant (FILTER WHERE organization_id=$1) USD spend budget gate over A03 evidence including over-reserve cost conflicts; returns only current UTC YYYY-MM string or NULL with zero foreign tenant IDs, payloads, or mutations",
 }
 
@@ -224,6 +224,8 @@ SYSTEM_SCOPE_ALLOWLIST: dict[str, str] = {
         "pre-auth webhook fan-out by platform-issued WABA id",
     "src/instagram/repository.py::get_org_by_instagram_user_id":
         "pre-auth webhook tenant resolution by platform-issued Instagram id",
+    "src/core/db/repositories/billing_repo.py::settle_next_commercial_receipt":
+        "trusted governance worker selects one pending commercial receipt with matching organization and attempt",
     "src/core/db/repositories/billing_repo.py::drain_governance_outbox":
         "trusted billing governance worker drains the durable cross-tenant queue",
     "src/core/scheduler.py::_calendar_sync_job":
@@ -283,6 +285,7 @@ SYSTEM_SCOPE_SQL_FINGERPRINTS: dict[tuple[str, str], str] = {
     ("src/core/db/repositories/message_repo.py::reap_stale_claims", "ca6613b0fa56e333c5abed058b4da2b202367c76ee6f80a617455ed9eeb24e53"): "scheduled worker reaps stale message claims across tenants",
     ("src/core/db/repositories/message_repo.py::reap_stale_claims", "1ff3aa85ac5cb9ea545f420bd0d23143d16a56a237e8a8b6e735428305433e87"): "scheduled worker releases expired message claims across tenants",
     ("src/core/db/repositories/message_repo.py::reap_stale_claims", "a79cb5a46919dc706b5e58d826658adaac1a0f68c690deb5ae3bb065d20a7001"): "scheduled retry worker reaps parent-linked delivery attempts across tenants",
+    ("src/core/db/repositories/billing_repo.py::settle_next_commercial_receipt", "62f62eb586e0ff548eba2b51d8b932999567b27a347d5a7485642f23009fc8bc"): "trusted worker selects one pending EU receipt; all mutations scoped to matching tenant and attempt, no customer-facing output",
     ("src/core/db/repositories/billing_repo.py::drain_governance_outbox", "6e7739b56f19833341fa065f30ac955c665065930ccac86fb0610141a9bd9f1c"): "trusted governance worker enumerates its durable organization queue",
     ("src/instagram/repository.py::get_org_by_instagram_user_id", "cde7bca5abefaa42d6944ad8df14ff31708bdae92ff87826e5ca62bf169c14e2"): "pre-auth tenant resolution by provider Instagram identity",
     ("src/core/scheduler.py::_calendar_sync_job", "5e19f185ac041a63375f34617ac2d54a90b71987c48020e75637aaa948657ffc"): "trusted scheduler enumerates organization_id keys with calendar sync enabled; bookings remain tenant-bound",

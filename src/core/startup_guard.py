@@ -77,6 +77,11 @@ def _assert_free_groq_profile() -> None:
         from src.core.commercial_ai_profile import load_commercial_openrouter_config, spend_mode
         from src.core.provider_evidence import parse_stored_provider_usd
 
+        if spend_mode() == "bounded":
+            from src.core.ai_reliability.flags import _env_bool
+            for flag in ("MELPIS_AI_REL_RUNTIME_V2", "MELPIS_AI_REL_GUARDRAILS_V2", "MELPIS_AI_REL_STRIP_EXTRACT_ENV"):
+                if not _env_bool(flag):
+                    raise RuntimeError(f"AVVIO BLOCCATO: {flag} richiesto per il profilo commerciale")
         if spend_mode() not in {"bounded", "stop"}:
             raise RuntimeError("AVVIO BLOCCATO: commercial_bounded richiede MELPIS_AI_SPEND_MODE=bounded o stop")
         provider = os.getenv("AI_PROVIDER", "openrouter").strip().lower()

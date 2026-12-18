@@ -417,6 +417,10 @@ class ObservedChatLLM(BaseLLM):
         if (paid_test is not None or is_commercial or self._policy.requires_openrouter_free_route) and route is None:
             _error("OpenRouter endpoint could not be verified")
         if route is not None:
+            # Like #121, retain the schema prompt and mandatory local validation
+            # when the pinned endpoint has no JSON-mode request parameter.
+            if is_commercial and "response_format" not in route.supported_parameters:
+                body.pop("response_format", None)
             try:
                 route.require_parameters(
                     *(name for name in body if name in {"temperature", "max_tokens", "stop", "response_format"}),
