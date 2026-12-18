@@ -92,9 +92,11 @@ async def recupera_contesto_documenti(
                     return ContestoDocumenti(reason="unresolved_code")
             else:
                 risultati = await repo.search_similar(organization_id, q_emb, k)
-            if v2_runtime and risultati:
-                # Always fail closed on any cross-tenant row.
-                if any(str(row.get("organization_id") or "") != str(organization_id) for row in risultati):
+            if risultati:
+                # Legacy adapters can omit the tenant field, but never accept
+                # a mismatched tenant or unreviewed OCR, even with V2 off.
+                if any(str(row.get("organization_id", None if v2_runtime else organization_id))
+                       != str(organization_id) for row in risultati):
                     return ContestoDocumenti(reason="source_review_required")
                 # Drop unverified OCR chunks when independent verified sources exist,
                 # so one uncertain scan cannot poison unrelated verified records.

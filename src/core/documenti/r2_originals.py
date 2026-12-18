@@ -9,15 +9,17 @@ Design boundaries:
 - Opaque tenant/version/hash keys (`tenants/{org_uuid}/documents/{doc_uuid}/v{rev}/{sha256}`):
   no original filename, no PII, zero public URLs.
 - No permanent double-write: DB publication references the object key only after verified upload;
-  DB failure triggers explicit orphan cleanup.
+  DB failure requires a later cleanup against confirmed references.
 """
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
+import json
 import os
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Protocol
 from uuid import UUID
@@ -58,14 +60,17 @@ class R2OriginalsConfig:
     enabled: bool
     endpoint: str
     bucket: str
-    access_key_id: str
-    secret_access_key: str
+    access_key_id: str = field(repr=False)
+    secret_access_key: str = field(repr=False)
     region: str = "auto"
 
     @classmethod
     def from_env(cls, env: dict[str, str] | None = None) -> R2OriginalsConfig:
         src = os.environ if env is None else env
-        enabled = src.get("MELPIS_R2_ORIGINALS_ENABLED", "false").strip().lower() in {"1", "true", "yes"}
+        flag = src.get("MELPIS_R2_ORIGINALS_ENABLED", "false").strip().lower()
+        if flag not in {"0", "false", "no", "1", "true", "yes"}:
+            raise R2OriginalsError("Invalid MELPIS_R2_ORIGINALS_ENABLED")
+        enabled = flag in {"1", "true", "yes"}
         endpoint = src.get("MELPIS_R2_ORIGINALS_ENDPOINT", "").strip()
         bucket = src.get("MELPIS_R2_ORIGINALS_BUCKET", "").strip()
         ak = src.get("MELPIS_R2_ORIGINALS_ACCESS_KEY_ID", "").strip()
@@ -88,9 +93,9 @@ class R2OriginalsConfig:
             raise R2OriginalsError("Dedicated MELPIS_R2_ORIGINALS credentials required")
 
         # Refuse reusing GDPR/backup/journal R2 credentials or buckets
-        forbidden_ak_vars = ("R2_BACKUP_ACCESS_KEY_ID", "R2_JOURNAL_ACCESS_KEY_ID", "AWS_ACCESS_KEY_ID")
-        forbidden_sk_vars = ("R2_BACKUP_SECRET_ACCESS_KEY", "R2_JOURNAL_SECRET_ACCESS_KEY", "AWS_SECRET_ACCESS_KEY")
-        forbidden_bucket_vars = ("R2_BACKUP_BUCKET", "R2_JOURNAL_BUCKET")
+        forbidden_ak_vars = ("R2_ACCESS_KEY_ID", "R2_BACKUP_ACCESS_KEY_ID", "R2_JOURNAL_ACCESS_KEY_ID", "AWS_ACCESS_KEY_ID")
+        forbidden_sk_vars = ("R2_SECRET_ACCESS_KEY", "R2_BACKUP_SECRET_ACCESS_KEY", "R2_JOURNAL_SECRET_ACCESS_KEY", "AWS_SECRET_ACCESS_KEY")
+        forbidden_bucket_vars = ("R2_BUCKET", "R2_BACKUP_BUCKET", "R2_JOURNAL_BUCKET")
         for var in forbidden_ak_vars:
             if src.get(var, "").strip() and src.get(var, "").strip() == self.access_key_id:
                 raise R2OriginalsAuthzError(f"Refused credential reuse with {var}")
@@ -129,6 +134,18 @@ def parse_and_authorize_key(key: str, *, expected_organization_id: str | UUID) -
     }
 
 
+def published_original_key(row, organization_id, store):
+    """Derive the key only from server-owned file evidence, never from client metadata."""
+    meta = row.get("metadata") or {}
+    if isinstance(meta, str):
+        meta = json.loads(meta)
+    if meta.get("private_original_v1") is not True:
+        return None
+    if store is None:
+        raise R2OriginalsDisabledError("Cannot retire a stored original without its private store")
+    return build_opaque_key(organization_id, row["id"], row["revision"], row["file_sha256"])
+
+
 class R2PrivateOriginalsStore:
     """Tenant-scoped private originals store (S3-compatible contract, disabled by default)."""
 
@@ -143,6 +160,13 @@ class R2PrivateOriginalsStore:
             raise R2OriginalsError("No S3 client configured")
         return self._client
 
+    async def retire_published(self, organization_id, key):
+        """Only after a committed deletion/replacement. A failed cleanup requires reconciliation."""
+        try:
+            await asyncio.to_thread(self.delete_original, organization_id=organization_id, key=key)
+        except Exception:
+            raise R2OriginalsError("Private original cleanup pending after DB commit") from None
+
     def put_original_idempotent(
         self,
         *,
@@ -156,26 +180,28 @@ class R2PrivateOriginalsStore:
             raise ValueError("Original payload must be non-empty bytes")
         digest = hashlib.sha256(payload).hexdigest()
         key = build_opaque_key(organization_id, document_id, revision, digest)
-        # Idempotent check: if exact key already exists with matching metadata, do not overwrite
+        # A conditional PUT avoids a check/write race. S3 returns 412 when
+        # another writer already published this key. Verify its bytes on replay.
         try:
-            head = client.head_object(Bucket=self.config.bucket, Key=key)
-            if head and head.get("Metadata", {}).get("sha256") == digest:
-                return {"key": key, "sha256": digest, "bytes": len(payload), "idempotent_replay": True}
-        except KeyError:
-            pass
-        client.put_object(
-            Bucket=self.config.bucket,
-            Key=key,
-            Body=bytes(payload),
-            Metadata={
-                "organization_id": str(UUID(str(organization_id))),
-                "document_id": str(UUID(str(document_id))),
-                "revision": str(revision),
-                "sha256": digest,
-                "uploaded_at": datetime.now(timezone.utc).isoformat(),
-            },
-            IfNoneMatch="*",
-        )
+            client.put_object(
+                Bucket=self.config.bucket,
+                Key=key,
+                Body=bytes(payload),
+                Metadata={
+                    "organization_id": str(UUID(str(organization_id))),
+                    "document_id": str(UUID(str(document_id))),
+                    "revision": str(revision),
+                    "sha256": digest,
+                    "uploaded_at": datetime.now(timezone.utc).isoformat(),
+                },
+                IfNoneMatch="*",
+            )
+        except Exception as exc:
+            response = getattr(exc, "response", {}) or {}
+            if response.get("Error", {}).get("Code") not in {"412", "PreconditionFailed"}:
+                raise
+            self.get_original_authorized(organization_id=organization_id, key=key)
+            return {"key": key, "sha256": digest, "bytes": len(payload), "idempotent_replay": True}
         return {"key": key, "sha256": digest, "bytes": len(payload), "idempotent_replay": False}
 
     def get_original_authorized(self, *, organization_id: str | UUID, key: str) -> bytes:
@@ -189,7 +215,7 @@ class R2PrivateOriginalsStore:
         if actual_sha != parsed["sha256"]:
             raise R2OriginalsIntegrityError(f"Integrity mismatch for {key}")
         meta_org = (obj.get("Metadata") or {}).get("organization_id")
-        if meta_org and meta_org != parsed["organization_id"]:
+        if meta_org != parsed["organization_id"]:
             raise R2OriginalsAuthzError("Object metadata tenant mismatch")
         return bytes(body)
 
@@ -208,27 +234,30 @@ class R2PrivateOriginalsStore:
         old_key: str | None,
         db_commit_fn,
     ) -> dict[str, Any]:
-        """Upload new version -> commit DB -> delete old version; on DB error, delete orphan new key."""
+        """Retain uncertain uploads until cleanup with an authoritative DB snapshot."""
+        if old_key is not None:
+            previous = parse_and_authorize_key(old_key, expected_organization_id=organization_id)
+            if previous["document_id"] != str(UUID(str(document_id))) or previous["revision"] >= new_revision:
+                raise R2OriginalsAuthzError("Invalid replacement target or revision")
         uploaded = self.put_original_idempotent(
             organization_id=organization_id,
             document_id=document_id,
             revision=new_revision,
             payload=new_payload,
         )
-        try:
-            db_commit_fn(uploaded["key"], uploaded["sha256"], uploaded["bytes"])
-        except Exception:
-            # Clean up newly uploaded orphan so DB and object store stay consistent
-            if not uploaded["idempotent_replay"]:
-                self.delete_original(organization_id=organization_id, key=uploaded["key"])
-            raise
+        # A timeout can follow a successful commit. Never delete on an
+        # exception: a concurrent retry may have committed the same key.
+        db_commit_fn(uploaded["key"], uploaded["sha256"], uploaded["bytes"])
         if old_key and old_key != uploaded["key"]:
             self.delete_original(organization_id=organization_id, key=old_key)
         return uploaded
 
     def cleanup_orphans(self, *, organization_id: str | UUID, active_keys: set[str]) -> list[str]:
+        """Offline maintenance only, with writers drained and all protected keys supplied."""
         client = self._require_enabled()
         org = str(UUID(str(organization_id)))
+        for key in active_keys:
+            parse_and_authorize_key(key, expected_organization_id=org)
         prefix = f"tenants/{org}/documents/"
         listed = client.list_objects_v2(Bucket=self.config.bucket, Prefix=prefix)
         removed: list[str] = []
@@ -255,6 +284,13 @@ class R2PrivateOriginalsStore:
         return bundle
 
     def restore_tenant_originals(self, *, organization_id: str | UUID, bundle: list[dict[str, Any]]) -> list[str]:
+        # Validate the complete bundle before issuing the first write.
+        for item in bundle:
+            parse_and_authorize_key(item["key"], expected_organization_id=organization_id)
+            digest = hashlib.sha256(item["payload"]).hexdigest()
+            if (digest != item["sha256"] or len(item["payload"]) != item["bytes"]
+                    or item["key"] != build_opaque_key(organization_id, item["document_id"], item["revision"], digest)):
+                raise R2OriginalsIntegrityError("Restore manifest mismatch")
         restored: list[str] = []
         for item in bundle:
             res = self.put_original_idempotent(

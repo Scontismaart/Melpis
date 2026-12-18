@@ -14,6 +14,7 @@ from src.core.documenti.chunking import chunk_testo
 from src.core.documenti.embeddings import vettorizza
 from src.core.documenti.isolated import embed_local, extract_local
 from src.core.documenti.file_quota import FileQuotaError, http_error
+from src.core.documenti.r2_originals import R2PrivateOriginalsStore, published_original_key
 
 _index_locks = weakref.WeakKeyDictionary()
 
@@ -51,7 +52,7 @@ async def _index_content(repo, org_id, name, *, request_key=None, text=None, fil
         raise HTTPException(413, "Dimensione documento non consentita.")
     metadata = {key: value for key, value in (metadata or {}).items()
                 if key not in {"pages", "ocr_pages", "scanned_pages", "ocr_review_required", "bytes", "chunk_pages", "chunks",
-                               "original_file_bytes", "original_file_sha256"}}
+                               "original_file_bytes", "original_file_sha256", "private_original_v1"}}
     original_bytes = len(file_content) if file_content is not None else 0
     original_hash = hashlib.sha256(file_content).hexdigest() if file_content is not None else None
     spec = {"content": hashlib.sha256(source).hexdigest(), "name": name,
@@ -82,6 +83,9 @@ async def _index_content(repo, org_id, name, *, request_key=None, text=None, fil
         return {"status": status, "document": document, "indexed": (document.get("metadata") or {}).get("chunks", 0)}
     try:
         async with asyncio.timeout(limits.INDEX_SECONDS):
+            candidate = getattr(documents, "originals_store", None)
+            store = candidate if isinstance(candidate, R2PrivateOriginalsStore) else None
+            old_key = published_original_key(document, org_id, store)
             extracted = await extract_local(file_content, extraction_name, content_type) if file_content is not None else {
                 "page_texts": [text], "pages": 0, "ocr_pages": 0,
             }
@@ -115,11 +119,22 @@ async def _index_content(repo, org_id, name, *, request_key=None, text=None, fil
             ):
                 # Older workers have a page count only. Require review of the entire document.
                 scanned = list(range(1, len(pages)+1))
+            if store is not None and file_content is not None:
+                # The claim has already reserved the file quota. A lost fence
+                # leaves the upload for reconciliation, never speculative deletion.
+                uploaded = await asyncio.to_thread(
+                    store.put_original_idempotent, organization_id=org_id, document_id=document["id"],
+                    revision=document["revision"] + 1, payload=file_content,
+                )
+                if uploaded["sha256"] != original_hash:
+                    raise ValueError("original_integrity")
+                if not uploaded["idempotent_replay"]:
+                    await asyncio.to_thread(store.get_original_authorized, organization_id=org_id, key=uploaded["key"])
+                metadata["private_original_v1"] = True
             record = await documents.publish_index(org_id, document["id"], claim["token"], claim["fence"],
                 chunks, vectors, {**(metadata or {}), "pages": extracted["pages"],
                                   "ocr_pages": extracted["ocr_pages"], **({"scanned_pages": scanned} if scanned else {}),
                                   "bytes": len(source), "chunk_pages": chunk_pages})
-            return {"status": "indexed", "document": record, "indexed": len(chunks)}
     except BaseException as exc:
         messages = {
             "ocr_unavailable": "OCR locale non disponibile. Carica un PDF con testo selezionabile.",
@@ -139,6 +154,11 @@ async def _index_content(repo, org_id, name, *, request_key=None, text=None, fil
         if isinstance(exc, FileQuotaError):
             raise http_error(exc) from None
         raise HTTPException(422, messages.get(code, "Indicizzazione non completata. Verifica il file o riprova; nessuna fonte parziale e disponibile.")) from None
+
+
+    if old_key:
+        await store.retire_published(org_id, old_key)
+    return {"status": "indexed", "document": record, "indexed": len(chunks)}
 
 
 async def knowledge_limits(repo, org_id):

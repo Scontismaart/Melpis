@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import uuid
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -29,9 +30,11 @@ class _StubS3Client:
         self.put_calls = 0
 
     def put_object(self, *, Bucket: str, Key: str, Body: bytes, Metadata: dict[str, str], IfNoneMatch: str = "*"):
-        self.put_calls += 1
         if IfNoneMatch == "*" and (Bucket, Key) in self.objects:
-            raise RuntimeError("PreconditionFailed: object already exists")
+            failure = RuntimeError("object already exists")
+            failure.response = {"Error": {"Code": "PreconditionFailed"}}
+            raise failure
+        self.put_calls += 1
         self.objects[(Bucket, Key)] = {"Body": bytes(Body), "Metadata": dict(Metadata)}
         return {"ETag": hashlib.md5(Body).hexdigest()}
 
@@ -128,10 +131,12 @@ def test_full_s3_contract_lifecycle_authz_integrity_replacement_orphans_export_r
     # 3. Corrupted bytes detected by SHA-256 integrity check
     stub.objects[(cfg.bucket, u1["key"])]["Body"] = b"corrupted"
     with pytest.raises(R2OriginalsIntegrityError):
+        store.put_original_idempotent(organization_id=org_a, document_id=doc_1, revision=1, payload=v1_bytes)
+    with pytest.raises(R2OriginalsIntegrityError):
         store.get_original_authorized(organization_id=org_a, key=u1["key"])
     stub.objects[(cfg.bucket, u1["key"])]["Body"] = v1_bytes
 
-    # 4. DB failure during replacement cleans up newly uploaded orphan and preserves v1
+    # 4. DB failure can be ambiguous. Only clean up after confirming v1 is current.
     def _failing_db_commit(*_args):
         raise RuntimeError("simulated DB failure")
 
@@ -140,6 +145,8 @@ def test_full_s3_contract_lifecycle_authz_integrity_replacement_orphans_export_r
             organization_id=org_a, document_id=doc_1, new_revision=2, new_payload=v2_bytes,
             old_key=u1["key"], db_commit_fn=_failing_db_commit,
         )
+    assert len(stub.objects) == 2
+    assert len(store.cleanup_orphans(organization_id=org_a, active_keys={u1["key"]})) == 1
     assert len(stub.objects) == 1
     assert (cfg.bucket, u1["key"]) in stub.objects
 
@@ -165,6 +172,80 @@ def test_full_s3_contract_lifecycle_authz_integrity_replacement_orphans_export_r
     assert deleted == [u2["key"]]
     assert (cfg.bucket, u2["key"]) not in stub.objects
 
+    with pytest.raises(R2OriginalsAuthzError):
+        store.restore_tenant_originals(organization_id=org_b, bundle=bundle)
+    with pytest.raises(R2OriginalsIntegrityError):
+        store.restore_tenant_originals(organization_id=org_a, bundle=[*bundle, dict(bundle[0], payload=b"tampered")])
+    assert not stub.objects
+
     restored = store.restore_tenant_originals(organization_id=org_a, bundle=bundle)
     assert restored == [u2["key"]]
     assert store.get_original_authorized(organization_id=org_a, key=u2["key"]) == v2_bytes
+
+
+@pytest.mark.parametrize("suffix", ["ACCESS_KEY_ID", "SECRET_ACCESS_KEY", "BUCKET"])
+def test_refuse_backup_script_environment_reuse(suffix):
+    env = _valid_env()
+    env["R2_" + suffix] = env["MELPIS_R2_ORIGINALS_" + suffix]
+    with pytest.raises(R2OriginalsAuthzError):
+        R2OriginalsConfig.from_env(env)
+
+
+def test_replacement_validates_old_key_before_any_writes():
+    cfg = R2OriginalsConfig.from_env(_valid_env())
+    assert cfg.secret_access_key not in repr(cfg) and cfg.access_key_id not in repr(cfg)
+    stub = _StubS3Client()
+    store = R2PrivateOriginalsStore(cfg, stub)
+    org, doc = uuid.uuid4(), uuid.uuid4()
+    for owner, target, revision in [(uuid.uuid4(), doc, 1), (org, uuid.uuid4(), 1), (org, doc, 3)]:
+        with pytest.raises(R2OriginalsAuthzError):
+            store.replace_original_transaction(
+                organization_id=org, document_id=doc, new_revision=2, new_payload=b"test",
+                old_key=build_opaque_key(owner, target, revision, "0" * 64),
+                db_commit_fn=lambda *_: pytest.fail("unexpected write"),
+            )
+    assert not stub.objects
+
+
+@pytest.mark.asyncio
+async def test_offline_document_pipeline_requires_injection_and_commits_before_cleanup(monkeypatch):
+    from src.core.db.repositories.document_repo import DocumentRepository
+    from src.core.documenti import indexing
+
+    for key, value in _valid_env().items():
+        monkeypatch.setenv(key, value)
+    pool, client = MagicMock(), _StubS3Client()
+    with pytest.raises(R2OriginalsError, match="commissioned"):
+        DocumentRepository(pool)
+    repo = DocumentRepository(pool, originals_client=client)
+    org, doc = uuid.uuid4(), uuid.uuid4()
+    current = {"id": doc, "revision": 0}
+    monkeypatch.setattr(indexing, "rag_access", AsyncMock(return_value=True))
+    monkeypatch.setattr(indexing, "extract_local", AsyncMock(return_value={
+        "page_texts": ["test document"], "pages": 1, "ocr_pages": 0,
+    }))
+    repo.begin_index = AsyncMock(return_value={"status": "claimed", "document": current, "token": "t", "fence": 1})
+    repo.fail_index = AsyncMock()
+    for rev, payload in enumerate((b"first", b"second"), 1):
+        digest = hashlib.sha256(payload).hexdigest()
+        key = build_opaque_key(org, doc, rev, digest)
+
+        async def publish(*args):
+            assert args[-1]["private_original_v1"] is True
+            assert len(client.objects) == rev
+            assert client.objects[(repo.originals_store.config.bucket, key)]["Body"] == payload
+            current.update(metadata=args[-1], revision=rev, file_sha256=digest)
+            return dict(current)
+
+        repo.publish_index = publish
+        await indexing.index_content(repo, org, "sample.pdf", file_content=payload,
+                                     metadata={"private_original_v1": False},
+                                     embedding_fn=lambda chunks, tipo: [[0.0] * 384 for _ in chunks])
+        assert len(client.objects) == 1
+
+    conn = AsyncMock()
+    conn.transaction = MagicMock(return_value=AsyncMock())
+    pool.acquire.return_value.__aenter__.return_value = conn
+    conn.fetchrow.side_effect = [{"id": org}, current]
+    assert await repo.delete_document(org, doc) == 1
+    assert not client.objects

@@ -4,13 +4,22 @@ import uuid
 
 from src.core.db.scoping import TenantScopedRepository
 from src.core.db.repositories.document_publication import DocumentPublication
+from src.core.documenti.r2_originals import (
+    R2OriginalsConfig, R2OriginalsError, R2PrivateOriginalsStore, published_original_key,
+)
 
 
 class DocumentRepository(DocumentPublication, TenantScopedRepository):
     """Repository specializzato per Documenti (RAG pgvector), Chunks e Cache Semantica FAQ."""
 
-    def __init__(self, pool):
+    def __init__(self, pool, *, originals_client=None):
         self.pool = pool
+        # Offline dependency injection only. No live client until GDPR deletion,
+        # retention and bucket policies have been commissioned.
+        config = R2OriginalsConfig.from_env()
+        if config.enabled and originals_client is None:
+            raise R2OriginalsError("Private originals enabled without a commissioned storage client")
+        self.originals_store = R2PrivateOriginalsStore(config, originals_client) if config.enabled else None
 
     @staticmethod
     def _vec_str(embedding: list) -> str:
@@ -311,9 +320,12 @@ class DocumentRepository(DocumentPublication, TenantScopedRepository):
                 """, document_id, organization_id)
                 row = await conn.fetchrow("""
                     DELETE FROM documents WHERE id = $1 AND organization_id = $2
-                    RETURNING id
+                    RETURNING id, metadata, revision, file_sha256
                 """, document_id, organization_id)
-                return 1 if row else 0
+                old_key = published_original_key(row, organization_id, self.originals_store) if row else None
+        if old_key:
+            await self.originals_store.retire_published(organization_id, old_key)
+        return 1 if row else 0
 
     # ── Guardrails: Cache FAQ Semantica ───────────────────────────
 
