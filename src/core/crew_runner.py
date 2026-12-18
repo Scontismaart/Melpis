@@ -52,11 +52,16 @@ def _route_request_for_message(
 
 
 def _execution_route(request, provider_context):
-    if getattr(provider_context, "paid_test", None) is None:
-        return route_llm(request)
-    from src.core.openrouter_paid_test import MODEL
+    if getattr(provider_context, "paid_test", None) is not None:
+        from src.core.openrouter_paid_test import MODEL
 
-    return LLMRoute(f"openrouter/{MODEL}", "premium", "openrouter_paid_test", ())
+        return LLMRoute(f"openrouter/{MODEL}", "premium", "openrouter_paid_test", ())
+    from src.core.commercial_ai_profile import commercial_profile_enabled, load_commercial_openrouter_config
+
+    if commercial_profile_enabled():
+        cfg = load_commercial_openrouter_config()
+        return LLMRoute(cfg.prefixed_model, "premium", "openrouter_commercial_bounded", ())
+    return route_llm(request)
 
 
 def _validate_output(risultato) -> RispostaOutput:

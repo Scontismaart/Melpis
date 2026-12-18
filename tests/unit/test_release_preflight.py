@@ -278,7 +278,7 @@ def test_profiles_require_groq_free_and_zdr_confirmations(name):
 def test_paid_ai_policy_is_blocked():
     config = commercial_config()
     config["LLM_COST_POLICY"] = "standard"
-    assert "LLM_COST_POLICY: must be free_only" in validate(config)
+    assert "LLM_COST_POLICY: must be free_only or commercial_bounded" in validate(config)
 
 
 def test_non_allowlisted_model_is_blocked():

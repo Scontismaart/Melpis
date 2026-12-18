@@ -6,6 +6,13 @@ import os
 from dataclasses import dataclass, field
 
 from src.core.ai_providers import PROVIDERS, ProviderAdapter, provider_for_model, validate_openrouter_upstream
+from src.core.commercial_ai_profile import (
+    CommercialOpenRouterConfig,
+    CommercialOpenRouterRoute,
+    commercial_profile_enabled,
+    load_commercial_openrouter_config,
+    verify_commercial_dispatch,
+)
 from src.core.cost_policy import (
     FreeOpenRouterRoute,
     assert_model_allowed,
@@ -47,12 +54,17 @@ class LLMClientPolicy:
     approved_upstream: str | None = None
     free_route: FreeOpenRouterRoute | None = None
     paid_test: OpenRouterPaidTest | None = field(default=None, repr=False)
+    commercial_config: CommercialOpenRouterConfig | None = field(default=None, repr=False)
 
     @property
     def requires_openrouter_free_route(self) -> bool:
-        return self.paid_test is None and self.provider.name == "openrouter" and (
-            free_only() or self.model.endswith(":free") or self.free_route is not None
-        )
+        return (self.paid_test is None and self.commercial_config is None
+                and self.provider.name == "openrouter"
+                and (free_only() or self.model.endswith(":free") or self.free_route is not None))
+
+    @property
+    def requires_commercial_route(self) -> bool:
+        return self.paid_test is None and self.commercial_config is not None
 
     def verify_free_dispatch(self) -> FreeOpenRouterRoute | None:
         """Check the exact route before every POST, including reused CrewAI clients."""
@@ -65,10 +77,18 @@ class LLMClientPolicy:
             raise RuntimeError("Budget EUR 0: configurazione della rotta OpenRouter cambiata")
         return route
 
+    def verify_commercial_dispatch(self, messages, max_tokens, *, tools=None) -> CommercialOpenRouterRoute:
+        if self.commercial_config is None:
+            raise RuntimeError("Commercial OpenRouter configuration missing")
+        return verify_commercial_dispatch(
+            self.commercial_config, self.api_key, messages, max_tokens, tools=tools,
+        )
+
     def client_params(self) -> dict[str, object]:
         """Return the provider's constructor arguments, including its secret key."""
         if self.paid_test is not None:
             if (type(self.paid_test) is not OpenRouterPaidTest
+                    or self.commercial_config is not None
                     or self.provider is not PROVIDERS["openrouter"]
                     or self.model != f"openrouter/{PAID_TEST_MODEL}"
                     or self.api_key != self.paid_test.api_key
@@ -79,6 +99,21 @@ class LLMClientPolicy:
             self.paid_test.assert_test_process()
             return {"model": self.model, "api_key": self.api_key, "base_url": PAID_TEST_GATEWAY,
                     "additional_params": {"extra_body": {"provider": paid_provider_options()}}}
+        if self.commercial_config is not None:
+            cfg = self.commercial_config
+            if (type(cfg) is not CommercialOpenRouterConfig
+                    or self.provider is not PROVIDERS["openrouter"]
+                    or self.model != cfg.prefixed_model
+                    or self.base_url != cfg.gateway
+                    or self.approved_upstream != cfg.upstream
+                    or self.free_route is not None):
+                raise RuntimeError("Invalid commercial OpenRouter client policy")
+            return {
+                "model": self.model,
+                "api_key": self.api_key,
+                "base_url": cfg.gateway,
+                "additional_params": {"extra_body": {"provider": cfg.provider_options()}},
+            }
         return self.provider.client_params(
             self.model, self.api_key, self.base_url, approved_upstream=self.approved_upstream,
             zero_cost=self.requires_openrouter_free_route,
@@ -100,6 +135,28 @@ def resolve_llm_client_policy(model: str, *, paid_test: OpenRouterPaidTest | Non
         policy.client_params()
         return policy
     assert_model_allowed(model)
+    if commercial_profile_enabled():
+        configured_provider = os.getenv("AI_PROVIDER", "openrouter").strip().lower()
+        if configured_provider != "openrouter":
+            raise RuntimeError("Profilo commerciale richiede AI_PROVIDER=openrouter")
+        if os.getenv("AI_BASE_URL", "").strip():
+            raise RuntimeError("AI_BASE_URL non autorizzata nel profilo commerciale")
+        cfg = load_commercial_openrouter_config()
+        if model != cfg.prefixed_model:
+            raise RuntimeError("Modello fuori allowlist commerciale")
+        api_key = os.getenv("OPENROUTER_API_KEY", "").strip()
+        if len(api_key) < 16:
+            raise RuntimeError("OPENROUTER_API_KEY mancante o non valida per il profilo commerciale")
+        policy = LLMClientPolicy(
+            provider=PROVIDERS["openrouter"],
+            model=cfg.prefixed_model,
+            api_key=api_key,
+            base_url=cfg.gateway,
+            approved_upstream=cfg.upstream,
+            commercial_config=cfg,
+        )
+        policy.client_params()
+        return policy
 
     configured_provider = os.getenv("AI_PROVIDER", "").strip().lower()
     provider = provider_for_model(model, configured_provider)

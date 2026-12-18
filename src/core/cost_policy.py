@@ -51,13 +51,29 @@ class FreeOpenRouterRoute:
 
 def free_only() -> bool:
     policy = os.getenv("LLM_COST_POLICY", "free_only").strip().lower()
-    if policy not in {"free_only", "standard"}:
+    if policy not in {"free_only", "standard", "commercial_bounded"}:
         raise RuntimeError("LLM_COST_POLICY non riconosciuta")
     return policy == "free_only"
 
 
 def assert_model_allowed(model: str) -> None:
-    if not free_only():
+    policy = os.getenv("LLM_COST_POLICY", "free_only").strip().lower()
+    if policy not in {"free_only", "standard", "commercial_bounded"}:
+        raise RuntimeError("LLM_COST_POLICY non riconosciuta")
+    if policy == "commercial_bounded":
+        from src.core.commercial_ai_profile import (
+            assert_spend_mode_allows_dispatch,
+            load_commercial_openrouter_config,
+        )
+
+        assert_spend_mode_allows_dispatch(commercial=True)
+        config = load_commercial_openrouter_config()
+        if is_openrouter_free_model(model) or model != config.prefixed_model:
+            raise RuntimeError("Profilo commerciale: modello non autorizzato o etichettato Free")
+        return
+    if policy == "standard":
+        if os.getenv("APP_ENV", "").strip().lower() in {"production", "prod", "staging"}:
+            raise RuntimeError("LLM_COST_POLICY=standard non autorizzato in produzione o staging")
         return
     if is_openrouter_free_model(model):
         return

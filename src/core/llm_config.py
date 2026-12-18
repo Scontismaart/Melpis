@@ -38,6 +38,10 @@ LLM_CONCURRENCY_SEM = asyncio.Semaphore(int(os.getenv("LLM_MAX_CONCURRENT", "3")
 # Prefissi provider riconosciuti nei model id. I provider sono whitelistati:
 # solo quelli che NON addestrano sui dati possono stare nella chain.
 def configured_model() -> str:
+    from src.core.commercial_ai_profile import commercial_profile_enabled, load_commercial_openrouter_config
+
+    if commercial_profile_enabled():
+        return load_commercial_openrouter_config().prefixed_model
     return os.getenv("AI_MODEL", "").strip() or os.getenv("OPENROUTER_MODEL", "").strip() or MODELLO_DEFAULT
 
 

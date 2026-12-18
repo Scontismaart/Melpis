@@ -183,23 +183,52 @@ def validate(config):
     )
     for name in required:
         _require(config, errors, name)
+    cost_policy = str(config.get("LLM_COST_POLICY") or "").strip().lower()
+    spend_mode = str(config.get("MELPIS_AI_SPEND_MODE") or "off").strip().lower()
     provider = str(config.get("AI_PROVIDER") or "groq").strip().lower()
-    if provider == "groq":
-        _require(config, errors, "GROQ_API_KEY", prefix="gsk_", min_length=16)
-    elif provider == "openrouter":
+    commercial_cfg = None
+    if cost_policy == "commercial_bounded":
+        from src.core.commercial_ai_profile import load_commercial_openrouter_config
+        from src.core.provider_evidence import parse_stored_provider_usd
+
+        if spend_mode not in {"bounded", "stop"}:
+            errors.append("MELPIS_AI_SPEND_MODE: commercial_bounded requires bounded or stop")
+        if provider != "openrouter":
+            errors.append("AI_PROVIDER: commercial_bounded requires openrouter")
         _require(config, errors, "OPENROUTER_API_KEY", min_length=16)
-        _require(config, errors, "AI_MODEL", prefix="openrouter/")
-        _require(config, errors, "OPENROUTER_APPROVED_UPSTREAM")
-        upstream = str(config.get("OPENROUTER_APPROVED_UPSTREAM") or "").strip()
-        if upstream and not _is_placeholder(upstream):
+        _require(config, errors, "MELPIS_AI_GLOBAL_USD")
+        raw_global = str(config.get("MELPIS_AI_GLOBAL_USD") or "").strip()
+        if raw_global and not _is_placeholder(raw_global):
             try:
-                validate_openrouter_upstream(upstream)
-            except RuntimeError as exc:
-                errors.append(str(exc))
+                if parse_stored_provider_usd(raw_global) <= 0:
+                    errors.append("MELPIS_AI_GLOBAL_USD: must be positive")
+            except ValueError:
+                errors.append("MELPIS_AI_GLOBAL_USD: invalid decimal USD amount")
+        try:
+            commercial_cfg = load_commercial_openrouter_config(config)
+        except RuntimeError as exc:
+            errors.append(f"OPENROUTER_COMMERCIAL_*: {exc}")
+        if str(config.get("AI_MODEL_FALLBACKS") or "").strip() or str(config.get("OPENROUTER_MODEL_FALLBACKS") or "").strip():
+            errors.append("AI_MODEL_FALLBACKS/OPENROUTER_MODEL_FALLBACKS: forbidden in commercial_bounded")
+        if str(config.get("AI_BASE_URL") or "").strip() or str(config.get("AI_API_KEY") or "").strip():
+            errors.append("AI_BASE_URL/AI_API_KEY: forbidden in commercial_bounded")
     else:
-        errors.append("AI_PROVIDER: unsupported free-only provider")
-    if str(config.get("AI_BASE_URL") or "").strip() or str(config.get("AI_API_KEY") or "").strip():
-        errors.append("AI_BASE_URL/AI_API_KEY: forbidden in free-only profile")
+        if provider == "groq":
+            _require(config, errors, "GROQ_API_KEY", prefix="gsk_", min_length=16)
+        elif provider == "openrouter":
+            _require(config, errors, "OPENROUTER_API_KEY", min_length=16)
+            _require(config, errors, "AI_MODEL", prefix="openrouter/")
+            _require(config, errors, "OPENROUTER_APPROVED_UPSTREAM")
+            upstream = str(config.get("OPENROUTER_APPROVED_UPSTREAM") or "").strip()
+            if upstream and not _is_placeholder(upstream):
+                try:
+                    validate_openrouter_upstream(upstream)
+                except RuntimeError as exc:
+                    errors.append(str(exc))
+        else:
+            errors.append("AI_PROVIDER: unsupported free-only provider")
+        if str(config.get("AI_BASE_URL") or "").strip() or str(config.get("AI_API_KEY") or "").strip():
+            errors.append("AI_BASE_URL/AI_API_KEY: forbidden in free-only profile")
     for name in IMAGE_REFERENCE_ENV_NAMES:
         _require_digest_image_reference(config, errors, name)
     # Public legal copy is deliberately tokenized rather than fabricated. A
@@ -225,11 +254,12 @@ def validate(config):
 
     expected = {
         "APP_ENV": "production",
-        "LLM_COST_POLICY": "free_only",
         "AUTH_COOKIE_SECURE": "true",
         "RATE_LIMIT_BACKEND": "redis",
         "GOOGLE_BUSINESS_ENABLED": "false",
     }
+    if cost_policy not in {"free_only", "commercial_bounded"}:
+        errors.append("LLM_COST_POLICY: must be free_only or commercial_bounded")
     for name, expected_value in expected.items():
         if config.get(name) != expected_value:
             errors.append(f"{name}: must be {expected_value}")
@@ -238,7 +268,7 @@ def validate(config):
             config, require_explicit_disabled=True
         )
     )
-    if provider == "groq":
+    if cost_policy != "commercial_bounded" and provider == "groq":
         for name in ("GROQ_FREE_ACCOUNT_CONFIRMED", "GROQ_ZDR_CONFIRMED"):
             if config.get(name) != "true":
                 errors.append(f"{name}: must be true")
@@ -277,9 +307,17 @@ def validate(config):
 
     for name in MODEL_ENV_NAMES:
         models = (str(config.get(name) or "")).split(",")
-        allowed = (lambda model: model in FREE_MODELS) if provider == "groq" else is_openrouter_free_model
-        if any(not allowed(model.strip()) for model in models if model.strip()):
-            errors.append(f"{name}: model outside free allowlist")
+        if cost_policy == "commercial_bounded":
+            if commercial_cfg is not None:
+                if any(
+                    is_openrouter_free_model(model.strip()) or model.strip() != commercial_cfg.prefixed_model
+                    for model in models if model.strip()
+                ):
+                    errors.append(f"{name}: model outside commercial allowlist")
+        else:
+            allowed = (lambda model: model in FREE_MODELS) if provider == "groq" else is_openrouter_free_model
+            if any(not allowed(model.strip()) for model in models if model.strip()):
+                errors.append(f"{name}: model outside free allowlist")
 
     errors.extend(network_config_errors(config))
 

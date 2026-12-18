@@ -152,6 +152,75 @@ def openrouter_paid_contract_required(metadata: dict) -> bool:
     return "openrouter_paid_test_route" in metadata
 
 
+def openrouter_commercial_contract_required(metadata: dict) -> bool:
+    return "openrouter_commercial_route" in metadata
+
+
+def verified_commercial_route(metadata: dict) -> dict | None:
+    """Validate the stored commercial EU ZDR route snapshot without trusting current env."""
+    route = metadata.get("openrouter_commercial_route")
+    model = metadata.get("requested_model")
+    if (metadata.get("provider") != "openrouter"
+            or "openrouter_paid_test_route" in metadata
+            or "openrouter_free_route" in metadata
+            or type(model) is not str or not model.startswith("openrouter/") or model.endswith(":free")
+            or type(route) is not dict or set(route) != {
+                "profile", "model", "upstream", "endpoint_id", "provider_name",
+                "gateway", "data_region", "max_cost_usd", "attempt_cap_usd",
+                "reserved_cost_usd", "prompt_price_usd", "completion_price_usd",
+                "request_price_usd", "max_prompt_tokens", "max_completion_tokens",
+                "reasoning_required", "key_binding",
+            }):
+        return None
+    if (route["profile"] != "commercial"
+            or route["model"] != model.removeprefix("openrouter/")
+            or route["model"].endswith(":free")
+            or route["gateway"] != "https://eu.openrouter.ai/api/v1"
+            or route["data_region"] != "europe"
+            or type(route["upstream"]) is not str
+            or not re.fullmatch(r"[a-z0-9][a-z0-9-]*(?:/[a-z0-9][a-z0-9-]*)?", route["upstream"])
+            or type(route["provider_name"]) is not str
+            or not re.fullmatch(r"[ -~]{1,128}", route["provider_name"])
+            or not route["provider_name"].strip()
+            or type(route["reasoning_required"]) is not bool
+            or type(route["max_prompt_tokens"]) is not int
+            or not 1 <= route["max_prompt_tokens"] <= 32_768
+            or type(route["max_completion_tokens"]) is not int
+            or not 1 <= route["max_completion_tokens"] <= 4_096
+            or type(route["key_binding"]) is not str or not _SHA256.fullmatch(route["key_binding"])):
+        return None
+    try:
+        endpoint_uuid = uuid.UUID(route["endpoint_id"])
+        if not endpoint_uuid.int or str(endpoint_uuid) != route["endpoint_id"]:
+            return None
+        prompt_price = parse_stored_provider_usd(route["prompt_price_usd"])
+        completion_price = parse_stored_provider_usd(route["completion_price_usd"])
+        request_price = parse_stored_provider_usd(route["request_price_usd"])
+        reserved = parse_stored_provider_usd(route["reserved_cost_usd"])
+        max_cost = parse_stored_provider_usd(route["max_cost_usd"])
+        attempt_cap = parse_stored_provider_usd(route["attempt_cap_usd"])
+        if (not 0 < prompt_price <= 1 or prompt_price.as_tuple().exponent < -12
+                or not 0 < completion_price <= 1 or completion_price.as_tuple().exponent < -12
+                or not 0 <= request_price <= 1 or request_price.as_tuple().exponent < -12):
+            return None
+        expected = (
+            prompt_price * route["max_prompt_tokens"]
+            + completion_price * route["max_completion_tokens"]
+            + request_price
+        )
+        if not (0 < reserved == expected == max_cost <= attempt_cap):
+            return None
+    except (AttributeError, TypeError, ValueError):
+        return None
+    return route.copy()
+
+
+def commercial_openrouter_usage_within_budget(route: dict, cost: Decimal, prompt: int, completion: int) -> bool:
+    return (0 < cost <= parse_stored_provider_usd(route["reserved_cost_usd"])
+            and 0 < prompt <= route["max_prompt_tokens"]
+            and 0 < completion <= route["max_completion_tokens"])
+
+
 def verified_paid_route(metadata: dict) -> dict | None:
     """Validate the stored one-shot budget and route without current configuration."""
     from src.core.openrouter_paid_test import (

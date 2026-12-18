@@ -1706,6 +1706,253 @@ class BillingRepository(TenantScopedRepository):
             )
             return dict(row)
 
+    async def reconcile_commercial_openrouter_receipt(
+        self,
+        organization_id: uuid.UUID | str,
+        attempt_id: uuid.UUID | str,
+        raw_payload: bytes | dict,
+        *,
+        generation_id: str | None = None,
+    ) -> dict:
+        """Idempotently settle a commercial OpenRouter attempt from an authoritative receipt.
+
+        Never releases budget holds on missing, mismatched, or over-reserve receipts.
+        Works even when MELPIS_AI_SPEND_MODE=stop (kill switch preserves reconciliation).
+        """
+        from src.core.provider_evidence import (
+            commercial_openrouter_usage_within_budget,
+            openrouter_commercial_contract_required,
+            openrouter_route_sha256,
+            parse_stored_provider_usd,
+            safe_provider_generation_id,
+            verified_commercial_route,
+        )
+        from src.core.provider_recovery import (
+            OpenRouterCostConflict,
+            ProviderReconciliationUnavailable,
+            verify_openrouter_generation,
+        )
+
+        org_uuid = uuid.UUID(str(organization_id))
+        attempt_uuid = uuid.UUID(str(attempt_id))
+        async with self.pool.acquire() as conn, conn.transaction():
+            org = await conn.fetchrow(
+                "SELECT id FROM organizations WHERE id=$1 FOR UPDATE", org_uuid,
+            )
+            if org is None:
+                return {"status": "unavailable", "reason": "organization_missing"}
+            row = await conn.fetchrow(
+                """SELECT event_type, quantity, metadata, created_at
+                     FROM usage_events
+                    WHERE organization_id=$1 AND id=$2 FOR UPDATE""",
+                org_uuid, attempt_uuid,
+            )
+            runtime = await conn.fetchrow(
+                """SELECT worker_id, lease_epoch, dispatch_state, generation_id, provider_request_id
+                     FROM provider_attempt_runtime
+                    WHERE organization_id=$1 AND attempt_id=$2 FOR UPDATE""",
+                org_uuid, attempt_uuid,
+            )
+            if (row is None or runtime is None or row["event_type"] != "system.provider_attempt"
+                    or row["quantity"] != 1):
+                return {"status": "unavailable", "reason": "attempt_missing"}
+            metadata = json.loads(row["metadata"]) if isinstance(row["metadata"], str) else dict(row["metadata"])
+            if not openrouter_commercial_contract_required(metadata):
+                return {"status": "unavailable", "reason": "commercial_contract_missing"}
+            route = verified_commercial_route(metadata)
+            if route is None:
+                return {"status": "unavailable", "reason": "commercial_route_invalid"}
+            route_sha = openrouter_route_sha256(route)
+            authorized = await conn.fetchval(
+                """SELECT EXISTS(SELECT 1 FROM provider_attempt_evidence
+                    WHERE organization_id=$1 AND attempt_id=$2
+                      AND event_type='dispatch_authorized'
+                      AND details->>'openrouter_route_sha256'=$3)""",
+                org_uuid, attempt_uuid, route_sha,
+            )
+            if not authorized:
+                return {"status": "unavailable", "reason": "dispatch_not_authorized"}
+
+            target_gen = generation_id or runtime["generation_id"] or metadata.get("provider_generation_id")
+            if not safe_provider_generation_id(target_gen):
+                return {"status": "uncertain", "reason": "generation_id_missing"}
+            if runtime["generation_id"] is not None and runtime["generation_id"] != target_gen:
+                return {"status": "rejected", "reason": "generation_id_mismatch"}
+
+            existing_reconciled = await conn.fetchrow(
+                """SELECT e.details FROM provider_attempt_evidence e
+                    WHERE e.organization_id=$1 AND e.attempt_id=$2
+                      AND e.event_type='openrouter_generation_verified'
+                    ORDER BY e.created_at, e.id
+                    LIMIT 1""",
+                org_uuid, attempt_uuid,
+            )
+            already_done = await conn.fetchval(
+                """SELECT EXISTS(SELECT 1 FROM provider_attempt_evidence
+                    WHERE organization_id=$1 AND attempt_id=$2
+                      AND event_type='attempt_reconciled'
+                      AND details->>'source'='openrouter_generation_api')""",
+                org_uuid, attempt_uuid,
+            )
+
+            try:
+                evidence = verify_openrouter_generation(
+                    raw_payload,
+                    generation_id=target_gen,
+                    attempt_id=attempt_uuid,
+                    requested_model=metadata["requested_model"],
+                    attempt_created_at=row["created_at"],
+                    expected_request_id=runtime["provider_request_id"],
+                    commercial_route=route,
+                )
+            except OpenRouterCostConflict as conflict:
+                ev = conflict.evidence
+                conflict_worker = runtime["worker_id"] or uuid.uuid4()
+                conflict_epoch = int(runtime["lease_epoch"])
+                conflict_details = {
+                    "generation_id": ev.generation_id,
+                    "provider_request_id": ev.request_id,
+                    "model": ev.actual_model,
+                    "upstream": route["upstream"],
+                    "provider_name": route["provider_name"],
+                    "provider_cost_usd": ev.provider_cost_usd,
+                    "reserved_cost_usd": route["reserved_cost_usd"],
+                    "cost_currency": "USD",
+                    "provider_cost_conflict": True,
+                    "reason": "receipt_exceeds_reserve",
+                }
+                dup_conflict = await conn.fetchval(
+                    """SELECT EXISTS(SELECT 1 FROM provider_attempt_evidence
+                        WHERE organization_id=$1 AND attempt_id=$2
+                          AND event_type='provider_failure_uncertain'
+                          AND details->>'provider_cost_conflict'='true'
+                          AND details->>'generation_id'=$3
+                          AND details->>'provider_cost_usd'=$4)""",
+                    org_uuid, attempt_uuid, ev.generation_id, ev.provider_cost_usd,
+                )
+                if not dup_conflict:
+                    await self._append_provider_attempt_evidence(
+                        conn, org_uuid, attempt_uuid, conflict_worker, conflict_epoch,
+                        "provider_failure_uncertain", conflict_details,
+                    )
+                metadata.update(
+                    accounting_status="unresolved",
+                    dispatch_state="uncertain",
+                    cost_status="conflict",
+                    provider_cost_usd=ev.provider_cost_usd,
+                    provider_cost_conflict=True,
+                    provider_generation_id=ev.generation_id,
+                )
+                await conn.execute(
+                    "UPDATE usage_events SET metadata=$3::jsonb WHERE organization_id=$1 AND id=$2",
+                    org_uuid, attempt_uuid,
+                    json.dumps(metadata, sort_keys=True, separators=(",", ":"), allow_nan=False),
+                )
+                await conn.execute(
+                    """UPDATE provider_attempt_runtime
+                          SET dispatch_state='uncertain', generation_id=COALESCE(generation_id,$3),
+                              updated_at=now()
+                        WHERE organization_id=$1 AND attempt_id=$2""",
+                    org_uuid, attempt_uuid, ev.generation_id,
+                )
+                await conn.execute(
+                    "UPDATE organizations SET ai_accounting_blocked=TRUE WHERE id=$1",
+                    org_uuid,
+                )
+                return {
+                    "status": "cost_conflict",
+                    "provider_cost_usd": ev.provider_cost_usd,
+                    "reserved_cost_usd": route["reserved_cost_usd"],
+                }
+            except ProviderReconciliationUnavailable:
+                return {"status": "rejected", "reason": "receipt_unverified"}
+
+            if already_done and existing_reconciled is not None:
+                prev = (json.loads(existing_reconciled["details"])
+                        if isinstance(existing_reconciled["details"], str)
+                        else dict(existing_reconciled["details"]))
+                if (prev.get("generation_id") == evidence.generation_id
+                        and prev.get("provider_cost_usd") == evidence.provider_cost_usd):
+                    return {
+                        "status": "already_reconciled",
+                        "provider_cost_usd": evidence.provider_cost_usd,
+                    }
+                return {"status": "rejected", "reason": "duplicate_receipt_mismatch"}
+
+            cost_usd = parse_stored_provider_usd(evidence.provider_cost_usd)
+            if not commercial_openrouter_usage_within_budget(
+                route, cost_usd, evidence.prompt_tokens, evidence.completion_tokens,
+            ):
+                return {"status": "rejected", "reason": "usage_outside_budget"}
+
+            worker_id = runtime["worker_id"] or uuid.uuid4()
+            lease_epoch = int(runtime["lease_epoch"])
+            await conn.execute(
+                """UPDATE provider_attempt_runtime
+                      SET dispatch_state='verified',
+                          generation_id=COALESCE(generation_id,$3),
+                          provider_request_id=COALESCE(provider_request_id,$4),
+                          updated_at=now()
+                    WHERE organization_id=$1 AND attempt_id=$2""",
+                org_uuid, attempt_uuid, evidence.generation_id, evidence.request_id,
+            )
+            metadata.update(
+                accounting_status="recorded",
+                dispatch_state="verified",
+                cost_status="verified",
+                actual_model=evidence.actual_model,
+                prompt_tokens=evidence.prompt_tokens,
+                completion_tokens=evidence.completion_tokens,
+                total_tokens=evidence.total_tokens,
+                reasoning_tokens=evidence.reasoning_tokens,
+                provider_cost_usd=evidence.provider_cost_usd,
+                provider_cost_conflict=False,
+                provider_generation_id=evidence.generation_id,
+                provider_request_id=evidence.request_id or metadata.get("provider_request_id"),
+            )
+            if evidence.latency_ms is not None and metadata.get("latency_ms") is None:
+                metadata["latency_ms"] = evidence.latency_ms
+            if metadata.get("outcome") in {"in_flight", "invalid_usage", "deadline_exceeded", "transport_error"}:
+                metadata["outcome"] = "reconciled"
+            await conn.execute(
+                "UPDATE usage_events SET metadata=$3::jsonb WHERE organization_id=$1 AND id=$2",
+                org_uuid, attempt_uuid,
+                json.dumps(metadata, sort_keys=True, separators=(",", ":"), allow_nan=False),
+            )
+            details = {
+                "generation_id": evidence.generation_id,
+                "provider_request_id": evidence.request_id,
+                "model": evidence.actual_model,
+                "upstream": route["upstream"],
+                "provider_name": route["provider_name"],
+                "gateway": route["gateway"],
+                "prompt_tokens": evidence.prompt_tokens,
+                "completion_tokens": evidence.completion_tokens,
+                "total_tokens": evidence.total_tokens,
+                "native_tokens_reasoning": evidence.reasoning_tokens,
+                "latency_ms": evidence.latency_ms,
+                "provider_cost_usd": evidence.provider_cost_usd,
+                "reserved_cost_usd": route["reserved_cost_usd"],
+                "cost_currency": "USD",
+                "finish_reason": evidence.finish_reason,
+                "provider_created_at": evidence.created_at.isoformat(),
+                "lease_epoch": lease_epoch,
+            }
+            await self._append_provider_attempt_evidence(
+                conn, org_uuid, attempt_uuid, worker_id, lease_epoch,
+                "openrouter_generation_verified", details,
+            )
+            await self._append_provider_attempt_evidence(
+                conn, org_uuid, attempt_uuid, worker_id, lease_epoch,
+                "attempt_reconciled", {"source": "openrouter_generation_api"},
+            )
+            await self._refresh_provider_accounting_block(conn, org_uuid)
+            return {
+                "status": "reconciled",
+                "provider_cost_usd": evidence.provider_cost_usd,
+                "reserved_cost_usd": route["reserved_cost_usd"],
+            }
+
     @system_scope("risoluzione tenant da stripe_customer_id platform-unique")
     async def get_organization_by_stripe_customer(
         self, stripe_customer_id: str

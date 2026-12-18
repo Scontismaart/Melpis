@@ -58,6 +58,15 @@ SELECT CASE WHEN COALESCE(sum(billed),0)+$3::numeric <= $4::numeric
    AND NOT EXISTS (SELECT 1 FROM dispatch WHERE attempt_id=$2)
    AND NOT EXISTS (SELECT 1 FROM charges WHERE held IS NULL OR held<=0
                      OR held='NaN'::numeric OR amount>held)
+   AND NOT EXISTS (
+       SELECT 1 FROM public.provider_attempt_evidence c
+         JOIN dispatch d2
+           ON d2.attempt_id=c.attempt_id
+          AND d2.organization_id IS NOT DISTINCT FROM c.organization_id
+        WHERE c.event_type IN ('provider_failure_uncertain','openrouter_generation_verified')
+          AND c.details ? 'provider_cost_usd'
+          AND (c.details->>'provider_cost_usd')::numeric > d2.held
+   )
 THEN to_char(statement_timestamp() AT TIME ZONE 'UTC','YYYY-MM') END
 FROM charges
 """
@@ -74,7 +83,13 @@ async def reserve_dispatch(conn, organization_id: UUID, attempt_id: UUID, route:
         raise SpendDenied()
     try:
         cap = parse_stored_provider_usd(os.environ["MELPIS_AI_GLOBAL_USD"])
-        tenant = parse_stored_provider_usd(os.environ["MELPIS_AI_TENANT_USD_" + organization_id.hex.upper()])
+        tenant_key = "MELPIS_AI_TENANT_USD_" + organization_id.hex.upper()
+        tenant_raw = os.environ.get(tenant_key)
+        if tenant_raw is None:
+            tenant_raw = os.environ.get("MELPIS_AI_DEFAULT_TENANT_USD")
+        if tenant_raw is None:
+            raise SpendDenied()
+        tenant = parse_stored_provider_usd(tenant_raw)
         hold = parse_stored_provider_usd(route["max_cost_usd"])
         estimated = parse_stored_provider_usd(route["reserved_cost_usd"])
         if not 0 < estimated <= hold <= min(cap, tenant):

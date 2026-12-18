@@ -174,8 +174,8 @@ ALLOWLISTED_SQL_FINGERPRINTS: dict[tuple[str, str], str] = {
         "parent-derived delivery deletion: exact message FK join and both messages/conversations organization_id=$1, optional subject=$2; cross-tenant regression required",
     (
         "src/core/provider_budget.py::reserve_dispatch",
-        "453bde5d9261d9bd980e61d2f31aa636c43a931f1ed29e4d8a6971845118e632",
-    ): "atomic global and per-tenant (FILTER WHERE organization_id=$1) USD spend budget gate over A03 evidence; returns only current UTC YYYY-MM string or NULL with zero foreign tenant IDs, payloads, or mutations",
+        "f05970f7c17fc6623492810063ad9c8f133734296f7c591e26f257f261c30839",
+    ): "atomic global and per-tenant (FILTER WHERE organization_id=$1) USD spend budget gate over A03 evidence including over-reserve cost conflicts; returns only current UTC YYYY-MM string or NULL with zero foreign tenant IDs, payloads, or mutations",
 }
 
 # system_scope is an annotation, not proof that a query is safe. Only these

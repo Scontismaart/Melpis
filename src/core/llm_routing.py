@@ -69,6 +69,10 @@ def _split_models(raw: str) -> tuple[str, ...]:
 
 
 def get_route_fallback_models(primary_model: str) -> list[str]:
+    from src.core.commercial_ai_profile import commercial_profile_enabled
+
+    if commercial_profile_enabled():
+        return []
     # A newly configured provider must never silently fall back to Groq (or a
     # differently billed account). Legacy deployments keep their old chain.
     configured = os.getenv("AI_MODEL", "").strip()
@@ -96,6 +100,16 @@ def _budget_is_low(ratio: float | None) -> bool:
 
 
 def route_llm(request: LLMRouteRequest) -> LLMRoute:
+    from src.core.commercial_ai_profile import commercial_profile_enabled, load_commercial_openrouter_config
+
+    if commercial_profile_enabled():
+        cfg = load_commercial_openrouter_config()
+        return LLMRoute(
+            model=cfg.prefixed_model,
+            tier="premium",
+            reason="commercial_bounded",
+            fallback_models=(),
+        )
     configured = os.getenv("AI_MODEL", "").strip()
     if configured:
         cheap_model = _env_model("AI_MODEL_CHEAP", configured)
