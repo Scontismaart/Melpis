@@ -116,11 +116,22 @@ def _trim_a_confine_frase(testo: str, max_chars: int) -> str:
     return testo[:max_chars].rstrip() + "…"
 
 
+def guardrails_v2_enabled() -> bool:
+    return os.getenv("MELPIS_AI_REL_GUARDRAILS_V2", "false").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def guardrail_scope(organization_id: object) -> dict[str, str]:
+    """Keep the original call signature for legacy validator adapters."""
+    return {"organization_id": str(organization_id)} if organization_id and guardrails_v2_enabled() else {}
+
+
 def valida_risposta(
     risposta: RispostaOutput,
     contesto_chunks: list[dict] | None = None,
     profilo: ProfiloAttivita | None = None,
     max_chars: int | None = None,
+    *,
+    organization_id: str | None = None,
 ) -> EsitoValidazione:
     """Valida l'output del responder contro le regole del task 12.
 
@@ -130,6 +141,32 @@ def valida_risposta(
     """
     chunks = contesto_chunks or []
     testo = (risposta.risposta or "").strip()
+
+    if guardrails_v2_enabled():
+        from src.core.ai_reliability.fact_contract import extract_verified_facts_from_chunks
+        from src.core.ai_reliability.guardrails_v2 import validate_response_v2, extract_money_amounts_v2
+
+        scoped = [c for c in chunks if organization_id and str(c.get("organization_id") or "") == organization_id]
+        facts = extract_verified_facts_from_chunks(organization_id, scoped) if organization_id else []
+        limit = max_chars if max_chars is not None else int(os.getenv("GUARDRAIL_MAX_REPLY_CHARS", str(DEFAULT_MAX_REPLY_CHARS)))
+        lang = getattr(profilo, "lingua_default", "it") if profilo is not None else "it"
+        res_v2 = validate_response_v2(
+            testo,
+            evidence_chunks=scoped,
+            verified_facts=facts,
+            profilo=profilo,
+            language=lang,
+            max_chars=limit,
+        )
+        # Only a scoped, typed tariff can authorize a monetary assertion in the worker.
+        # An amount merely present in unstructured profile text is insufficient.
+        if res_v2.action != "block" and extract_money_amounts_v2(res_v2.text, include_bare=True):
+            from src.core.ai_reliability.guardrails_v2 import prices_bound_to_facts, _FALLBACK_LOCALIZED
+            if not prices_bound_to_facts(res_v2.text, facts):
+                return EsitoValidazione("block", _FALLBACK_LOCALIZED.get(lang, FALLBACK_STAFF_TEXT),
+                                       "unbound_price", ("unbound_price",))
+        motivo = res_v2.violations[0] if res_v2.violations else ""
+        return EsitoValidazione(res_v2.action, res_v2.text, motivo, res_v2.violations)
 
     if not testo:
         return EsitoValidazione("block", FALLBACK_STAFF_TEXT, "risposta_vuota",
@@ -187,7 +224,7 @@ def applica_guardrail(risposta: RispostaOutput, esito: EsitoValidazione) -> Risp
     if esito.azione == "trim":
         return risposta.model_copy(update={"risposta": esito.testo})
     guarded = risposta.model_copy(update={
-        "risposta": FALLBACK_STAFF_TEXT,
+        "risposta": esito.testo or FALLBACK_STAFF_TEXT,
         "richiede_umano": True,
         "motivo": f"guardrail_{esito.motivo}",
         "prenotazione": None,

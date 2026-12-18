@@ -37,7 +37,7 @@ services:
     image: ${MELPIS_WEB_IMAGE_REF:?set MELPIS_WEB_IMAGE_REF to repository@sha256:<64 lowercase hex>}
     # Deliberately not .env.production: the web process receives only the
     # reviewed public legal identity fields that its renderer can use.
-    env_file: [.runtime/legal.env]
+    env_file: ${MELPIS_LEGAL_ENV_FILE:-.runtime/legal.env}
     restart: unless-stopped
     networks: [app_internal]
     read_only: true

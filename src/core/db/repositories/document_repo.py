@@ -121,7 +121,7 @@ class DocumentRepository(DocumentPublication, TenantScopedRepository):
                 result["metadata"] = json.loads(result["metadata"])
             return result
 
-    async def search_similar(self, organization_id, embedding, k=5, only_active=True):
+    async def search_similar(self, organization_id, embedding, k=5, only_active=True, *, exact_codes=()):
         """Ricerca semantica vettoriale su document_chunks. Implementazione canonica unificata."""
         from src.core.documenti.access import rag_access
         if type(k) is not int or not 1 <= k <= 20:
@@ -130,8 +130,24 @@ class DocumentRepository(DocumentPublication, TenantScopedRepository):
             return []
         async with self.pool.acquire() as conn:
             vec_str = self._vec_str(embedding)
-            sql = """
-                SELECT dc.id, dc.content, dc.metadata, dc.chunk_index,
+            if exact_codes:
+                import re
+                if isinstance(exact_codes, (str, bytes)):
+                    raise ValueError("invalid_code_filter")
+                codes_tuple = tuple(exact_codes)
+                if len(codes_tuple) > 8 or any(
+                    not isinstance(c, str)
+                    or not re.fullmatch(r"[a-zA-Z0-9]{1,8}(?:-[a-zA-Z0-9]{1,6})?", c)
+                    for c in codes_tuple
+                ):
+                    raise ValueError("invalid_code_filter")
+                # Only allowlisted identifiers enter this bound expression. Include
+                # all matching revisions up to the caller's ambiguity limit.
+                pattern = "(^|[^[:alnum:]_-])(" + "|".join(codes_tuple) + ")([^[:alnum:]_-]|$)"
+                # Ordering by source identity avoids ANN post-filter loss for exact codes.
+                rows = await conn.fetch("""
+                SELECT dc.id, dc.organization_id, dc.content, dc.metadata, dc.chunk_index,
+                       COALESCE(d.metadata->>'ocr_pages','0') <> '0' AS contains_scan,
                        dc.document_id, d.nome as document_name, d.tipo, d.stato, d.is_active, d.revision,
                        dc.embedding <=> $2::vector AS distance
                 FROM document_chunks dc
@@ -140,14 +156,31 @@ class DocumentRepository(DocumentPublication, TenantScopedRepository):
                 WHERE dc.organization_id = $1
                   AND d.index_verified = TRUE AND d.stato = 'indicizzata'
                   AND d.is_active = TRUE
-                ORDER BY dc.embedding <=> $2::vector
-                LIMIT $3
-            """
-            rows = await conn.fetch(sql, organization_id, vec_str, k)
+                  AND dc.content ~* $4
+                ORDER BY dc.document_id, dc.chunk_index LIMIT $3
+                """, organization_id, vec_str, k, pattern)
+            else:
+                rows = await conn.fetch("""
+                    SELECT dc.id, dc.organization_id, dc.content, dc.metadata, dc.chunk_index,
+                           COALESCE(d.metadata->>'ocr_pages','0') <> '0' AS contains_scan,
+                           dc.document_id, d.nome as document_name, d.tipo, d.stato, d.is_active, d.revision,
+                           dc.embedding <=> $2::vector AS distance
+                    FROM document_chunks dc
+                    JOIN documents d ON d.id = dc.document_id
+                                  AND d.organization_id = $1
+                    WHERE dc.organization_id = $1
+                      AND d.index_verified = TRUE AND d.stato = 'indicizzata'
+                      AND d.is_active = TRUE
+                    ORDER BY dc.embedding <=> $2::vector LIMIT $3
+                """, organization_id, vec_str, k)
             results = [dict(r) for r in rows]
             for r in results:
                 if isinstance(r.get("metadata"), str):
                     r["metadata"] = json.loads(r["metadata"])
+                if r.pop("contains_scan", False):
+                    # Historical documents have no trusted per-page provenance.
+                    meta = r.get("metadata") or {}
+                    r["metadata"] = {**meta, "ocr_review_required": meta.get("ocr_review_required") is not False}
             return results
 
     async def list_documents(self, organization_id):
@@ -233,6 +266,15 @@ class DocumentRepository(DocumentPublication, TenantScopedRepository):
             for r in results:
                 if isinstance(r.get("metadata"), str):
                     r["metadata"] = json.loads(r["metadata"])
+                meta = r.get("metadata") if isinstance(r.get("metadata"), dict) else {}
+                ocr_pages = meta.get("ocr_pages")
+                needs_ocr_review = (
+                    (type(ocr_pages) is int and ocr_pages > 0)
+                    or meta.get("ocr_review_required") is True
+                )
+                r["ocr_pages"] = ocr_pages if type(ocr_pages) is int and ocr_pages >= 0 else 0
+                r["ocr_review_required"] = needs_ocr_review
+                r["ocr_review_reason"] = "scanned_ocr_unverified" if needs_ocr_review else None
                 if r.get("errore"):
                     r["errore"] = "indexing_failed"
             return results

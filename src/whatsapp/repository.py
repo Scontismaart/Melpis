@@ -276,8 +276,8 @@ class Repository(TenantScopedRepository):
             organization_id, name, language, status, rejected_reason=rejected_reason
         )
 
-    async def search_similar(self, organization_id: str, embedding: list, k: int = 3) -> list[dict]:
-        return await self._doc_repo.search_similar(organization_id, embedding, k=k)
+    async def search_similar(self, organization_id: str, embedding: list, k: int = 3, *, exact_codes=()) -> list[dict]:
+        return await self._doc_repo.search_similar(organization_id, embedding, k=k, exact_codes=exact_codes)
 
     @staticmethod
     def _vec_str(embedding: list) -> str:

@@ -1355,3 +1355,110 @@ test("web source with script scheme renders without a clickable link", async (t)
   assert.equal(h.document.querySelector("#kb-web-list a"), null);
   assert.match(h.document.getElementById("kb-web-list").textContent, /javascript:alert/);
 });
+
+test("OCR review banner and document card show problematic doc, reason, usable sources, and clear on replacement/exit", async (t) => {
+  let replaced = false;
+  const scannedDoc = () => ({
+    id: "doc-scan-1",
+    tipo: "documento",
+    nome: "Listino Scansionato <img src=x onerror=alert(1)>",
+    stato: "indicizzata",
+    index_verified: true,
+    num_chunks: 4,
+    is_active: true,
+    file_bytes: 120000,
+    ocr_pages: replaced ? 0 : 2,
+    ocr_review_required: !replaced,
+    ocr_review_reason: replaced ? null : "ocr_extraction_requires_review",
+  });
+  const verifiedDoc = {
+    id: "doc-native-1",
+    tipo: "documento",
+    nome: "Listino Verificato.pdf",
+    stato: "indicizzata",
+    index_verified: true,
+    num_chunks: 6,
+    is_active: true,
+    file_bytes: 60000,
+    ocr_pages: 0,
+    ocr_review_required: false,
+    ocr_review_reason: null,
+  };
+  const h = fixture(async (url) => {
+    if (url.endsWith("/summary")) {
+      return response(200, {
+        ...emptySummary,
+        documenti: {
+          totale: 2,
+          attivi: 2,
+          da_verificare: replaced ? 0 : 1,
+        },
+        ocr_review_documents: replaced ? [] : [{
+          id: "doc-scan-1",
+          nome: "Listino Scansionato <img src=x onerror=alert(1)>",
+          ocr_pages: 2,
+          ocr_review_reason: "ocr_extraction_requires_review",
+        }],
+      });
+    }
+    if (url.endsWith("/limiti")) return response(200, availableLimits());
+    if (url.endsWith("/elenco")) return response(200, { documenti: [scannedDoc(), verifiedDoc] });
+    return response(200, { documenti: [] });
+  });
+  t.after(() => h.dom.window.close());
+
+  h.document.querySelector('[data-kb-tab="documenti"]').click();
+  await settle();
+  await h.module.aggiornaConoscenzaCompleta();
+
+  const banner = h.document.getElementById("kb-ocr-review-banner");
+  assert.ok(banner, "kb-ocr-review-banner must exist in composed dashboard HTML");
+  assert.equal(banner.hidden, false);
+  assert.equal(banner.querySelector("img"), null, "hostile doc name must remain inert text");
+  assert.match(banner.textContent, /Listino Scansionato/);
+  assert.match(banner.textContent, /OCR|scansione|verificate|controllato/i);
+
+  const cards = h.document.querySelectorAll("#doc-library .doc-card, #doc-library .kb-item-card");
+  assert.equal(cards.length, 2);
+  assert.match(cards[0].textContent, /Listino Scansionato/);
+  assert.match(cards[0].textContent, /OCR|verifica|controllato/i);
+  assert.match(cards[1].textContent, /Listino Verificato\.pdf/);
+
+  // Replacement with verified controlled text clears the warning
+  replaced = true;
+  await h.module.aggiornaConoscenzaCompleta();
+  assert.equal(banner.hidden, true);
+
+  // Re-show and verify tenant switch / invalidate clears banner immediately (no tenant leak)
+  replaced = false;
+  await h.module.aggiornaConoscenzaCompleta();
+  assert.equal(banner.hidden, false);
+  h.context.selectedOrganizationId = "org-2";
+  h.module.onEnter();
+  assert.equal(banner.hidden, true);
+  h.module.invalidate();
+  assert.equal(banner.hidden, true);
+});
+
+test("OCR review localization keys exist and render cleanly across all 5 languages", () => {
+  const locales = ["it", "en", "fr", "de", "es"];
+  const requiredKeys = [
+    "ocr_review_stat",
+    "ocr_review_banner_title",
+    "ocr_review_banner_note",
+    "ocr_review_banner_item",
+    "ocr_review_badge",
+    "ocr_review_card_notice",
+    "ocr_review_availability",
+  ];
+  for (const lang of locales) {
+    const filePath = path.join(root, "locales", lang, "dashboard.json");
+    const data = JSON.parse(fs.readFileSync(filePath, "utf8"));
+    const runtime = data.knowledge?.runtime || {};
+    for (const key of requiredKeys) {
+      const val = runtime[key];
+      assert.equal(typeof val, "string", `${lang}: missing knowledge.runtime.${key}`);
+      assert.ok(val.trim().length >= 8, `${lang}: empty or trivial knowledge.runtime.${key}`);
+    }
+  }
+});

@@ -4,7 +4,7 @@ from pathlib import Path
 import zipfile
 import xml.etree.ElementTree as ET
 
-from src.core.documenti import limits
+from src.core.documenti import limits, page_layout
 
 
 class ExtractionRejected(ValueError):
@@ -69,7 +69,7 @@ def extract_document(content, name, content_type=""):
             if image.width * image.height > limits.OCR_PIXELS:
                 _reject("ocr_pixel_limit")
             text = _ocr(image.convert("RGB"))
-            return _result([text], 1)
+            return _result([text], 1, [1])
         else:
             _reject("unsupported_format")
         return _result([text], 0)
@@ -79,14 +79,15 @@ def extract_document(content, name, content_type=""):
         _reject("invalid_document")
 
 
-def _result(pages, ocr_pages):
+def _result(pages, ocr_pages, scanned=None):
     texts = [_bounded_text(page) for page in pages]
     if sum(map(len, texts)) > limits.TEXT_CHARACTERS:
         _reject("text_limit")
     if not any(texts):
         _reject("no_text")
     return {"text": "\n\n".join(texts), "page_texts": texts,
-            "pages": len(texts), "ocr_pages": ocr_pages}
+            "pages": len(texts), "ocr_pages": ocr_pages,
+            **({"scanned_pages": scanned} if scanned and page_layout.enabled() else {})}
 
 
 def _pdf(content):
@@ -97,6 +98,7 @@ def _pdf(content):
     count = len(reader.pages)
     if not 1 <= count <= limits.PDF_PAGES:
         _reject("page_limit")
+    scanned = []
     pages, ocr_pages, rendered = [], 0, None
     try:
         for number, page in enumerate(reader.pages):
@@ -109,7 +111,7 @@ def _pdf(content):
             # A PDF page may contain a selectable footer plus a scanned menu.
             # Any raster evidence must be read as well; a small text layer must
             # never cause the rest of the page to be silently discarded.
-            if not text or has_xobjects:
+            if not text or has_xobjects or page_layout.enabled():
                 try:
                     import fitz
                 except ImportError:
@@ -119,6 +121,8 @@ def _pdf(content):
                 source = rendered[number]
                 # A truly blank page is not an OCR error. Image-only pages
                 # must be read or rejected, including in mixed text/scan PDFs.
+                if text and page_layout.enabled():
+                    text = page_layout.native_rows(source, text)
                 if source.get_images():
                     if source.rect.width * source.rect.height * 4 > limits.OCR_PIXELS:
                         _reject("ocr_pixel_limit")
@@ -129,7 +133,8 @@ def _pdf(content):
                         _reject("no_text")
                     text = "\n".join(dict.fromkeys(t for t in (text, ocr_text) if t))
                     ocr_pages += 1
-                elif source.get_drawings():
+                    scanned.append(number + 1)
+                elif (not text or has_xobjects) and source.get_drawings():
                     _reject("ocr_required")
             pages.append(_bounded_text(text))
             if sum(map(len, pages)) > limits.TEXT_CHARACTERS:
@@ -137,4 +142,4 @@ def _pdf(content):
     finally:
         if rendered is not None:
             rendered.close()
-    return _result(pages, ocr_pages)
+    return _result(pages, ocr_pages, scanned)

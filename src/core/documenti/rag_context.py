@@ -18,6 +18,7 @@ import asyncio
 import logging
 from dataclasses import dataclass, field
 
+from src.core.ai_reliability.flags import _env_bool
 from src.core.documenti.embeddings import vettorizza
 from src.core.documenti.embeddings import vettorizza as _production_embedding
 from src.core.documenti.access import rag_access
@@ -72,7 +73,44 @@ async def recupera_contesto_documenti(
                     from src.core.documenti.isolated import embed_local
                     q_emb = (await embed_local([testo], tipo="query", timeout=timeout,
                                                organization_id=str(organization_id)))[0]
-            risultati = await repo.search_similar(organization_id, q_emb, k)
+            v2_runtime = _env_bool("MELPIS_AI_REL_RUNTIME_V2")
+            if v2_runtime:
+                from src.core.ai_reliability.hybrid_retrieval import _code_matches_chunk, extract_explicit_codes
+                codes = extract_explicit_codes(testo)
+            else:
+                codes = []
+            if codes:
+                # Do not silently drop a second tariff or substitute a nearby code.
+                risultati = await documents.search_similar(organization_id, q_emb, 9, exact_codes=codes)
+                if len(risultati) > 8 or not risultati:
+                    return ContestoDocumenti(reason="unresolved_code")
+                # Every explicitly requested code must match at least one returned chunk.
+                if any(
+                    not any(_code_matches_chunk(code, str(row.get("content") or "")) for row in risultati)
+                    for code in codes
+                ):
+                    return ContestoDocumenti(reason="unresolved_code")
+            else:
+                risultati = await repo.search_similar(organization_id, q_emb, k)
+            if v2_runtime and risultati:
+                # Always fail closed on any cross-tenant row.
+                if any(str(row.get("organization_id") or "") != str(organization_id) for row in risultati):
+                    return ContestoDocumenti(reason="source_review_required")
+                # Drop unverified OCR chunks when independent verified sources exist,
+                # so one uncertain scan cannot poison unrelated verified records.
+                verified_rows = [
+                    row for row in risultati
+                    if (row.get("metadata") or {}).get("ocr_review_required", False) is False
+                ]
+                if len(verified_rows) != len(risultati):
+                    if not verified_rows:
+                        return ContestoDocumenti(reason="source_review_required")
+                    if codes and any(
+                        not any(_code_matches_chunk(code, str(row.get("content") or "")) for row in verified_rows)
+                        for code in codes
+                    ):
+                        return ContestoDocumenti(reason="source_review_required")
+                    risultati = verified_rows
             if await documents.knowledge_version(organization_id) != epoch:
                 return ContestoDocumenti(reason="knowledge_changed")
     except Exception as e:

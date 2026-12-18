@@ -433,7 +433,14 @@
       "file_limit_unknown": "Das technische Dateilimit ist nicht verfügbar. Bitte später erneut versuchen.",
       "file_quota_breakdown": "Bekannte Originaldaten: {{committed}} MB verbucht, {{reserved}} MB reserviert",
       "file_quota_remaining": "Verbleibend: {{remaining}} MB",
-      "file_quota_per_file": "Kommerzielles Limit pro Datei: {{perFile}} MB"
+      "file_quota_per_file": "Kommerzielles Limit pro Datei: {{perFile}} MB",
+      "ocr_review_stat": "{{count}} zur OCR-Prüfung",
+      "ocr_review_badge": "Prüfung erforderlich (OCR)",
+      "ocr_review_availability": "In OCR-Prüfung (für automatische Antworten gesperrt)",
+      "ocr_review_banner_title": "Gescannte Dokumente in OCR-Prüfung",
+      "ocr_review_banner_item": "{{name}} — OCR-Scan erkannt ({{pages}} Seiten): prüfen oder durch geprüften Text ersetzen.",
+      "ocr_review_banner_note": "Automatische OCR-Scans sind nicht für automatische Antworten zu Preisen oder Bedingungen freigegeben. Andere geprüfte Quellen (Stammdaten, FAQ, Textdokumente und Webseiten) bleiben nutzbar. Ersetzen Sie die Datei über „Dokument ersetzen“ durch ein Text-PDF oder geprüften Text.",
+      "ocr_review_card_notice": "{{pages}} gescannte Seiten erkannt: Automatisches OCR darf keine Preise oder Geschäftsbedingungen freigeben. Andere geprüfte Quellen bleiben nutzbar. Prüfen Sie die Angaben und laden Sie über „Dokument ersetzen“ eine geprüfte Textdatei hoch."
     }
   },
   "modals": {

@@ -58,15 +58,23 @@ async def rispondi(
     quota_operation=None,
     quota_ticket=None,
 ) -> dict:
+    from src.core.ai_reliability.runtime import prepare, runtime_enabled
     from src.core.billing.suspension import AIGenerationBlocked
     from src.core.documenti.rag_context import recupera_contesto_documenti, require_current_context
     from src.core.documenti.sources import authorized_sources
+    from src.core.guardrails.validator import guardrails_v2_enabled, guardrail_scope, valida_risposta
     # Use the same bounded, entitled retrieval as inbound/simulator. The
     # provider cannot supply or authorize its own source identities.
+    v2_runtime = runtime_enabled()
+    if v2_runtime and not guardrails_v2_enabled():
+        return {
+            "risposta": "La verifica di sicurezza V2 non è attiva: impossibile rispondere dai documenti.",
+            "fonti": [],
+        }
     context = await recupera_contesto_documenti(organization_id, domanda, repo, k=k)
     risultati = context.chunks
 
-    if not risultati:
+    if not risultati or (v2_runtime and context.reason != "verified"):
         return {
             "risposta": "Non ho trovato documenti o fonti rilevanti nella knowledge base per rispondere alla domanda.",
             "fonti": [],
@@ -119,6 +127,16 @@ async def rispondi(
                        organization_id, type(e).__name__)
 
     strategy = get_vertical_strategy(verticale, organization_id=str(organization_id))
+    evidence_qa = None
+    if v2_runtime:
+        evidence_qa = await prepare(context, repo, organization_id, domanda)
+        if evidence_qa is None:
+            return {
+                "risposta": "Non dispongo di prove verificate sufficienti per rispondere in sicurezza.",
+                "fonti": [],
+            }
+        if evidence_qa.clarification_text:
+            return {"risposta": evidence_qa.clarification_text, "fonti": fonti}
 
     prompt = _build_document_qa_prompt(
         nome_attivita=nome_attivita,
@@ -149,6 +167,8 @@ async def rispondi(
             )
         )
         await require_current_context(context, repo, organization_id)
+        if v2_runtime and not await evidence_qa.current(repo, repo, organization_id):
+            return {"risposta": "Le fonti sono cambiate durante la richiesta. Riprova.", "fonti": []}
         risposta_raw = None
         llm = crea_llm(
             model=route.model, temperature=0.15,
@@ -178,6 +198,24 @@ async def rispondi(
         return {"risposta": "Le fonti sono cambiate durante la richiesta. Riprova.", "fonti": []}
     if not await authorized_sources(repo, organization_id, fonti):
         return {"risposta": "Le fonti sono cambiate durante la richiesta. Riprova.", "fonti": []}
+    if v2_runtime:
+        if not guardrails_v2_enabled() or not await evidence_qa.current(repo, repo, organization_id):
+            return {"risposta": "La verifica di sicurezza V2 non è attiva o le fonti sono cambiate: riprova.", "fonti": []}
+        from src.core.receptionist.conversation_orchestrator import profile_from_raw
+        from src.models.schemas import RispostaOutput
+        profilo_v2 = profile_from_raw(raw_bp, fallback_name=nome_attivita)
+        esito_qa = valida_risposta(
+            RispostaOutput(risposta=risposta, richiede_umano=False, motivo="", categoria="faq"),
+            risultati_ordinati,
+            profilo_v2,
+            **guardrail_scope(organization_id),
+        )
+        if esito_qa.azione == "block":
+            return {"risposta": esito_qa.testo, "fonti": []}
+        esito_qa = evidence_qa.validate(esito_qa)
+        if esito_qa.azione == "block":
+            return {"risposta": esito_qa.testo, "fonti": []}
+        risposta = esito_qa.testo
     output = {"risposta": risposta, "fonti": fonti}
     if (provider_completed and quota_operation is not None
             and quota_ticket is not None):

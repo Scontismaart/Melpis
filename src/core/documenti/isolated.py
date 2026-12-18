@@ -14,6 +14,38 @@ class LocalProcessingUnavailable(RuntimeError):
     pass
 
 
+_SAFE_CHILD_ENV_KEYS = frozenset({
+    "PATH", "PATHEXT", "SYSTEMROOT", "WINDIR", "COMSPEC",
+    "TEMP", "TMP", "TMPDIR", "HOME", "USERPROFILE", "LOCALAPPDATA", "APPDATA",
+    "PYTHONPATH", "PYTHONHOME", "PYTHONUTF8", "PYTHONIOENCODING", "LANG", "LC_ALL",
+    "MELPIS_EMBEDDING_MODEL_DIR", "MELPIS_EMBEDDING_CACHE_DIR",
+})
+
+
+def _build_child_env(mode: str) -> dict[str, str]:
+    base_overrides = {
+        "HF_HUB_OFFLINE": "1",
+        "TRANSFORMERS_OFFLINE": "1",
+        "OMP_NUM_THREADS": "2",
+        "MKL_NUM_THREADS": "2",
+        "OPENBLAS_NUM_THREADS": "2",
+    }
+    if (os.getenv("MELPIS_AI_REL_STRIP_EXTRACT_ENV", "false").strip().lower() in {"1", "true", "yes", "on"}
+            or os.getenv("MELPIS_AI_REL_RUNTIME_V2", "false").strip().lower() in {"1", "true", "yes", "on"}):
+        # Strict allowlist: never expose DB, Stripe, Meta, OpenRouter, or encryption secrets to C/C++ parsers.
+        safe_env = {
+            k: v
+            for k, v in os.environ.items()
+            if k.upper() in _SAFE_CHILD_ENV_KEYS or k.upper() in {
+                "MELPIS_AI_REL_OCR_LAYOUT", "MELPIS_AI_REL_ADAPTIVE_CHUNKING",
+                "MELPIS_AI_REL_STRIP_EXTRACT_ENV", "LD_LIBRARY_PATH", "HF_HOME",
+            }
+        }
+        safe_env.update(base_overrides)
+        return safe_env
+    return {**os.environ, **base_overrides}
+
+
 class LocalWorker:
     def __init__(self, mode):
         self.mode = mode
@@ -41,8 +73,7 @@ class LocalWorker:
 
     async def _start(self):
         try:
-            env = {**os.environ, "HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1",
-                   "OMP_NUM_THREADS": "2", "MKL_NUM_THREADS": "2", "OPENBLAS_NUM_THREADS": "2"}
+            env = _build_child_env(self.mode)
             self.process = await asyncio.create_subprocess_exec(
                 sys.executable, "-m", "src.core.documenti.local_worker", self.mode,
                 cwd=str(Path(__file__).resolve().parents[3]), env=env,

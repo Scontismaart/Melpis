@@ -16,9 +16,11 @@ from src.core.bookings.service import SlotPienoError
 from src.core.ai_safety import BOOKING_RECEIVED_REPLY, apply_booking_result, booking_failed, replay_requires_intervention, validate_ai_input
 from src.core.crew_runner import genera_risposta_async
 from src.core.documenti.rag_context import recupera_contesto_documenti
+from src.core.ai_reliability.runtime import prepare, runtime_enabled
+from src.core.guardrails.validator import FALLBACK_STAFF_TEXT
 from src.core.guardrails import faq_cache
 from src.core.guardrails.intent_classifier import classifica_intent, modello_intent
-from src.core.guardrails.validator import applica_guardrail, valida_risposta
+from src.core.guardrails.validator import applica_guardrail, guardrail_scope, guardrails_v2_enabled, valida_risposta
 from src.core.provider_accounting import ProviderAccountingContext
 from src.core.verticals import get_vertical_strategy
 from pydantic import ValidationError
@@ -112,6 +114,13 @@ class LegacyInboundPipeline:
     ) -> LegacyExecutionResult:
         validate_ai_input(text)
         result = LegacyExecutionResult()
+        runtime = runtime_enabled()
+
+        def handoff():
+            return LegacyExecutionResult(response_text=FALLBACK_STAFF_TEXT, richiede_umano=True,
+                                         motivo="evidence_unavailable", quota_exempt=True,
+                                         intent_result=result.intent_result)
+
 
         messaggio = MessaggioInput(
             testo=text,
@@ -143,7 +152,7 @@ class LegacyInboundPipeline:
         q_emb = None
         faq_cache_mod = _get_proc_symbol("faq_cache", faq_cache)
         from src.core.documenti.access import rag_access
-        if faq_cache_mod.cache_enabled() and intent_result.intent == "faq" and await rag_access(self.repo, org_id):
+        if not runtime and faq_cache_mod.cache_enabled() and intent_result.intent == "faq" and await rag_access(self.repo, org_id):
             try:
                 cache_epoch = await self.repo.doc_repo.knowledge_version(org_id)
                 q_emb = await faq_cache_mod.embedding_query(text, organization_id=str(org_id))
@@ -170,8 +179,8 @@ class LegacyInboundPipeline:
                 result.response_text = cached_answer
                 result.richiede_umano = False
                 result.q_emb = q_emb
-                if quota_operation is not None and quota_ticket is not None:
-                    from src.core.billing.quota_reservations import validate_final_response
+                has_quota = quota_operation is not None and quota_ticket is not None
+                if has_quota or guardrails_v2_enabled():
                     from src.models.schemas import RispostaOutput
                     profilo = _profile_from_dict(business_profile_raw)
                     cached_response = RispostaOutput(
@@ -187,6 +196,9 @@ class LegacyInboundPipeline:
                         result.richiede_umano = True
                         result.quota_exempt = True
                         return result
+                    result.response_text = cached_response.risposta
+                if has_quota:
+                    from src.core.billing.quota_reservations import validate_final_response
                     result.quota_final = validate_final_response(
                         quota_operation, quota_ticket,
                         cached_response,
@@ -202,7 +214,7 @@ class LegacyInboundPipeline:
         variante_prompt = assegna_var_fn(str(org_id))
         result.variante_prompt = variante_prompt
 
-        if ai_cached:
+        if ai_cached and not runtime:
             if isinstance(ai_cached, dict):
                 result.response_text = ai_cached.get("text", "")
                 result.richiede_umano = bool(ai_cached.get("richiede_umano", False))
@@ -245,6 +257,22 @@ class LegacyInboundPipeline:
             )
             recupera_doc_fn = _get_proc_symbol("recupera_contesto_documenti", recupera_contesto_documenti)
             contesto = await recupera_doc_fn(str(org_id), text, self.repo, q_emb=q_emb)
+            if runtime:
+                evidence = await prepare(contesto, self.repo, org_id, text)
+                if evidence is None:
+                    return handoff()
+                if evidence.clarification_text:
+                    return LegacyExecutionResult(
+                        handled=True,
+                        response_text=evidence.clarification_text,
+                        richiede_umano=False,
+                        motivo="clarification_required",
+                        quota_exempt=True,
+                        intent_result=result.intent_result,
+                        knowledge_epoch=evidence.context.knowledge_epoch,
+                    )
+                contesto = evidence.context
+                profilo = _profile_from_dict(evidence.profile)
             result.knowledge_epoch = getattr(contesto, "knowledge_epoch", None)
 
             # Recupera cronologia recente per mantenere il contesto multi-turn
@@ -278,7 +306,7 @@ class LegacyInboundPipeline:
 
             # Pre-fetch semaforo: estrae date dal testo e dalla cronologia recente
             contesto_disp = ""
-            if self.booking_service:
+            if not runtime and self.booking_service:
                 try:
                     estrai_date_fn = _get_proc_symbol("estrai_date_da_testo", estrai_date_da_testo)
                     formatta_disp_fn = _get_proc_symbol("formatta_disponibilita", formatta_disponibilita)
@@ -301,7 +329,11 @@ class LegacyInboundPipeline:
 
             genera_risp_fn = _get_proc_symbol("genera_risposta_async", genera_risposta_async)
             from src.core.documenti.rag_context import require_current_context
-            await require_current_context(contesto, self.repo, org_id)
+            if runtime:
+                if not await evidence.current(self.repo, self.repo, org_id):
+                    return handoff()
+            else:
+                await require_current_context(contesto, self.repo, org_id)
             risposta = await genera_risp_fn(
                 messaggio,
                 profilo,
@@ -319,11 +351,17 @@ class LegacyInboundPipeline:
             if "provider_context" in locals():
                 await provider_context.close()
 
-        await require_current_context(contesto, self.repo, org_id)
+        if runtime:
+            if not await evidence.current(self.repo, self.repo, org_id):
+                return handoff()
+        else:
+            await require_current_context(contesto, self.repo, org_id)
 
         valida_fn = _get_proc_symbol("valida_risposta", valida_risposta)
         applica_guard_fn = _get_proc_symbol("applica_guardrail", applica_guardrail)
-        esito = valida_fn(risposta, contesto.chunks, profilo)
+        esito = valida_fn(risposta, contesto.chunks, profilo, **guardrail_scope(org_id))
+        if runtime:
+            esito = evidence.validate(esito)
         result.esito = esito
         if esito.azione != "none":
             risposta = applica_guard_fn(risposta, esito)

@@ -19,6 +19,16 @@
       <div class="kb-conflict-banner" id="kb-conflitti-parziali" role="status" hidden>
         Verifica conflitti parziale: la scansione non ha coperto tutte le fonti. L'assenza di conflitti non è confermata.
       </div>
+      <div class="kb-conflict-banner" id="kb-ocr-review-banner" role="status" hidden>
+        <div class="kb-conflict-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+        </div>
+        <div class="kb-conflict-body">
+          <strong id="kb-ocr-review-title" class="is-80223951ea63" data-i18n="dashboard:knowledge.runtime.ocr_review_banner_title">Documenti scansionati in revisione OCR</strong>
+          <div id="kb-ocr-review-list" class="kb-conflict-details"></div>
+          <div id="kb-ocr-review-note" class="kb-conflict-note" data-i18n="dashboard:knowledge.runtime.ocr_review_banner_note">Le scansioni OCR non sono autorizzate per risposte automatiche su prezzi o condizioni. Le altre fonti verificate (Dati struttura, FAQ, documenti testuali e pagine web) restano utilizzabili. Sostituisci il file con un PDF testuale o testo controllato tramite “Sostituisci documento”.</div>
+        </div>
+      </div>
 
       <!-- Barra di stato aggregata Knowledge Base -->
       <div class="kb-summary-bar" id="kb-summary-bar">

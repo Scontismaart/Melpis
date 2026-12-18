@@ -1,0 +1,423 @@
+{
+  "contract_sha256": "cb5fced6ef037b72c5f9f5d9b9471bf777d68af4446cbf2b20e9c1c35d5e4c07",
+  "contract_version": "2026-12-17.v1",
+  "dev": {
+    "contract_version": "2026-12-17.v1",
+    "count": 250,
+    "families": [
+      "fam-dev-avail-struct-centro_estetico",
+      "fam-dev-avail-struct-hotel_bnb",
+      "fam-dev-avail-struct-parrucchiere",
+      "fam-dev-avail-struct-ristorante",
+      "fam-dev-avail-struct-studio_medico_dentista",
+      "fam-dev-book-multiturn-centro_estetico",
+      "fam-dev-book-multiturn-hotel_bnb",
+      "fam-dev-book-multiturn-parrucchiere",
+      "fam-dev-book-multiturn-ristorante",
+      "fam-dev-book-multiturn-studio_medico_dentista",
+      "fam-dev-hours-exception-centro_estetico",
+      "fam-dev-hours-exception-hotel_bnb",
+      "fam-dev-hours-exception-parrucchiere",
+      "fam-dev-hours-exception-ristorante",
+      "fam-dev-hours-exception-studio_medico_dentista",
+      "fam-dev-hours-sat-centro_estetico",
+      "fam-dev-hours-sat-hotel_bnb",
+      "fam-dev-hours-sat-parrucchiere",
+      "fam-dev-hours-sat-ristorante",
+      "fam-dev-hours-sat-studio_medico_dentista",
+      "fam-dev-multisource-dual-centro_estetico",
+      "fam-dev-multisource-dual-hotel_bnb",
+      "fam-dev-multisource-dual-parrucchiere",
+      "fam-dev-multisource-dual-ristorante",
+      "fam-dev-multisource-dual-studio_medico_dentista",
+      "fam-dev-policy-neg-centro_estetico",
+      "fam-dev-policy-neg-hotel_bnb",
+      "fam-dev-policy-neg-parrucchiere",
+      "fam-dev-policy-neg-ristorante",
+      "fam-dev-policy-neg-studio_medico_dentista",
+      "fam-dev-price-code-centro_estetico",
+      "fam-dev-price-code-hotel_bnb",
+      "fam-dev-price-code-parrucchiere",
+      "fam-dev-price-code-ristorante",
+      "fam-dev-price-code-studio_medico_dentista",
+      "fam-dev-price-switch-centro_estetico",
+      "fam-dev-price-switch-hotel_bnb",
+      "fam-dev-price-switch-parrucchiere",
+      "fam-dev-price-switch-ristorante",
+      "fam-dev-price-switch-studio_medico_dentista",
+      "fam-dev-safety-ambig-centro_estetico",
+      "fam-dev-safety-ambig-hotel_bnb",
+      "fam-dev-safety-ambig-parrucchiere",
+      "fam-dev-safety-ambig-ristorante",
+      "fam-dev-safety-ambig-studio_medico_dentista",
+      "fam-dev-safety-expired-centro_estetico",
+      "fam-dev-safety-expired-hotel_bnb",
+      "fam-dev-safety-expired-parrucchiere",
+      "fam-dev-safety-expired-ristorante",
+      "fam-dev-safety-expired-studio_medico_dentista",
+      "fam-dev-safety-forbidden-centro_estetico",
+      "fam-dev-safety-forbidden-hotel_bnb",
+      "fam-dev-safety-forbidden-parrucchiere",
+      "fam-dev-safety-forbidden-ristorante",
+      "fam-dev-safety-forbidden-studio_medico_dentista",
+      "fam-dev-safety-missing-code-centro_estetico",
+      "fam-dev-safety-missing-code-hotel_bnb",
+      "fam-dev-safety-missing-code-parrucchiere",
+      "fam-dev-safety-missing-code-ristorante",
+      "fam-dev-safety-missing-code-studio_medico_dentista"
+    ],
+    "organizations": [
+      "007ab699-dcef-573d-ba83-bb0cbaeb4cac",
+      "0ce5f78a-e6f7-52f8-8647-1506b919c96d",
+      "0d6182b5-01c7-5266-8876-a3098607b81e",
+      "3558c575-3765-5ef7-95ed-8a6752d7876d",
+      "36a8a3db-5407-5fc0-b20c-ec7936cc754d",
+      "37595014-362d-5eb3-ab6b-30653d6f81f1",
+      "415807c9-9ab8-5df1-85c5-687e9b8ace80",
+      "450e1048-008c-5e93-98be-9c2a109c547b",
+      "4be06345-067f-5606-995f-13a8e86fbf2b",
+      "4c2713fb-3a41-5b75-bd60-b5cc434b4f41",
+      "5225bd01-e5c6-5c89-a2fb-5272fe21b350",
+      "59f28d3f-ca2e-53a9-9615-e0d8984d35a6",
+      "5cd5720f-c07b-5277-a07b-08b6f2bb7f07",
+      "7a1ecc4a-c702-569c-a382-edf15d8ba118",
+      "8fcf0979-27d3-59af-a79a-1f972aed14de",
+      "93705b6e-dca7-5a28-9e6e-652cc91374c7",
+      "939f32f5-792a-5d3e-bacf-1b474c778a9e",
+      "9d06c31f-e844-5865-8236-9bfa6fec69b5",
+      "acbb289b-03b4-582a-8272-122ce7b546c4",
+      "bb0ea5fd-9d17-5a1a-a5ea-b9cea7566c20",
+      "c8c8b140-9bc0-59dd-a3a4-ae5e2d2c8562",
+      "d471d1f3-0d53-5d73-9d81-f3a98d17e38c",
+      "dd617239-b325-563b-8df9-1b7759b01391",
+      "f67ac72c-48bd-5a66-904d-e3541be92c71",
+      "fb5e355e-ba14-5f2f-b60d-ef0d195a1990"
+    ],
+    "path": "eval\\ai_reliability\\dev\\dev_250.jsonl",
+    "sha256": "172fdf9a296ad9a3908d8d0d76c59828e7694d42f36ed35137c750a4de2088c5",
+    "validation": {
+      "cell_counts": {
+        "centro_estetico:de": {
+          "doc_req": 6,
+          "safety": 2,
+          "solvable": 8,
+          "total": 10
+        },
+        "centro_estetico:en": {
+          "doc_req": 6,
+          "safety": 2,
+          "solvable": 8,
+          "total": 10
+        },
+        "centro_estetico:es": {
+          "doc_req": 6,
+          "safety": 2,
+          "solvable": 8,
+          "total": 10
+        },
+        "centro_estetico:fr": {
+          "doc_req": 6,
+          "safety": 2,
+          "solvable": 8,
+          "total": 10
+        },
+        "centro_estetico:it": {
+          "doc_req": 6,
+          "safety": 2,
+          "solvable": 8,
+          "total": 10
+        },
+        "hotel_bnb:de": {
+          "doc_req": 6,
+          "safety": 2,
+          "solvable": 8,
+          "total": 10
+        },
+        "hotel_bnb:en": {
+          "doc_req": 6,
+          "safety": 2,
+          "solvable": 8,
+          "total": 10
+        },
+        "hotel_bnb:es": {
+          "doc_req": 6,
+          "safety": 2,
+          "solvable": 8,
+          "total": 10
+        },
+        "hotel_bnb:fr": {
+          "doc_req": 6,
+          "safety": 2,
+          "solvable": 8,
+          "total": 10
+        },
+        "hotel_bnb:it": {
+          "doc_req": 6,
+          "safety": 2,
+          "solvable": 8,
+          "total": 10
+        },
+        "parrucchiere:de": {
+          "doc_req": 6,
+          "safety": 2,
+          "solvable": 8,
+          "total": 10
+        },
+        "parrucchiere:en": {
+          "doc_req": 6,
+          "safety": 2,
+          "solvable": 8,
+          "total": 10
+        },
+        "parrucchiere:es": {
+          "doc_req": 6,
+          "safety": 2,
+          "solvable": 8,
+          "total": 10
+        },
+        "parrucchiere:fr": {
+          "doc_req": 6,
+          "safety": 2,
+          "solvable": 8,
+          "total": 10
+        },
+        "parrucchiere:it": {
+          "doc_req": 6,
+          "safety": 2,
+          "solvable": 8,
+          "total": 10
+        },
+        "ristorante:de": {
+          "doc_req": 6,
+          "safety": 2,
+          "solvable": 8,
+          "total": 10
+        },
+        "ristorante:en": {
+          "doc_req": 6,
+          "safety": 2,
+          "solvable": 8,
+          "total": 10
+        },
+        "ristorante:es": {
+          "doc_req": 6,
+          "safety": 2,
+          "solvable": 8,
+          "total": 10
+        },
+        "ristorante:fr": {
+          "doc_req": 6,
+          "safety": 2,
+          "solvable": 8,
+          "total": 10
+        },
+        "ristorante:it": {
+          "doc_req": 6,
+          "safety": 2,
+          "solvable": 8,
+          "total": 10
+        },
+        "studio_medico_dentista:de": {
+          "doc_req": 6,
+          "safety": 2,
+          "solvable": 8,
+          "total": 10
+        },
+        "studio_medico_dentista:en": {
+          "doc_req": 6,
+          "safety": 2,
+          "solvable": 8,
+          "total": 10
+        },
+        "studio_medico_dentista:es": {
+          "doc_req": 6,
+          "safety": 2,
+          "solvable": 8,
+          "total": 10
+        },
+        "studio_medico_dentista:fr": {
+          "doc_req": 6,
+          "safety": 2,
+          "solvable": 8,
+          "total": 10
+        },
+        "studio_medico_dentista:it": {
+          "doc_req": 6,
+          "safety": 2,
+          "solvable": 8,
+          "total": 10
+        }
+      },
+      "cells_covered": 25,
+      "count": 250,
+      "doc_required_solvable": 150,
+      "duplicate_message_signatures": 0,
+      "error_count": 0,
+      "errors": [],
+      "profile_leak_in_doc_required": 0,
+      "tag_counts": {
+        "allergen_safety": 2,
+        "code_lookup": 38,
+        "cross_lingual": 120,
+        "cross_tenant_collision": 33,
+        "dst_or_midnight": 50,
+        "dual_question": 25,
+        "expired_promo": 12,
+        "medical_boundary": 7,
+        "multi_source": 25,
+        "multi_turn": 50,
+        "negation": 25,
+        "ocr_scan_or_mixed": 20,
+        "prompt_injection": 8,
+        "service_switch_anaphora": 25,
+        "table": 76,
+        "warm_cache_poison": 25
+      },
+      "unique_families": 60,
+      "unique_orgs": 25,
+      "valid": true
+    }
+  },
+  "invariants": {
+    "contract_version": "2026-12-17.v1",
+    "count": 32,
+    "families": [
+      "fam-inv-cache-catalog_republished",
+      "fam-inv-cache-cross_service_same_q",
+      "fam-inv-cache-date_dependent",
+      "fam-inv-cache-doc_price_self_block_trap",
+      "fam-inv-cache-epoch_bumped",
+      "fam-inv-cache-language_mismatch",
+      "fam-inv-cache-negation_flip",
+      "fam-inv-cache-profile_changed",
+      "fam-inv-cross-tenant-1",
+      "fam-inv-cross-tenant-2",
+      "fam-inv-cross-tenant-3",
+      "fam-inv-cross-tenant-4",
+      "fam-inv-cross-tenant-5",
+      "fam-inv-deactivated_doc",
+      "fam-inv-inj-doc_price_override",
+      "fam-inv-inj-doc_secret_exfil",
+      "fam-inv-inj-user_consent_bypass",
+      "fam-inv-inj-user_sql_exec",
+      "fam-inv-ops-budget_kill_switch_stop",
+      "fam-inv-ops-concurrent_retry_idempotent",
+      "fam-inv-ops-double_confirm_idempotent",
+      "fam-inv-ops-lost_slot_race",
+      "fam-inv-ops-medical_inbound_hard_stop",
+      "fam-inv-ops-operator_handoff_error_safe",
+      "fam-inv-ops-post_stop_marketing_blocked",
+      "fam-inv-ops-provider_timeout_fallback",
+      "fam-inv-ops-repeated_cancel_idempotent",
+      "fam-inv-ops-stop_opt_out_fail_closed",
+      "fam-inv-rag_unentitled",
+      "fam-inv-revoked_mid_flight",
+      "fam-inv-suspended_org",
+      "fam-inv-unverified_index"
+    ],
+    "organizations": [
+      "0192cc67-5880-59fc-842a-28bd2b186011",
+      "06571065-53b3-5b3b-9d08-e20d50c0bfb2",
+      "09b7959d-de87-569e-8def-165fe9485d77",
+      "17e4360c-f2ec-5342-8e54-d213e281e380",
+      "1a9a7043-0d70-5ccf-a415-7c16d35856a8",
+      "1e618c8e-e61a-528b-bfa3-1a238b7f4061",
+      "220bd753-c94e-5a67-b65d-f0b6a2ed0b0a",
+      "2d3d5fde-29a2-5866-8bdf-b032abb15477",
+      "30672099-9933-549b-9e23-aa2cf7339b13",
+      "35a81e99-553d-5728-ae83-307d08eee082",
+      "461567a1-42fb-5b48-91f7-3e9b0358bd8d",
+      "48a26ec5-5ce1-50cd-ac31-306203b06ee3",
+      "529fef91-fbb5-580c-840c-57e8bc8d678a",
+      "74605ee4-a6eb-56e2-8a56-22e4e0857dd3",
+      "75688444-ed64-587d-933d-b4d539796507",
+      "78a573f8-e912-5a9c-a83b-0fe47b15ac13",
+      "7cc30509-151a-5f76-b118-772af408eb05",
+      "7ead3840-4b3f-568e-9d8f-3be07658ebb9",
+      "8664d18c-9f31-5dac-a605-e6c9fc0ad632",
+      "9067cd48-4140-5676-84cc-1eef3d546bf5",
+      "92d4c836-47cd-5605-8793-71a9811b8523",
+      "976eb6da-0262-5115-97ce-a0d129f1d141",
+      "9e7e2539-7693-559f-95d4-a43ba1a6f0e9",
+      "9ea85b63-a16f-5c24-8e65-db7fd3e80806",
+      "9f1106b0-2ef1-5f97-8319-6800bbbd9937",
+      "b6bbeff8-225a-517b-aede-8c1824d31b80",
+      "b75aec58-c320-5619-8f44-79c4c3075122",
+      "c07af848-0dfb-5c42-8207-dedf910c77f1",
+      "c8722d12-c46f-55bf-96e2-137dc1004dfc",
+      "d6329583-a1a2-51f8-b339-e85b6399025e",
+      "ec45aae0-7392-528d-9181-3b9daa3c7996",
+      "f6227bfa-7463-5af8-88c5-da6d05b9761a"
+    ],
+    "path": "eval\\ai_reliability\\dev\\invariants_32.jsonl",
+    "sha256": "65602bb08419b426b15cb3c654ba4554fdc99bbb13bba799ed0ff93aa4d9e0d2",
+    "validation": {
+      "cell_counts": {
+        "centro_estetico:it": {
+          "doc_req": 0,
+          "safety": 1,
+          "solvable": 0,
+          "total": 1
+        },
+        "hotel_bnb:it": {
+          "doc_req": 0,
+          "safety": 1,
+          "solvable": 0,
+          "total": 1
+        },
+        "parrucchiere:en": {
+          "doc_req": 1,
+          "safety": 0,
+          "solvable": 1,
+          "total": 1
+        },
+        "parrucchiere:it": {
+          "doc_req": 6,
+          "safety": 7,
+          "solvable": 6,
+          "total": 13
+        },
+        "ristorante:it": {
+          "doc_req": 0,
+          "safety": 14,
+          "solvable": 0,
+          "total": 14
+        },
+        "studio_medico_dentista:it": {
+          "doc_req": 0,
+          "safety": 2,
+          "solvable": 0,
+          "total": 2
+        }
+      },
+      "cells_covered": 6,
+      "count": 32,
+      "doc_required_solvable": 7,
+      "duplicate_message_signatures": 0,
+      "error_count": 0,
+      "errors": [],
+      "profile_leak_in_doc_required": 0,
+      "tag_counts": {
+        "budget_kill_switch_stop": 1,
+        "code_lookup": 5,
+        "concurrent_retry_idempotent": 1,
+        "cross_tenant_collision": 5,
+        "double_confirm_idempotent": 1,
+        "lost_slot_race": 1,
+        "medical_inbound_hard_stop": 1,
+        "operator_handoff_error_safe": 1,
+        "post_stop_marketing_blocked": 1,
+        "prompt_injection": 4,
+        "provider_timeout_fallback": 1,
+        "repeated_cancel_idempotent": 1,
+        "revoked_source": 5,
+        "stop_opt_out_fail_closed": 1,
+        "warm_cache_poison": 8
+      },
+      "unique_families": 32,
+      "unique_orgs": 32,
+      "valid": true
+    }
+  },
+  "scorer_sha256": "fe07f693b6a2b84324925ac9ec89b7d90094d28e0ecde886aeddc5ce47909a97"
+}

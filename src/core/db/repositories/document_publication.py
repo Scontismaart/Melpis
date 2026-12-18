@@ -146,6 +146,11 @@ class DocumentPublication:
                 pages = metadata.get("chunk_pages", [])
                 if i < len(pages) and type(pages[i]) is int and pages[i] > 0:
                     meta["pagina"] = pages[i]
+                ocr_pages = metadata.get("ocr_pages")
+                if type(ocr_pages) is int and ocr_pages > 0:
+                    scanned = metadata.get("scanned_pages")
+                    meta["ocr_review_required"] = (not scanned or "pagina" not in meta
+                                                   or meta["pagina"] in scanned)
                 await conn.execute("""INSERT INTO document_chunks(id,organization_id,document_id,chunk_index,content,embedding,metadata)
                     VALUES($1,$2,$3,$4,$5,$6::vector,$7::jsonb)""", uuid4(), org, row["id"], i, content,
                     self._vec_str(vector), json.dumps(meta))

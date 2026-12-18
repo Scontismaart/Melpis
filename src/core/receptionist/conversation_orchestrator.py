@@ -22,9 +22,11 @@ from src.core.bookings import SlotPienoError
 from src.core.ai_safety import BOOKING_RECEIVED_REPLY, apply_booking_result, booking_failed, validate_ai_input
 from src.core.crew_runner import genera_risposta_async
 from src.core.documenti.rag_context import ContestoDocumenti, recupera_contesto_documenti
+from src.core.ai_reliability.runtime import prepare, runtime_enabled
+from src.core.guardrails.validator import FALLBACK_STAFF_TEXT
 from src.core.guardrails import faq_cache
 from src.core.guardrails.intent_classifier import classifica_intent, modello_intent
-from src.core.guardrails.validator import applica_guardrail, valida_risposta
+from src.core.guardrails.validator import applica_guardrail, guardrail_scope, guardrails_v2_enabled, valida_risposta
 from src.core.llm_config import budget_ratio_from_billing
 from src.core.openrouter_paid_test import OpenRouterPaidTest
 from src.core.provider_accounting import ProviderAccountingContext, ProviderAccountingError
@@ -136,7 +138,17 @@ class ConversationOrchestrator:
         )
 
         # 2. Fast-Path statico (orari, indirizzo, contatti senza LLM)
-        if self.fast_path_matcher:
+        runtime = runtime_enabled()
+
+        def handoff():
+            output = OrchestrationOutput(response_text=FALLBACK_STAFF_TEXT, richiede_umano=True,
+                                         source="guardrail_block", guardrail_action="block",
+                                         guardrail_motivo="evidence_unavailable",
+                                         motivo_richiesta_umano="evidence_unavailable")
+            output._quota_exempt = True
+            return output
+
+        if not runtime and self.fast_path_matcher:
             try:
                 fast_reply = await self.fast_path_matcher(req.text, business_profile_raw)
                 if fast_reply:
@@ -175,7 +187,7 @@ class ConversationOrchestrator:
         q_emb = None
         from src.core.documenti.access import rag_access
         rag_enabled = bool(org_id and self.doc_repo and await rag_access(self.doc_repo, org_id))
-        if rag_enabled and faq_cache.cache_enabled() and intent_result.intent == "faq":
+        if not runtime and rag_enabled and faq_cache.cache_enabled() and intent_result.intent == "faq":
             try:
                 cache_epoch = await getattr(self.doc_repo, "doc_repo", self.doc_repo).knowledge_version(org_id)
                 q_emb = await faq_cache.embedding_query(req.text, organization_id=str(org_id))
@@ -205,8 +217,8 @@ class ConversationOrchestrator:
                     intent_confidence=intent_result.confidence,
                     richiede_umano=False,
                 )
-                if req.quota_operation is not None and req.quota_ticket is not None:
-                    from src.core.billing.quota_reservations import validate_final_response
+                has_quota = req.quota_operation is not None and req.quota_ticket is not None
+                if has_quota or guardrails_v2_enabled():
                     from src.models.schemas import RispostaOutput
                     cached_response = RispostaOutput(
                         risposta=cached_answer, richiede_umano=False,
@@ -220,6 +232,9 @@ class ConversationOrchestrator:
                         output.richiede_umano = True
                         output._quota_exempt = True
                         return output
+                    output.response_text = cached_response.risposta
+                if has_quota:
+                    from src.core.billing.quota_reservations import validate_final_response
                     output._quota_final = validate_final_response(
                         req.quota_operation,
                         req.quota_ticket,
@@ -237,11 +252,29 @@ class ConversationOrchestrator:
             except Exception as e:
                 logger.warning("RAG retrieval failed for org %s: %s", org_id,type(e).__name__)
 
+        if runtime:
+            evidence = await prepare(contesto, self.org_repo, org_id, req.text)
+            if evidence is None:
+                return handoff()
+            if evidence.clarification_text:
+                clarify_out = OrchestrationOutput(
+                    response_text=evidence.clarification_text,
+                    source="deterministic_clarify",
+                    intent=intent_result.intent,
+                    intent_confidence=intent_result.confidence,
+                    richiede_umano=False,
+                )
+                clarify_out._quota_exempt = True
+                clarify_out._knowledge_epoch = evidence.context.knowledge_epoch
+                return clarify_out
+            contesto = evidence.context
+            profilo = profile_from_raw(evidence.profile)
+
         # 6. Ricostruzione Cronologia Multi-Turn
         cronologia, testi_cronologia = await self._resolve_history(org_id, req)
 
         # 7. Pre-fetch Semaforo Disponibilità
-        contesto_disp = await self._prefetch_availability(org_id, req.text, testi_cronologia)
+        contesto_disp = "" if runtime else await self._prefetch_availability(org_id, req.text, testi_cronologia)
 
         # 8. Generazione LLM Multi-Turn
         billing_state = req.billing_state
@@ -259,7 +292,7 @@ class ConversationOrchestrator:
         try:
             from src.integrations.airtable.wiring import select_airtable_tools
 
-            airtable_tools = await select_airtable_tools(
+            airtable_tools = [] if runtime else await select_airtable_tools(
                 intent=intent_result.intent,
                 budget_ratio=budget_ratio_from_billing(billing_state),
                 organization_id=org_id,
@@ -286,7 +319,8 @@ class ConversationOrchestrator:
                 logger.warning("Airtable tools usage logging failed for org %s: %s", org_id,type(e).__name__)
 
         from src.core.documenti.rag_context import require_current_context
-        await require_current_context(contesto, self.doc_repo, org_id)
+        if not runtime:
+            await require_current_context(contesto, self.doc_repo, org_id)
         provider_context = await ProviderAccountingContext.open(
             getattr(self.billing_repo, "pool", None),
             org_id,
@@ -321,6 +355,8 @@ class ConversationOrchestrator:
         )
 
         try:
+            if runtime and not await evidence.current(self.doc_repo, self.org_repo, org_id):
+                return handoff()
             risposta = await genera_risposta_async(
                 messaggio,
                 profilo,
@@ -336,10 +372,16 @@ class ConversationOrchestrator:
         finally:
             await provider_context.close()
 
-        await require_current_context(contesto, self.doc_repo, org_id)
+        if runtime:
+            if not await evidence.current(self.doc_repo, self.org_repo, org_id):
+                return handoff()
+        else:
+            await require_current_context(contesto, self.doc_repo, org_id)
 
         # 9. Guardrail Pipeline & Filtering
-        esito = valida_risposta(risposta, contesto.chunks, profilo)
+        esito = valida_risposta(risposta, contesto.chunks, profilo, **guardrail_scope(org_id))
+        if runtime:
+            esito = evidence.validate(esito)
         guardrail_action = esito.azione
         guardrail_motivo = esito.motivo if esito.azione != "none" else None
 
@@ -405,7 +447,7 @@ class ConversationOrchestrator:
             not req.is_simulation
             and org_id
             and self.doc_repo
-            and faq_cache.cache_enabled()
+            and not runtime and faq_cache.cache_enabled()
             and intent_result.intent == "faq"
             and guardrail_action != "block"
             and not risposta.richiede_umano
@@ -439,6 +481,8 @@ class ConversationOrchestrator:
             guardrail_action=guardrail_action,
             guardrail_motivo=guardrail_motivo,
         )
+        if runtime:
+            output._knowledge_epoch = contesto.knowledge_epoch
         if req.quota_operation is not None and req.quota_ticket is not None:
             from src.core.billing.quota_reservations import validate_final_response
             if risposta._guardrail_blocked is True:

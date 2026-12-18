@@ -433,7 +433,14 @@
       "file_limit_unknown": "La limite technique des fichiers est indisponible ; réessayez plus tard.",
       "file_quota_breakdown": "Volume d’origine connu : {{committed}} Mo comptabilisés, {{reserved}} Mo réservés",
       "file_quota_remaining": "Restant : {{remaining}} Mo",
-      "file_quota_per_file": "Limite commerciale par fichier : {{perFile}} Mo"
+      "file_quota_per_file": "Limite commerciale par fichier : {{perFile}} Mo",
+      "ocr_review_stat": "{{count}} à vérifier (OCR)",
+      "ocr_review_badge": "À vérifier (OCR)",
+      "ocr_review_availability": "En révision OCR (bloqué pour les réponses automatiques)",
+      "ocr_review_banner_title": "Documents scannés en attente de révision OCR",
+      "ocr_review_banner_item": "{{name}} — scan OCR détecté ({{pages}} pages) : vérifiez ou remplacez par un texte contrôlé.",
+      "ocr_review_banner_note": "Les scans OCR automatiques ne sont pas autorisés pour les réponses automatiques sur les tarifs ou conditions. Les autres sources vérifiées (Données établissement, FAQ, documents texte et pages web) restent utilisables. Remplacez le fichier par un PDF texte ou un texte vérifié via « Remplacer le document ».",
+      "ocr_review_card_notice": "{{pages}} pages scannées détectées : l'OCR automatique n'autorise pas les tarifs ni les conditions commerciales. Les autres sources vérifiées restent utilisables. Vérifiez les données et importez un fichier texte contrôlé via « Remplacer le document »."
     }
   },
   "modals": {

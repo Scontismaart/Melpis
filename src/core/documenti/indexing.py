@@ -8,7 +8,7 @@ import weakref
 
 from fastapi import HTTPException
 
-from src.core.documenti import limits
+from src.core.documenti import limits, page_layout
 from src.core.documenti.access import rag_access
 from src.core.documenti.chunking import chunk_testo
 from src.core.documenti.embeddings import vettorizza
@@ -50,13 +50,13 @@ async def _index_content(repo, org_id, name, *, request_key=None, text=None, fil
     if not source or len(source) > limits.UPLOAD_BYTES:
         raise HTTPException(413, "Dimensione documento non consentita.")
     metadata = {key: value for key, value in (metadata or {}).items()
-                if key not in {"pages", "ocr_pages", "bytes", "chunk_pages", "chunks",
+                if key not in {"pages", "ocr_pages", "scanned_pages", "ocr_review_required", "bytes", "chunk_pages", "chunks",
                                "original_file_bytes", "original_file_sha256"}}
     original_bytes = len(file_content) if file_content is not None else 0
     original_hash = hashlib.sha256(file_content).hexdigest() if file_content is not None else None
     spec = {"content": hashlib.sha256(source).hexdigest(), "name": name,
             "tipo": tipo, "fonte": fonte, "target": str(document_id) if document_id else None,
-            "content_type": content_type, "metadata": metadata or {}, "pipeline": 2,
+            "content_type": content_type, "metadata": metadata or {}, "pipeline": 3 if page_layout.enabled() else 2,
             "original_file_bytes": original_bytes, "original_file_sha256": original_hash,
             "expected_profile": expected_profile}
     extraction_name = file_name or name
@@ -108,9 +108,17 @@ async def _index_content(repo, org_id, name, *, request_key=None, text=None, fil
                 for offset in range(0, len(chunks), 16):
                     vectors.extend(await embed_local(chunks[offset:offset + 16], timeout=limits.INDEX_SECONDS,
                                                      organization_id=str(org_id)))
+            scanned = extracted.get("scanned_pages", [])
+            if extracted["ocr_pages"] and (
+                len(scanned) != extracted["ocr_pages"] or len(set(scanned)) != len(scanned)
+                or any(type(n) is not int or not 1 <= n <= len(pages) for n in scanned)
+            ):
+                # Older workers have a page count only. Require review of the entire document.
+                scanned = list(range(1, len(pages)+1))
             record = await documents.publish_index(org_id, document["id"], claim["token"], claim["fence"],
                 chunks, vectors, {**(metadata or {}), "pages": extracted["pages"],
-                                  "ocr_pages": extracted["ocr_pages"], "bytes": len(source), "chunk_pages": chunk_pages})
+                                  "ocr_pages": extracted["ocr_pages"], **({"scanned_pages": scanned} if scanned else {}),
+                                  "bytes": len(source), "chunk_pages": chunk_pages})
             return {"status": "indexed", "document": record, "indexed": len(chunks)}
     except BaseException as exc:
         messages = {

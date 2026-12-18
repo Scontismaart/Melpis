@@ -226,9 +226,9 @@ class CoreRepository(TenantScopedRepository):
             organization_id, document_id, chunk_index, content, embedding, metadata=metadata,
         )
 
-    async def search_similar(self, organization_id, embedding, k=5, only_active=True):
+    async def search_similar(self, organization_id, embedding, k=5, only_active=True, *, exact_codes=()):
         return await self._doc_repo.search_similar(
-            organization_id, embedding, k=k, only_active=only_active
+            organization_id, embedding, k=k, only_active=only_active, exact_codes=exact_codes
         )
 
     async def list_documents(self, organization_id):
