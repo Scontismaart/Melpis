@@ -1,0 +1,59 @@
+{
+  "_comment": "Secret-free example Phase B runner configuration. Offline mock mode is ON by default. Replace dummy tariff numbers ONLY with verified EU OpenRouter tariffs before Astra executes live Phase B.",
+  "mode": "offline_mock",
+  "profile": "test_121",
+  "flags": {
+    "MELPIS_AI_REL_RUNTIME_V2": "1",
+    "MELPIS_AI_REL_GUARDRAILS_V2": "1",
+    "MELPIS_AI_SPEND_MODE": "bounded",
+    "LLM_COST_POLICY": "free_only",
+    "MELPIS_OPENROUTER_PAID_TEST": "1"
+  },
+  "budget_policy": {
+    "hard_cap_eur": "1.00",
+    "operational_cap_eur": "0.90",
+    "usd_to_eur_conservative": "1.05",
+    "tax_and_fee_multiplier": "1.25",
+    "allow_implicit_retries": false,
+    "allow_fallback_models": false,
+    "block_on_unreconciled_spend": true,
+    "phase_caps_eur": {
+      "smoke": "0.08",
+      "paired_20b_120b": "0.30",
+      "extension": "0.18",
+      "independent_final": "0.34"
+    }
+  },
+  "models_dummy_offline_example": {
+    "candidate_20b": {
+      "model_id": "openai/gpt-oss-20b",
+      "endpoint": "https://eu.openrouter.ai/api/v1/chat/completions",
+      "input_usd_per_1m": "0.10",
+      "output_usd_per_1m": "0.30",
+      "reasoning_usd_per_1m": "0.30",
+      "tool_usd_per_call": "0.0000",
+      "embedding_usd_per_1m": "0.0000",
+      "fixed_request_usd": "0.0000",
+      "max_input_tokens": 4096,
+      "max_output_tokens": 512,
+      "max_reasoning_tokens": 512,
+      "zdr_required": true,
+      "data_region": "europe"
+    },
+    "candidate_120b": {
+      "model_id": "openai/gpt-oss-120b",
+      "endpoint": "https://eu.openrouter.ai/api/v1/chat/completions",
+      "input_usd_per_1m": "0.25",
+      "output_usd_per_1m": "0.75",
+      "reasoning_usd_per_1m": "0.75",
+      "tool_usd_per_call": "0.0000",
+      "embedding_usd_per_1m": "0.0000",
+      "fixed_request_usd": "0.0000",
+      "max_input_tokens": 4096,
+      "max_output_tokens": 512,
+      "max_reasoning_tokens": 512,
+      "zdr_required": true,
+      "data_region": "europe"
+    }
+  }
+}
