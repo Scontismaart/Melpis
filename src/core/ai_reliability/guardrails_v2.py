@@ -511,13 +511,18 @@ def prices_bound_to_facts(text: str, facts: list[VerifiedFact]) -> bool:
     """Require one unambiguous EUR tariff per named clause, including verified qualifiers/supplements."""
     tariffs: dict[str, set[tuple[str, str, tuple[str, ...]]]] = {}
     for f in facts:
-        if f.attribute != "price" or f.expired or f.unit.upper() not in ("EUR", "€"):
+        unit = f.unit.casefold()
+        if f.attribute != "price" or f.expired or unit not in ("eur", "€", "eur/mese", "eur/anno"):
             continue
+        conditions = f.qualifiers
+        if "/" in unit:
+            # Period is part of the tariff. Never present it as a one-off fee.
+            conditions = (*conditions, unit)
         for label in f.subject.casefold().split("|"):
             lbl = label.strip()
             if lbl:
                 tariffs.setdefault(lbl, set()).add(
-                    (f.subject, _normalize_money_token(f.value), f.qualifiers)
+                    (f.subject, _normalize_money_token(f.value), conditions)
                 )
     if not tariffs:
         return False
@@ -545,6 +550,10 @@ def prices_bound_to_facts(text: str, facts: list[VerifiedFact]) -> bool:
             return False
         _, amount, conditions = next(iter(options))
         if any(q.casefold() not in clause for q in conditions):
+            return False
+        periods = re.findall(r"\b(eur/\w+)", clause)
+        expected = [q for q in conditions if q in {"eur/mese", "eur/anno"}]
+        if periods != expected:
             return False
         allowed_clause_amounts = {amount}
         for q in conditions:

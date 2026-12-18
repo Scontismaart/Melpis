@@ -75,6 +75,9 @@ def _commercial_env(monkeypatch, *, spend="bounded", extra=None):
     return values
 
 
+_HTTP_CLIENT = httpx.Client
+
+
 def _mock_eu_catalog(monkeypatch, *, row_override=None, zdr_override=None):
     row = {
         "id": _ENDPOINT_ID,
@@ -105,7 +108,7 @@ def _mock_eu_catalog(monkeypatch, *, row_override=None, zdr_override=None):
         "/api/v1/endpoints/zdr": [zdr_row],
     }
     requests = []
-    real_client = httpx.Client
+    real_client = _HTTP_CLIENT
 
     def handle(request):
         requests.append(request)
@@ -205,6 +208,17 @@ def test_commercial_catalog_zdr_positive_and_negative_simulations(monkeypatch):
     assert prov["data_collection"] == "deny"
     assert prov["allow_fallbacks"] is False
     assert prov["only"] == [_UPSTREAM]
+
+    # Public catalog shape: exact regional tag, no receipt UUID.
+    data, _ = _mock_eu_catalog(monkeypatch)
+    endpoint = data[f"/api/v1/models/{_MODEL}/endpoints"]["endpoints"][0]
+    endpoint.pop("id")
+    endpoint.pop("safety_retention")
+    data["/api/v1/endpoints/zdr"][0].pop("id")
+    assert verify_commercial_dispatch(cfg, _SYNTH_KEY, messages, 500).metadata()["endpoint_id"] == _ENDPOINT_ID
+    data[f"/api/v1/models/{_MODEL}/endpoints"]["endpoints"].append(dict(endpoint))
+    with pytest.raises(RuntimeError, match="could not be verified"):
+        verify_commercial_dispatch(cfg, _SYNTH_KEY, messages, 500)
 
     # Negative: safety_retention=True -> fail-closed
     _mock_eu_catalog(monkeypatch, zdr_override={"safety_retention": True})

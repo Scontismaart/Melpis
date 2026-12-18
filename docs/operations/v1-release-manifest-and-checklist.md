@@ -15,12 +15,14 @@
 | Independent Journal | v5 (`docs/operations/c24-independent-journal-design.md`) | Compatible | Separate EU R2 credentials (`R2_JOURNAL_*`) |
 | Private Originals R2 | `src/core/documenti/r2_originals.py` | **Disabled by default** | `MELPIS_R2_ORIGINALS_ENABLED=false`; dedicated `MELPIS_R2_ORIGINALS_*` creds separate from GDPR/backup |
 
+See [PR #281 offline acceptance matrix](v1-pr281-offline-matrix.md) for the scope of each check. Private originals currently require an injected S3 client. Keep disabled pending provider commissioning and lifecycle validation.
+
 ## 2. Default Feature & Safety Flags (Inactive Commercial Posture)
 
 | Flag / Env Var | Default / Example Value | Behavior |
 |---|---|---|
 | `LLM_COST_POLICY` | `free_only` | Blocks `standard` in prod/staging; `commercial_bounded` requires explicit server opt-in + verified EU ZDR route JSON |
-| `MELPIS_AI_SPEND_MODE` | `off` | `bounded` required for `#121` test or `commercial_bounded`; `stop` immediately halts all new & admitted dispatches across processes |
+| `MELPIS_AI_SPEND_MODE` | `off` | `bounded` required for `#121` test or `commercial_bounded`; `stop` halts new dispatches after all relevant processes reload their environment |
 | `MELPIS_AI_REL_RUNTIME_V2` | `0` (inactive default) | Must be explicitly enabled (`1`) alongside `MELPIS_AI_REL_GUARDRAILS_V2=1` before any commercial AI activation |
 | `MELPIS_AI_REL_GUARDRAILS_V2` | `0` (inactive default) | Guardrails v2 fail-closed gate |
 | `MELPIS_COMMERCIAL_DOC_MATRIX_ENABLED` | `false` | Keeps `limits.py` (`20 MiB`) and SQL066 (`0..20971520`) protected until `#97`/`#96` capacity GO |

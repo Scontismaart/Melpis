@@ -26,6 +26,7 @@ service-account*.json
 .zcode/
 .runtime/
 artifacts/
+eval/
 .vscode/
 .pytest_cache/
 .pytest-*-tmp/

@@ -65,4 +65,6 @@ Il comando esegue unicamente una simulazione con retrieval e risposte predefinit
 
 `tests/core/test_phase_b_application_postgres.py` usa il corpus di sviluppo con PostgreSQL, worker, prompt CrewAI, catalogo e trasporto HTTP simulati, ledger e consegna intercettata. Verifica sia la risposta valida sia l’escalation per prezzo errato. Gli embedding sono sintetici. Il test non misura un modello.
 
+Il modulo `eval/ai_reliability/phase_b/app_budget.py` controlla la richiesta HTTP generata dall’applicazione. Usare un solo `PersistentMissionBudget` per tutta la missione e un `AppTurnBudget` nuovo per turno. Il metodo `before_send` deve precedere ogni trasmissione. Il metodo `settle` accetta solo l’evidenza riconciliata nel ledger applicativo per la stessa organizzazione e lo stesso tentativo. La suite offline copre cinque settori con prezzi sintetici, un prezzo errato e un periodo di fatturazione errato. Gli importi simulati rimangono in directory temporanee di test.
+
 Prima della prova autentica occorrono una configurazione regionale e prezzi verificati, un solo stato di spesa persistente dedicato all’intera missione, e il vincolo preventivo applicato a ogni invio del percorso reale. Bloccare la prova se il provider non rende verificabili limiti o ricevute. Non usare il permesso #121 al di fuori del suo contratto.

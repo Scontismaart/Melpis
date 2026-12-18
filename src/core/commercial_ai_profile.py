@@ -387,7 +387,11 @@ def verify_commercial_dispatch(
                     or row.get("service_tier") not in (None, "default")):
                 raise ValueError("Commercial endpoint is not an available exact pin")
             identities = {row[name] for name in ("id", "endpoint_id") if name in row}
-            if identities != {config.endpoint_id}:
+            # Public endpoint and ZDR catalogs identify the unique route by
+            # model + exact regional tag, and may omit the receipt UUID.
+            # Never accept an explicit mismatch, null or conflicting aliases.
+            # Settlement still requires the configured UUID on the receipt.
+            if identities and identities != {config.endpoint_id}:
                 raise ValueError("Commercial endpoint ID mismatch")
             _verify_commercial_prices(row, config, pin_exact=True)
 
