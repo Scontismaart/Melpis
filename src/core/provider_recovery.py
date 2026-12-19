@@ -21,6 +21,7 @@ import httpx
 from src.core.openrouter_recovery_models import recovery_model_matches
 from src.core.provider_accounting import ProviderAccountingError, RawProviderUsage
 from src.core.provider_evidence import (
+    commercial_openrouter_usage_within_budget,
     openrouter_cost_contract_required,
     paid_openrouter_usage_within_budget,
     parse_provider_usd,
@@ -29,6 +30,7 @@ from src.core.provider_evidence import (
     safe_provider_generation_id,
     safe_provider_request_id,
     unique_provider_json_object,
+    verified_commercial_route,
     verified_free_route,
     verified_paid_route,
 )
@@ -310,6 +312,7 @@ def verify_openrouter_generation(
     expected_request_id: str | None,
     free_route: dict | None = None,
     paid_route: dict | None = None,
+    commercial_route: dict | None = None,
     chat_tier: str | None = None,
     text_cost: bool = False,
     diagnostics: dict | None = None,
@@ -321,7 +324,7 @@ def verify_openrouter_generation(
     try:
         return _verify_generation(
             payload, generation_id, attempt_id, requested_model, attempt_created_at, expected_request_id,
-            free_route, paid_route, chat_tier, text_cost, observed_cost, reviewed_test, checks,
+            free_route, paid_route, commercial_route, chat_tier, text_cost, observed_cost, reviewed_test, checks,
         )
     except ProviderReconciliationUnavailable:
         raise
@@ -330,7 +333,8 @@ def verify_openrouter_generation(
 
 
 def _verify_generation(payload, generation_id, attempt_id, requested_model, attempt_created_at,
-                       expected_request_id, free_route, paid_route, chat_tier, text_cost, observed_cost, reviewed_test, checks):
+                       expected_request_id, free_route, paid_route, commercial_route, chat_tier, text_cost,
+                       observed_cost, reviewed_test, checks):
     checks.check(type(reviewed_test) is bool and (not reviewed_test or text_cost is True), "invalid_reviewed_scope")
     notes = [] if reviewed_test else None
     checks.check(type(text_cost) is bool, "text_policy_invalid")
@@ -352,7 +356,7 @@ def _verify_generation(payload, generation_id, attempt_id, requested_model, atte
     metadata = {"provider": "openrouter", "requested_model": requested_model}
     route = None
     if paid_route is not None:
-        if free_route is not None:
+        if free_route is not None or commercial_route is not None:
             checks.stop("ambiguous_route")
         route = verified_paid_route({
             **metadata, "task_type": "simulator", "openrouter_paid_test_route": paid_route,
@@ -360,6 +364,16 @@ def _verify_generation(payload, generation_id, attempt_id, requested_model, atte
         if route is None:
             checks.stop("paid_route_invalid")
         checks.check(data.get("data_region") == "europe", "paid_data_region")
+        checks.check(data.get("endpoint_tag", route["upstream"]) == route["upstream"], "endpoint_tag_mismatch")
+    elif commercial_route is not None:
+        if free_route is not None:
+            checks.stop("ambiguous_route")
+        route = verified_commercial_route({
+            **metadata, "openrouter_commercial_route": commercial_route,
+        })
+        if route is None:
+            checks.stop("commercial_route_invalid")
+        checks.check(data.get("data_region") == "europe", "commercial_data_region")
         checks.check(data.get("endpoint_tag", route["upstream"]) == route["upstream"], "endpoint_tag_mismatch")
     elif free_route is not None:
         metadata["openrouter_free_route"] = free_route
@@ -392,7 +406,7 @@ def _verify_generation(payload, generation_id, attempt_id, requested_model, atte
             "route_binding": tuple(sorted(route.items())) if route is not None else None, "_issuer": _ISSUER,
         }
     if cost is not None:
-        if paid_route is not None:
+        if paid_route is not None or commercial_route is not None:
             checks.check(cost > 0, "paid_cost_zero")
             checks.check(cost <= parse_stored_provider_usd(route["reserved_cost_usd"]), "paid_cost_over_reserve")
         elif openrouter_cost_contract_required(metadata):
@@ -451,6 +465,34 @@ def _verify_generation(payload, generation_id, attempt_id, requested_model, atte
                 checks.check(not receipt, name + "_missing")
             elif checks.check(type(data[name]) is int, name + "_invalid"):
                 checks.check(data[name] == 0, name + "_nonzero")
+    elif commercial_route is not None:
+        checks.check("error" not in payload, "envelope_error")
+        checks.check("error" not in data, "generation_error")
+        checks.check(data.get("finish_reason") in ("stop", "length"), "finish_reason_unsuccessful")
+        checks.check(data.get("cancelled", False) is False, "cancelled_not_false")
+        checks.check(data.get("service_tier") in (None, "default"), "commercial_tier_conflict")
+        checks.check(data.get("response_cache_source_id") is None, "response_cache_present")
+        responses = data.get("provider_responses")
+        if checks.check(responses is not None, "provider_responses_missing"):
+            if (checks.check(type(responses) is list and len(responses) == 1 and type(responses[0]) is dict,
+                             "provider_responses_invalid")):
+                item = responses[0]
+                checks.check("error" not in item, "provider_attempt_error")
+                checks.check(type(item.get("status")) is int and item["status"] == 200, "provider_attempt_status")
+                checks.check(item.get("endpoint_id") == route["endpoint_id"], "provider_attempt_endpoint")
+                checks.check(item.get("provider_name") == route["provider_name"], "provider_attempt_name")
+                checks.check(item.get("is_byok") is False, "provider_attempt_byok")
+                checks.check(item.get("model_permaslug", route["model"]) == route["model"], "provider_attempt_model")
+        if (valid_prompt and valid_completion and cost is not None
+                and not commercial_openrouter_usage_within_budget(route, cost, prompt, completion)):
+            checks.check(0 < prompt <= route["max_prompt_tokens"], "native_tokens_prompt_limit")
+            checks.check(0 < completion <= route["max_completion_tokens"], "native_tokens_completion_limit")
+            checks.check(False, "usage_outside_budget")
+        receipt = {
+            "endpoint_id": route["endpoint_id"],
+            "service_tier": data.get("service_tier") or "default",
+            "tier_source": "generation" if data.get("service_tier") else "default",
+        }
     if reviewed_test and data.get("latency") is None:
         latency = None
         notes.append("latency_unreported")

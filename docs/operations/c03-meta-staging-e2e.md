@@ -18,7 +18,7 @@ Questo runbook copre la verifica end-to-end del canale WhatsApp Cloud API su amb
 
 1. VPS attivo con TLS valido (`Caddyfile.temporary` o `Caddyfile.final`), `GET /api/health` e `GET /api/health/live` verdi.
 2. App Meta in modalità Test/Sandbox con:
-   - `WHATSAPP_APP_SECRET`, `WHATSAPP_VERIFY_TOKEN`, `WHATSAPP_ACCESS_TOKEN` e `WHATSAPP_PHONE_NUMBER_ID` isolati sullo staging;
+   - `META_APP_SECRET`, `META_VERIFY_TOKEN` (env applicative verificate da `release_preflight.py`) e credenziali per-tenant (`phone_number_id`, token Meta cifrato con `ENCRYPTION_KEY`) isolati sullo staging;
    - `META_WEBHOOK_URL=https://<staging-host>/webhooks/whatsapp` registrato con sottoscrizione al campo `messages`;
    - allowlist destinatari test configurata su Meta Developers e sul tenant staging (1 numero autorizzato + 1 numero non autorizzato per la prova negativa).
 3. Tenant staging dedicato con `MELPIS_AI_SPEND_MODE=off` sotto policy `free_only` (oppure `MELPIS_AI_SPEND_MODE=stop` per testare il blocco fail-closed delle generazioni AI senza toccare il fast-path/escalation). Nota: in Fase A `MELPIS_AI_SPEND_MODE=bounded` è riservato esclusivamente al contratto isolato `#121` (`paid-test`); l'attivazione dei cap USD commerciali multi-tenant resta subordinata al GO di `#101`.

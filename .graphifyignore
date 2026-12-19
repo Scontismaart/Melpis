@@ -1,0 +1,6 @@
+# Exclude sealed holdout evaluation datasets, local traces, and runtime caches from Graphify indexing
+eval/ai_reliability/holdout_sealed/
+eval/ai_reliability/phase_b/local_traces/
+.runtime/
+node_modules/
+.pytest_cache/

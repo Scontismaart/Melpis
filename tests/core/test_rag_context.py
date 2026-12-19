@@ -22,6 +22,20 @@ def _repo():
     return repo
 
 
+@pytest.mark.parametrize("runtime", ["false", "true"])
+async def test_ocr_review_is_enforced_even_on_legacy_runtime(monkeypatch, runtime):
+    monkeypatch.setenv("MELPIS_AI_REL_RUNTIME_V2", runtime)
+    repo = _repo()
+    scan = {"organization_id": "org-a", "content": "unverified", "metadata": {"ocr_review_required": True}}
+    repo.search_similar.return_value = [scan]
+    blocked = await recupera_contesto_documenti("org-a", "prezzo?", repo)
+    assert blocked.reason == "source_review_required" and not blocked.testo
+    native = {"organization_id": "org-a", "content": "native", "metadata": {}}
+    repo.search_similar.return_value = [scan, native]
+    safe = await recupera_contesto_documenti("org-a", "prezzo?", repo)
+    assert safe.chunks == [native] and "unverified" not in safe.testo
+
+
 async def test_formatta_chunk_con_nome_documento():
     repo = _repo()
     repo.search_similar = AsyncMock(return_value=[

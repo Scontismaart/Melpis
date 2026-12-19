@@ -1,0 +1,22 @@
+{
+  "docs/operations/phase-a-codex-closure.md": "f58be88360aca8bb7b0f586e7596ec6a114094140c7b6271e7385a92ed18f6f2",
+  "eval/ai_reliability/independent/manifest.json": "2334a07c22751736b91745f075d834b820fca13d162ba2221f51dc610ab9d7f4",
+  "eval/ai_reliability/independent/run.py": "770665c9b417dfe1ca9580daef223fcda315c337d582f603a396b32da50d8252",
+  "eval/ai_reliability/phase_a_closure/codex_closed_unit.xml": "51cf8bea85574e01913fde990c45e6f6338eda21d9d7c2d8a00119b66c1c0d7a",
+  "eval/ai_reliability/phase_a_closure/codex_final_bench.json": "ac83f18d4ec37219b41d329ff65c29875d98bf41cdff0c6714fa568f412a83a2",
+  "eval/ai_reliability/phase_a_closure/codex_final_pg.xml": "d1133a6815776588fe9d521157067be00b2d453f65434ff8dd1d16c68f4224de",
+  "eval/ai_reliability/phase_a_closure/codex_ocr.jsonl": "fa3e9aec4b071cb521592320aeb6b37d12af5395eb293441370d6b45e213703d",
+  "eval/ai_reliability/phase_a_closure/final_independent.xml": "ccb26f6291c30fe69a234df4676ddb440964a0750f9bfbf5e5840ef442a60c68",
+  "eval/ai_reliability/phase_a_closure/pg_container_lifecycle_bench_codex_final_bench.json": "4e43e84a8cf1c4899bc9c8b259ef348dbb92b1c4ae6e6b49e2aae175b893ae16",
+  "eval/ai_reliability/phase_a_closure/pg_container_lifecycle_pytest_codex_final_pg.json": "7bb9a604b59218aa7ee027bb9c039621caeefe8fa0aa060780fc3c13b87b4c30",
+  "eval/ai_reliability/v2/final_ocr_runtime_sha256.json": "f9949eeea4eeeb5a7daa3a39b85cec87afab8fa8a4a68574e49cb340b8ce1d48",
+  "scripts/run_phase_a_closure_pg.py": "a7c2e9f0fede7a3994a88f0f2ef604b897c5d629516bc7fd471253bac6c38489",
+  "src/core/ai_reliability/fact_contract.py": "be5df1a5fab643742292a0e1fb73da55ba8721e4b22466935e69ee5faff50624",
+  "src/core/ai_reliability/runtime.py": "745b4db7674401a449c7a4c549fa96f92c19b3a7f4d32feef396bfb2a0f95aa8",
+  "src/core/provider_accounting.py": "defdf8a310b392429fff19c1955356dbacee19d7fa2b3f009625524feb28cfa9",
+  "tests/core/test_final_consent.py": "cca54df036b189168debc394833e5f5d43384a0699e15d838b95066c8efe3096",
+  "tests/core/test_phase_a_closure_postgres.py": "9e104cfd061bb224013daff4430eb02f5333b59373a1241447bfe5dcc1e3c439",
+  "tests/unit/test_final_commercial.py": "97438b7cb50b4284172793389f403bfdd2120c7cdfd5d96cedb968cb3453e73a",
+  "tests/unit/test_final_consent.py": "752619db53d7f9dc2b13d8ae4ef7a8010fda57ad37201dd9b68180235a8588f5",
+  "tests/unit/test_final_facts.py": "e0a4705f1a4641a86a036883456acfd85f63bd332dd13598db0e69ab970dc6f9"
+}

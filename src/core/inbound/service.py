@@ -21,7 +21,9 @@ from src.core.ai_safety import (
     replay_requires_intervention,
 )
 from src.core.billing.suspension import is_org_suspended
-from src.core.billing.quota_reservations import QuotaLease
+from src.core.billing.quota_reservations import KnowledgeRevoked, QuotaLease
+from src.core.ai_reliability.runtime import runtime_enabled
+from src.core.ai_reliability.guardrails_v2 import claims_booking_completion_v2
 from src.core.channels.base import ChannelOutboundPort
 from src.core.channels.delivery import DeliveryUnconfirmed, provider_message_id
 from src.core.channels.instagram_adapter import InstagramOutboundAdapter
@@ -359,7 +361,7 @@ class InboundProcessingService:
         return result
 
     async def _send_automated_reply(
-        self, org_id, msg, content, tenant_config, text, nome, *, handling_type="ai_handled", dedup=False,
+        self, org_id, msg, content, tenant_config, text, nome, *, handling_type="ai_handled", dedup=False, knowledge_epoch=None,
     ):
         decorate = _get_proc_symbol("decorate_with_disclosure", decorate_with_disclosure)
         sender = _extract_from(content)
@@ -386,6 +388,24 @@ class InboundProcessingService:
                         if (isinstance(stored, str) and len(stored) > len(prefix) + len(ending)
                                 and stored.startswith(prefix) and stored.endswith(ending)):
                             decorated = stored
+            if knowledge_epoch is not None:
+                # Read entitlement and version together before saving outbound
+                # dedup or dispatching, immediately before transport send.
+                from src.core.documenti.access import snapshot_allows_rag
+                from src.core.guardrails.validator import guardrails_v2_enabled
+                try:
+                    async with asyncio.timeout(3), self.repo.pool.acquire() as conn:
+                        row = await conn.fetchrow(
+                            "SELECT *,clock_timestamp() AS verified_now FROM organizations WHERE id=$1",
+                            uuid.UUID(str(org_id)),
+                        )
+                    valid = (runtime_enabled() and guardrails_v2_enabled() and type(knowledge_epoch) is int
+                             and row is not None and row["knowledge_epoch"] == knowledge_epoch
+                             and snapshot_allows_rag(dict(row), org_id))
+                except Exception:
+                    valid = False
+                if not valid:
+                    raise KnowledgeRevoked("Knowledge access changed before dispatch")
             if dedup:
                 await self.repo.save_outbound_dedup(msg["id"], org_id, decorated)
             result = await self._send_reply(org_id, msg, content, tenant_config, decorated, handling_type)
@@ -398,16 +418,34 @@ class InboundProcessingService:
                     logger.warning("disclosure=receipt_not_persisted organization_id=%s message_id=%s", org_id, msg["id"])
             return result, decorated
 
-    async def _escalate(self, org_id, msg, content, tenant_config, text, handling_type="escalated", *, ai_name=None):
+    async def _escalate(self, org_id, msg, content, tenant_config, text, handling_type="escalated", *, ai_name=None, knowledge_epoch=None):
         """Create the staff ticket regardless of courtesy-message delivery."""
         try:
             conv = await self.repo.escalate_to_human(str(msg["conversation_id"]), org_id)
+            if not conv and runtime_enabled():
+                current = await self.repo.get_conversation(str(msg["conversation_id"]), org_id)
+                if not current or current.get("ticket_status") not in {"PENDING_STAFF", "CLAIMED"}:
+                    raise RuntimeError("Staff handoff was not persisted")
+                text = ""  # An existing ticket owns the courtesy notice.
             if conv:
-                _get_proc_symbol("enqueue_escalation", enqueue_escalation)(
-                    org_id=str(org_id), conversation_id=str(msg["conversation_id"]),
-                    contact_name=_extract_from(content) or "cliente",
-                    pool=getattr(self.repo, "pool", None),
-                )
+                try:
+                    _get_proc_symbol("enqueue_escalation", enqueue_escalation)(
+                        org_id=str(org_id), conversation_id=str(msg["conversation_id"]),
+                        contact_name=_extract_from(content) or "cliente",
+                        pool=getattr(self.repo, "pool", None),
+                    )
+                except Exception as alert_exc:
+                    # DB ticket PENDING_STAFF is already committed and authoritative.
+                    # Never roll back or re-enter escalation on alert dispatch failure.
+                    logger.warning(
+                        "escalation_alert_enqueue_failed organization_id=%s "
+                        "conversation_id=%s message_id=%s trace_id=%s error_type=%s",
+                        org_id,
+                        msg.get("conversation_id"),
+                        msg.get("id"),
+                        msg.get("trace_id", "unavailable"),
+                        type(alert_exc).__name__,
+                    )
         except Exception:
             logger.exception("Escalation failed org_id=%s message_id=%s", org_id, msg["id"])
             await self.repo.record_processing_failure(msg["id"], org_id, "escalation_failed")
@@ -420,7 +458,7 @@ class InboundProcessingService:
                     res = await self._send_reply(org_id, msg, content, tenant_config, text, handling_type)
                 else:
                     res, _ = await self._send_automated_reply(
-                        org_id, msg, content, tenant_config, text, ai_name, handling_type=handling_type,
+                        org_id, msg, content, tenant_config, text, ai_name, handling_type=handling_type, knowledge_epoch=knowledge_epoch,
                     )
                 meta_id = provider_message_id(res)
         except Exception:
@@ -568,6 +606,7 @@ class InboundProcessingService:
             return BookingApplicationResult(True)
 
     async def _process_message(self, msg: dict, lease: QuotaLease) -> ProcessingOutcome:
+        v2 = runtime_enabled()
         org_id = msg["organization_id"]
         text = msg.get("content_text", "")
         content = msg.get("content", {})
@@ -583,7 +622,12 @@ class InboundProcessingService:
         # STOP is a consent command. It must be persisted even when the
         # organization has exhausted its paid message quota.
         if self.service:
-            opt_out = await self.service.check_opt_out(text)
+            from src.core.ai_reliability.flags import _env_bool
+            if v2 or _env_bool("MELPIS_AI_REL_MULTILINGUAL_TZ"):
+                from src.core.ai_reliability.fact_contract import is_safe_opt_out
+                opt_out = {"is_opt_out": is_safe_opt_out(text), "confidence": "high"}
+            else:
+                opt_out = await self.service.check_opt_out(text)
             if opt_out["is_opt_out"]:
                 from_number = _extract_from(content)
                 contact = await self.repo.get_or_create_contact(org_id, from_number)
@@ -722,18 +766,21 @@ class InboundProcessingService:
             conversation = await conv_res if inspect.isawaitable(conv_res) else conv_res
             if (
                 isinstance(conversation, dict)
-                and conversation.get("ticket_status") == "CLAIMED"
+                and (conversation.get("ticket_status") == "CLAIMED"
+                     or (runtime_enabled() and conversation.get("ticket_status") == "PENDING_STAFF"))
             ):
                 logger.info(
-                    "Ticket %s is CLAIMED, skipping AI response for message %s",
+                    "Ticket %s is with staff, skipping AI response for message %s",
                     msg["conversation_id"],
                     msg["id"],
                 )
                 await self._finalize_message(
                     msg["id"],
-                    handling_type="claimed_by_operator",
+                    handling_type="escalated" if conversation["ticket_status"] == "PENDING_STAFF" else "claimed_by_operator",
                     organization_id=org_id,
                 )
+                if conversation["ticket_status"] == "PENDING_STAFF":
+                    return ProcessingOutcome(action="handled", handling_type="escalated", richiede_umano=True)
                 return ProcessingOutcome(action="handled", handling_type="claimed_by_operator")
 
         # ── STEP 8: Profilo Business & Configurazione Tenant ───────────────────
@@ -816,10 +863,28 @@ class InboundProcessingService:
         replay_marker_present = (
             claim_result.get("ai_reply_cache") is not None or outbound_dedup is not None
         )
+        delivery_epoch = None
+        is_deterministic_clarify = False
+
+        def policy_changed():
+            from src.core.guardrails.validator import guardrails_v2_enabled
+            return runtime_enabled() != v2 or (v2 and not guardrails_v2_enabled())
+
+        def replay_blocked(record):
+            return (policy_changed() or (record.get("inbound_runtime") == "v2") != v2
+                    or (v2 and type(record.get("knowledge_epoch")) is not int))
+
+        async def revoked_handoff():
+            # A prior delivery may already have succeeded. Never replace its
+            # payload under the same idempotency key.
+            return await self._escalate(org_id, msg, content, tenant_config, "")
+
         if replay_marker_present:
             try:
                 reservation = await quota_reservations.reserve(quota_operation)
             except Exception as exc:
+                if (v2 or policy_changed()) and isinstance(exc, KnowledgeRevoked):
+                    return await revoked_handoff()
                 logger.warning(
                     "inbound=quota_replay_verification_failed organization_id=%s message_id=%s error_type=%s",
                     org_id, msg["id"], type(exc).__name__,
@@ -828,6 +893,8 @@ class InboundProcessingService:
 
             replay_status = reservation.get("status") if reservation else None
             if replay_status == "replay":
+                if replay_blocked(reservation):
+                    return await revoked_handoff()
                 cached = reservation.get("response")
                 if isinstance(cached, str):
                     try:
@@ -872,7 +939,9 @@ class InboundProcessingService:
         # ── STEP 9: Fast-Path Statico ──────────────────────────────────────────
         # Genuine new messages retain the non-billable deterministic path.
         # Marked retries bypass it and proceed only with the A04 ledger result.
-        if not replay_marker_present and self.service:
+        if policy_changed():
+            return await revoked_handoff()
+        if not v2 and not replay_marker_present and self.service:
             fast_reply = await self.service.fast_path_match(text, business_profile_raw)
             if fast_reply:
                 nome = business_profile_raw.get("nome") or "Attivita"
@@ -899,12 +968,28 @@ class InboundProcessingService:
         q_emb = None
         variante_prompt = "control"
         canonical_response = None
+        # Global kill switch (ARRESTO): block new generations before reserving
+        # quota or invoking any provider, escalating cleanly to staff so the
+        # customer never gets a silent drop or a false confirmation.
+        from src.core.commercial_ai_profile import is_stop_mode
+        if reservation is None and not replay_marker_present and is_stop_mode():
+            logger.warning(
+                "inbound=ai_spend_stopped organization_id=%s message_id=%s",
+                org_id, msg["id"],
+            )
+            return await self._escalate(
+                org_id, msg, content, tenant_config,
+                HUMAN_WAIT_REPLY, "ai_spend_stopped",
+            )
+
         # Existing cache/dedup markers were already validated before fast path.
         # New AI work reserves here before any provider work.
         if reservation is None:
             try:
                 reservation = await quota_reservations.reserve(quota_operation)
             except Exception as exc:
+                if (v2 or policy_changed()) and isinstance(exc, KnowledgeRevoked):
+                    return await revoked_handoff()
                 logger.error(
                     "inbound=quota_reservation_unavailable organization_id=%s message_id=%s error_type=%s",
                     org_id, msg["id"], type(exc).__name__,
@@ -919,6 +1004,8 @@ class InboundProcessingService:
                 "quota_exceeded",
             )
         if reservation_status == "replay":
+            if replay_blocked(reservation):
+                return await revoked_handoff()
             cached = reservation.get("response")
             if isinstance(cached, str):
                 try:
@@ -959,11 +1046,14 @@ class InboundProcessingService:
 
         structured_booking_fields = {"booking_state_proposal", "booking_catalog_revision"}
 
+        def claims_completion(answer):
+            return _claims_booking_completion(answer) or (v2 and claims_booking_completion_v2(answer))
+
         def booking_notice(candidate, *, structured, source_intent=None):
             proposal = candidate.prenotazione
             if not (structured or proposal is not None
                     or source_intent == "booking"
-                    or _claims_booking_completion(candidate.risposta)
+                    or claims_completion(candidate.risposta)
                     or _explicit_booking_intent([text])):
                 return None
             if not candidate.richiede_umano and (
@@ -981,7 +1071,7 @@ class InboundProcessingService:
             risposta_text = parsed.risposta
             richiede_umano = parsed.richiede_umano
             pren = parsed.prenotazione
-            if replay and _claims_booking_completion(parsed.risposta):
+            if replay and claims_completion(parsed.risposta):
                 # Keep safe historical replies byte-for-byte for outbound dedup.
                 notice = booking_notice(
                     parsed, structured=structured_booking_fields.issubset(payload),
@@ -991,11 +1081,18 @@ class InboundProcessingService:
                     richiede_umano = richiede_umano or notice == BOOKING_FAILURE_REPLY
 
         async def commit_quota_if_valid(final_response, *, allow_nonbillable=False, source_intent=None):
-            nonlocal quota_ticket, risposta_text, richiede_umano
+            nonlocal quota_ticket, risposta_text, richiede_umano, delivery_epoch
             if quota_ticket is None or quota_reservations is None:
                 return
+            if policy_changed():
+                raise KnowledgeRevoked("Inbound policy changed during generation")
             if final_response is None:
                 if allow_nonbillable:
+                    if v2:
+                        if not richiede_umano:
+                            raise KnowledgeRevoked("Unverified commercial response")
+                        from src.core.guardrails.validator import FALLBACK_STAFF_TEXT
+                        risposta_text = FALLBACK_STAFF_TEXT
                     await release_quota_if_safe()
                     return
                 raise RuntimeError("A04 final response proof missing")
@@ -1041,7 +1138,7 @@ class InboundProcessingService:
             if ((candidate.richiede_umano and handoff_only)
                     or (notice == BOOKING_FAILURE_REPLY and not structured)):
                 await release_quota_if_safe()
-                risposta_text = notice or candidate.risposta
+                risposta_text = notice or (FALLBACK_STAFF_TEXT if v2 else candidate.risposta)
                 richiede_umano = True
                 return
             proposal = candidate.prenotazione
@@ -1062,11 +1159,19 @@ class InboundProcessingService:
                 final_response = validate_final_response(
                     quota_operation, quota_ticket, candidate, knowledge_epoch=final_response.knowledge_epoch,
                 )
+            if v2:
+                delivery_epoch = getattr(final_response, "knowledge_epoch", None)
+                if type(delivery_epoch) is not int:
+                    raise KnowledgeRevoked("Missing evidence")
             await lease.checkpoint()
+            if policy_changed():
+                raise KnowledgeRevoked("Inbound policy changed before commit")
             persisted = await quota_reservations.commit(quota_operation, quota_ticket, final_response)
-            apply_canonical(persisted)
             quota_ticket = None
             await lease.stop()
+            if policy_changed():
+                raise KnowledgeRevoked("Inbound policy changed during commit")
+            apply_canonical(persisted)
             await apply_structured_state(persisted)
 
         async def apply_structured_state(persisted):
@@ -1098,7 +1203,14 @@ class InboundProcessingService:
             )
             return ProcessingOutcome(action="error", handling_type="quota_reconciliation_required")
 
+        if policy_changed():
+            await release_quota_if_safe()
+            return await revoked_handoff()
         if reservation_status == "replay":
+            if v2:
+                delivery_epoch = reservation.get("knowledge_epoch")
+                if reservation.get("inbound_runtime") != "v2" or type(delivery_epoch) is not int:
+                    return await revoked_handoff()
             apply_canonical(reservation["response"], replay=True)
             await apply_structured_state(reservation["response"])
         elif self.use_orchestrator:
@@ -1144,7 +1256,17 @@ class InboundProcessingService:
                     out = await self.orchestrator.orchestrate(req)
                     risposta_text = out.response_text
                     richiede_umano = out.richiede_umano
-                    if out.source in {"fast_path", "manual_gate"}:
+                    if v2 and out.source == "fast_path":
+                        await release_quota_if_safe()
+                        return await revoked_handoff()
+                    if v2 and out.source == "deterministic_clarify":
+                        if type(out._knowledge_epoch) is not int:
+                            await release_quota_if_safe()
+                            return await revoked_handoff()
+                        delivery_epoch = out._knowledge_epoch
+                        is_deterministic_clarify = True
+                        await release_quota_if_safe()
+                    elif out.source in {"fast_path", "manual_gate"}:
                         await release_quota_if_safe()
                     else:
                         await commit_quota_if_valid(
@@ -1153,6 +1275,18 @@ class InboundProcessingService:
                         )
                 except Exception as exc:
                     await release_quota_if_safe()
+                    if (v2 or policy_changed()) and isinstance(exc, KnowledgeRevoked):
+                        return await revoked_handoff()
+                    from src.core.provider_budget import SpendDenied
+                    if isinstance(exc, SpendDenied) or is_stop_mode():
+                        logger.warning(
+                            "inbound=ai_budget_blocked organization_id=%s message_id=%s error_type=%s",
+                            org_id, msg["id"], type(exc).__name__,
+                        )
+                        return await self._escalate(
+                            org_id, msg, content, tenant_config,
+                            HUMAN_WAIT_REPLY, "ai_budget_blocked",
+                        )
                     logger.error(
                         "inbound=generation_or_commit_failed organization_id=%s message_id=%s error_type=%s",
                         org_id, msg["id"], type(exc).__name__,
@@ -1178,25 +1312,52 @@ class InboundProcessingService:
                 )
             except Exception as exc:
                 await release_quota_if_safe()
+                if (v2 or policy_changed()) and isinstance(exc, KnowledgeRevoked):
+                    return await revoked_handoff()
+                from src.core.provider_budget import SpendDenied
+                if isinstance(exc, SpendDenied) or is_stop_mode():
+                    logger.warning(
+                        "inbound=legacy_ai_budget_blocked organization_id=%s message_id=%s error_type=%s",
+                        org_id, msg["id"], type(exc).__name__,
+                    )
+                    return await self._escalate(
+                        org_id, msg, content, tenant_config,
+                        HUMAN_WAIT_REPLY, "ai_budget_blocked",
+                    )
                 logger.error(
                     "inbound=legacy_generation_failed organization_id=%s message_id=%s error_type=%s",
                     org_id, msg["id"], type(exc).__name__,
                 )
                 return ProcessingOutcome(action="error", handling_type="ai_generation_failed")
+            if v2 and legacy_res.handled:
+                richiede_umano = legacy_res.richiede_umano
+                risposta_text = legacy_res.response_text
             if legacy_res.handled:
-                try:
-                    await commit_quota_if_valid(
-                        legacy_res.quota_final,
-                        allow_nonbillable=legacy_res.quota_exempt,
-                        source_intent=getattr(legacy_res.intent_result, "intent", None),
-                    )
-                except Exception as exc:
+                if (v2 and getattr(legacy_res, "motivo", None) == "clarification_required"
+                        and not legacy_res.richiede_umano):
+                    if type(getattr(legacy_res, "knowledge_epoch", None)) is not int:
+                        await release_quota_if_safe()
+                        return await revoked_handoff()
+                    delivery_epoch = legacy_res.knowledge_epoch
                     await release_quota_if_safe()
-                    logger.error(
-                        "inbound=quota_commit_failed organization_id=%s message_id=%s error_type=%s",
-                        org_id, msg["id"], type(exc).__name__,
-                    )
-                    return ProcessingOutcome(action="error", handling_type="quota_commit_failed")
+                else:
+                    try:
+                        await commit_quota_if_valid(
+                            legacy_res.quota_final,
+                            allow_nonbillable=legacy_res.quota_exempt,
+                            source_intent=getattr(legacy_res.intent_result, "intent", None),
+                        )
+                    except Exception as exc:
+                        await release_quota_if_safe()
+                        if (v2 or policy_changed()) and isinstance(exc, KnowledgeRevoked):
+                            return await revoked_handoff()
+                        logger.error(
+                            "inbound=quota_commit_failed organization_id=%s message_id=%s error_type=%s",
+                            org_id, msg["id"], type(exc).__name__,
+                        )
+                        return ProcessingOutcome(action="error", handling_type="quota_commit_failed")
+                if policy_changed():
+                    return await revoked_handoff()
                 if canonical_response is not None:
                     proposal = canonical_response.get("prenotazione")
                     if isinstance(proposal, dict):
@@ -1207,11 +1368,11 @@ class InboundProcessingService:
                 nome = business_profile_raw.get("nome") or "Attivita"
                 if richiede_umano:
                     return await self._escalate(
-                        org_id, msg, content, tenant_config, risposta_text, ai_name=nome,
+                        org_id, msg, content, tenant_config, risposta_text, ai_name=nome, knowledge_epoch=delivery_epoch,
                     )
                 response = risposta_text if canonical_response is not None else legacy_res.response_text
                 try:
-                    res, _ = await self._send_automated_reply(org_id, msg, content, tenant_config, response, nome)
+                    res, _ = await self._send_automated_reply(org_id, msg, content, tenant_config, response, nome, knowledge_epoch=delivery_epoch)
                     meta_id = provider_message_id(res)
                     await self._finalize_message(
                         msg["id"],
@@ -1220,7 +1381,18 @@ class InboundProcessingService:
                         organization_id=org_id,
                     )
                 except Exception as e:
-                    logger.error("Legacy reply send failed for %s: %s", msg["id"], e)
+                    if v2 and isinstance(e, KnowledgeRevoked):
+                        return await revoked_handoff()
+                    from src.whatsapp.service import DeliveryUnconfirmed
+                    if not isinstance(e, DeliveryUnconfirmed):
+                        try:
+                            await self.repo.record_processing_failure(msg["id"], org_id, "meta_send_failed")
+                        except Exception:
+                            pass
+                    logger.error(
+                        "Legacy reply send failed organization_id=%s message_id=%s trace_id=%s error_type=%s",
+                        org_id, msg["id"], msg.get("trace_id", "unavailable"), type(e).__name__,
+                    )
                     return ProcessingOutcome(action="error", handling_type="delivery_failed", error=str(e))
                 return ProcessingOutcome(action="handled", handling_type="ai_handled")
 
@@ -1239,6 +1411,8 @@ class InboundProcessingService:
                 )
             except Exception as exc:
                 await release_quota_if_safe()
+                if (v2 or policy_changed()) and isinstance(exc, KnowledgeRevoked):
+                    return await revoked_handoff()
                 logger.error(
                     "inbound=quota_commit_failed organization_id=%s message_id=%s error_type=%s",
                     org_id, msg["id"], type(exc).__name__,
@@ -1273,6 +1447,8 @@ class InboundProcessingService:
 
         # Only durable, guardrail-approved data may authorize this deterministic
         # application action. Replay resumes it without another provider call.
+        if policy_changed():
+            return await revoked_handoff()
         if canonical_response is not None:
             booking_result = await self._apply_committed_booking(org_id, msg, content, canonical_response)
             richiede_umano = richiede_umano or booking_result.requires_staff
@@ -1281,11 +1457,12 @@ class InboundProcessingService:
         nome_attivita = (business_profile_raw or {}).get("nome") or "Attivita"
 
         if richiede_umano:
-            return await self._escalate(org_id, msg, content, tenant_config, risposta_text, ai_name=nome_attivita)
+            return await self._escalate(org_id, msg, content, tenant_config, risposta_text, ai_name=nome_attivita, knowledge_epoch=delivery_epoch)
 
         try:
             res, decorated = await self._send_automated_reply(
-                org_id, msg, content, tenant_config, risposta_text, nome_attivita, dedup=True,
+                org_id, msg, content, tenant_config, risposta_text, nome_attivita,
+                dedup=not is_deterministic_clarify, knowledge_epoch=delivery_epoch,
             )
             meta_message_id = provider_message_id(res)
             await self._finalize_message(
@@ -1295,7 +1472,15 @@ class InboundProcessingService:
                 organization_id=org_id,
             )
         except Exception as e:
-            logger.error("Meta send failed for %s: %s", msg["id"], e)
+            if v2 and isinstance(e, KnowledgeRevoked):
+                return await revoked_handoff()
+            from src.whatsapp.service import DeliveryUnconfirmed
+            if not isinstance(e, DeliveryUnconfirmed):
+                try:
+                    await self.repo.record_processing_failure(msg["id"], org_id, "meta_send_failed")
+                except Exception:
+                    pass
+            logger.error("Meta send failed for %s: %s", msg["id"], type(e).__name__)
             return ProcessingOutcome(
                 action="error",
                 error=str(e),
@@ -1304,7 +1489,7 @@ class InboundProcessingService:
 
         # Se in modalità legacy e sussistono le condizioni, salva in FAQ Cache
         if (
-            not self.use_orchestrator
+            not v2 and not self.use_orchestrator
             and esito
             and intent_result
             and intent_result.intent == "faq"

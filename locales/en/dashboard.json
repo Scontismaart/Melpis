@@ -433,7 +433,14 @@
       "file_limit_unknown": "The technical file limit is unavailable; try again later.",
       "file_quota_breakdown": "Known original bytes: {{committed}} MB committed, {{reserved}} MB reserved",
       "file_quota_remaining": "Remaining: {{remaining}} MB",
-      "file_quota_per_file": "Commercial per-file limit: {{perFile}} MB"
+      "file_quota_per_file": "Commercial per-file limit: {{perFile}} MB",
+      "ocr_review_stat": "{{count}} pending OCR review",
+      "ocr_review_badge": "Review required (OCR)",
+      "ocr_review_availability": "Held for OCR review (blocked for automatic replies)",
+      "ocr_review_banner_title": "Scanned documents pending OCR review",
+      "ocr_review_banner_item": "{{name}} — OCR scan detected ({{pages}} pages): review or replace with verified text.",
+      "ocr_review_banner_note": "Automatic OCR scans are not authorized for automatic answers on prices or terms. Other verified sources (Business data, FAQs, text documents, and web pages) remain usable. Replace the file with a native text PDF or verified text using “Replace document”.",
+      "ocr_review_card_notice": "{{pages}} scanned pages detected: automatic OCR cannot authorize prices or commercial terms. Other verified sources remain usable. Verify the facts and upload a controlled text file via “Replace document”."
     }
   },
   "modals": {

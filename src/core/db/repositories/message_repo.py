@@ -206,7 +206,7 @@ class MessageRepository(TenantScopedRepository):
             async with conn.transaction():
                 row = await conn.fetchrow(
                     """SELECT id, direction, status, billed_at, ai_reply_cache, sent_at, replied_at,
-                              quota_exceeded_at, processing_at, deleted_at
+                              quota_exceeded_at, processing_at, heartbeat_at, deleted_at
                          FROM messages
                         WHERE id=$1::uuid AND organization_id=$2::uuid
                           AND ($3::bigint IS NULL OR created_at >= to_timestamp($3::bigint + 1)) FOR UPDATE""",
@@ -230,19 +230,19 @@ class MessageRepository(TenantScopedRepository):
                     return {"status": "legacy_charge_pending"}
                 if row["status"] not in {"received_pending_ai", "processing"}:
                     return {"status": "invalid_state"}
-                if (row["processing_at"] is not None and cache_val is None
-                        and (datetime.now(timezone.utc) - row["processing_at"]).total_seconds() < 30):
-                    return {"status": "currently_processing"}
-                if cache_val is None:
-                    await conn.execute(
-                        """UPDATE messages
-                              SET status='processing', claimed_at=COALESCE(claimed_at, now()),
-                                  heartbeat_at=now(), processing_at=now(), updated_at=now()
-                            WHERE id=$1::uuid AND organization_id=$2::uuid
-                              AND direction='inbound'
-                              AND status IN ('received_pending_ai','processing')""",
-                        msg_id, org_id,
-                    )
+                if row["processing_at"] is not None:
+                    last_touch = max(row["processing_at"], row["heartbeat_at"] or row["processing_at"])
+                    if (datetime.now(timezone.utc) - last_touch).total_seconds() < 30:
+                        return {"status": "currently_processing"}
+                await conn.execute(
+                    """UPDATE messages
+                          SET status='processing', claimed_at=COALESCE(claimed_at, now()),
+                              heartbeat_at=now(), processing_at=now(), updated_at=now()
+                        WHERE id=$1::uuid AND organization_id=$2::uuid
+                          AND direction='inbound'
+                          AND status IN ('received_pending_ai','processing')""",
+                    msg_id, org_id,
+                )
                 return {"status": "claimed", "ai_reply_cache": cache_val}
 
     async def try_mark_replied(self, message_id, handling_type: str | None = None, *,

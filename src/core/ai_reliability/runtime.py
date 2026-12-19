@@ -1,0 +1,265 @@
+"""Default-off evidence boundary shared by both inbound workers."""
+import asyncio
+from dataclasses import dataclass
+from datetime import datetime, timezone
+import json
+import re
+
+from src.core.ai_reliability.evidence_decision import decide
+from src.core.ai_reliability.fact_contract import (
+    ResolvedRequest,
+    IT_MONTHS,
+    classify_multilingual_request,
+    extract_verified_facts_from_chunks,
+)
+from src.core.ai_reliability.flags import _env_bool
+from src.core.ai_reliability.hybrid_retrieval import extract_explicit_codes
+from src.core.ai_reliability.guardrails_v2 import (
+    compose_deterministic_response,
+    extract_money_amounts_v2,
+    has_negated_policy_contradiction,
+    validate_response_v2,
+)
+from src.core.ai_reliability.scoped_projection import Snapshot, project
+from src.core.documenti.rag_context import ContestoDocumenti, require_current_context
+from src.core.guardrails.validator import EsitoValidazione, FALLBACK_STAFF_TEXT, guardrails_v2_enabled
+
+
+def runtime_enabled() -> bool:
+    return _env_bool("MELPIS_AI_REL_RUNTIME_V2")
+
+
+def _detect_language(question: str) -> str:
+    low = (question or "").casefold()
+    if re.search(r"\b(?:how much|what are|do you|price|hours|please|which|opening|available)\b", low):
+        return "en"
+    if re.search(r"\b(?:combien|quel(?:le)?s?|horaires?|tarif|prix|ouvert|bonjour|merci)\b", low):
+        return "fr"
+    if re.search(r"\b(?:wie viel|was kostet|wann|öffnungszeiten|preis|geöffnet|bitte|danke)\b", low):
+        return "de"
+    if re.search(r"\b(?:cu[áa]nto|cu[áa]l(?:es)?|horario|precio|tarifa|abierto|gracias|hola)\b", low):
+        return "es"
+    return "it"
+
+
+async def _read_profile(repo, org_id):
+    org_repo = repo if callable(getattr(repo, "get_organization", None)) else getattr(repo, "org_repo", repo)
+    async with asyncio.timeout(3):
+        row = await org_repo.get_organization(org_id)
+    if not row or str(row["id"]) != str(org_id):
+        raise PermissionError("missing tenant profile")
+    if (row.get("suspended_at") is not None
+            or row.get("deleted_at") is not None
+            or str(row.get("subscription_status") or "").lower() in {"canceled", "unpaid"}):
+        raise PermissionError("tenant suspended or inactive")
+    raw = row["business_profile"]
+    profile = json.loads(raw) if isinstance(raw, str) else raw
+    if not isinstance(profile, dict):
+        raise ValueError("invalid tenant profile")
+    return profile
+
+
+# No free-form slot assertions. The canonical booking service owns availability.
+_SLOT = re.compile(
+    r"\b(?:disponibil\w*|disponible\w*|availab\w*|verf[üu]gbar\w*|slot\w*|"
+    r"liber[ioa]|libre\w*|frei\w*|free (?:seats?|tables?|slots?)|al completo|fully booked|ausgebucht|complet[oa]?)\b", re.I)
+_TIME = re.compile(r"(?<!\d)\d{1,2}[:h]\d{2}\b")
+_HOURS = re.compile(r"(?:orari|hours|horaires|horario|öffnungszeiten)\s*:?\s*", re.I)
+
+
+def _match_price_subjects(facts, message: str) -> set[str]:
+    """Only a whole name or code identifies a tariff. Retrieval is not a catalog."""
+    matched = {
+        f.subject for f in facts if f.attribute == "price" and not f.expired
+        and any(
+            part.strip() and re.search(
+                r"(?<![\w-])" + re.escape(part.strip()) + r"(?![\w-])", message, re.I
+            ) for part in f.subject.split("|")
+        )
+    }
+    codes = {c.casefold() for c in extract_explicit_codes(message)}
+    if codes and codes != {item.partition("|")[0].strip().casefold() for item in matched}:
+        return set()
+    if matched:
+        # Mask known names first, so a conjunction within a label is harmless.
+        # An extra coordinated variant must have its own verified identity.
+        labels = {part.strip() for item in matched for part in item.split("|") if part.strip()}
+        alternatives = "|".join(re.escape(x) for x in sorted(labels, key=len, reverse=True))
+        masked = re.sub(r"(?<![\w-])(?:" + alternatives + r")(?![\w-])", "#", message, flags=re.I)
+        joiner = r"\s*(?:[&+/]|\b(?:e|o|and|or|et|ou|und|oder|y)\b)\s*"
+        if re.search(r"#" + joiner + r"\w|\w" + joiner + "#", masked, re.I):
+            return set()
+    return matched
+
+
+_CLOSED = re.compile(r"(?:chius[oiae]|closed|ferm[ée]e?s?|geschlossen|cerrad[oa]s?)")
+_COPULA = re.compile(r"(?:(?:siamo|we are|nous sommes|wir sind|estamos)\s+)?")
+
+
+def _exception_matches(text, dates, exceptions):
+    """Match the entire answer, not a keyword within a contradictory sentence."""
+    if len(set(dates)) != 1:
+        return False
+    values = {" ".join(f.value.casefold().split()).rstrip(".") for f in exceptions}
+    if len(values) != 1:
+        return False
+    value = values.pop()
+    day = datetime.fromisoformat(dates[0])
+    label = f"{day.day} {IT_MONTHS[day.month - 1]}"
+    body = " ".join(text.casefold().split()).rstrip(".!")
+    body = re.sub(
+        rf"^(?:(?:il|on|le|am|el) )?(?:{day.date().isoformat()}|{label}(?: {day.year})?)(?:[:,] | )",
+        "", body, count=1,
+    )
+    body = _COPULA.sub("", body, count=1)
+    if body == value and value:
+        return True
+    # A shorter closed notice is allowed only for a full-day closure.
+    # Preserve partial openings, exclusions and qualifications verbatim.
+    return bool(_CLOSED.fullmatch(body) and (
+        _CLOSED.fullmatch(value) or re.fullmatch(r"chius[oiae] per (?:natale|pasqua|capodanno)", value)
+    ))
+
+
+@dataclass(frozen=True)
+class Evidence:
+    context: ContestoDocumenti
+    profile: dict
+    request: ResolvedRequest
+    question: str
+    clarification_text: str | None = None
+
+    def validate(self, result: EsitoValidazione) -> EsitoValidazione:
+        if result.azione == "block":
+            return result
+        text = result.testo.strip()
+        reason = None
+        tenant = str(self.context.chunks[0]["organization_id"]) if self.context.chunks else ""
+        facts = extract_verified_facts_from_chunks(tenant, self.context.chunks) if tenant else []
+
+        # Negated policy contradiction check (e.g. "Animali: non ammessi" vs "Sì, accettiamo animali")
+        if has_negated_policy_contradiction(text, facts):
+            reason = "negated_policy_contradiction"
+
+        # Currency, swap, bare-price, and requested-service tariff verification
+        if reason is None and (extract_money_amounts_v2(text, include_bare=True) or re.search(
+            r"(?:[$£¥]|\b(?:USD|GBP|CHF|CAD|JPY|AUD)\b)\s*\d"
+            r"|\d\s*(?:[$£¥]|(?:USD|GBP|CHF|CAD|JPY|AUD|dollars?|dollari|dollaro|pounds?|sterlin[ae]|francs?|franch[io]|franken|yen)\b)",
+            text, re.I,
+        )):
+            v2_check = validate_response_v2(
+                text,
+                evidence_chunks=self.context.chunks,
+                verified_facts=facts,
+                language=self.request.language,
+            )
+            if v2_check.action == "block":
+                reason = v2_check.violations[0] if v2_check.violations else "unverified_price"
+            else:
+                requested = _match_price_subjects(facts, self.question)
+                answered = _match_price_subjects(facts, text)
+                if not requested or requested != answered:
+                    reason = "wrong_requested_tariff"
+
+        if reason is None and _SLOT.search(text):
+            reason = "unverified_availability"
+        elif reason is None and ("hours" in self.request.sub_intents or (_TIME.search(text) and self.request.intent != "booking")):
+            hours = str(self.profile.get("orari") or "").strip().rstrip(".")
+            hours_facts = [f for f in facts if f.attribute == "hours" and not f.expired]
+            # If the question targets a date that has a verified exception, the reply MUST reflect that exception!
+            date_exceptions = [
+                f for f in hours_facts
+                if f.subject in self.request.resolved_dates
+            ]
+            if date_exceptions:
+                if not _exception_matches(text, self.request.resolved_dates, date_exceptions):
+                    reason = "missed_hours_exception"
+            else:
+                matches_profile = bool(hours) and _HOURS.sub("", text, count=1).rstrip(".").casefold() == hours.casefold()
+                allowed_times = set(_TIME.findall(hours))
+                for hf in hours_facts:
+                    allowed_times.update(_TIME.findall(hf.value))
+                    for q in hf.qualifiers:
+                        allowed_times.update(_TIME.findall(q))
+                reply_times = set(_TIME.findall(text))
+                matches_doc_hours = (
+                    not (reply_times - allowed_times)
+                    and any(
+                        hf.value.casefold() in text.casefold()
+                        and all(q.casefold() in text.casefold() for q in hf.qualifiers)
+                        for hf in hours_facts if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", hf.subject)
+                    )
+                )
+                if not (matches_profile or matches_doc_hours):
+                    reason = "unverified_hours"
+        if reason:
+            return EsitoValidazione("block", FALLBACK_STAFF_TEXT, reason, (reason,))
+        return result
+
+    async def current(self, documents, organizations, org_id) -> bool:
+        try:
+            if not guardrails_v2_enabled() or await _read_profile(organizations, org_id) != self.profile:
+                return False
+            await require_current_context(self.context, documents, org_id)
+            return True
+        except Exception:
+            return False
+
+
+async def prepare(context, organizations, org_id, question) -> Evidence | None:
+    """Only DB-scoped published documents and the live business profile are supported."""
+    if not guardrails_v2_enabled() or type(context.knowledge_epoch) is not int:
+        return None
+    tenant, epoch = str(org_id), context.knowledge_epoch
+    try:
+        now = datetime.now(timezone.utc)
+        profile = await _read_profile(organizations, org_id)
+        snapshot = Snapshot(tenant, epoch, profile, {}, (), (), frozenset({"profile"}))
+        rows = project(snapshot, tenant=tenant, epoch=epoch, now=now)
+        for chunk in context.chunks:
+            metadata = chunk.get("metadata") or {}
+            # Never grant authority from document metadata. The repository enforces
+            # index_verified in SQL and returns the owning tenant and revision.
+            if (str(chunk.get("organization_id")) != tenant or not chunk.get("document_id")
+                    or type(chunk.get("revision")) is not int or chunk.get("is_active") is not True
+                    or chunk.get("stato") != "indicizzata" or chunk.get("index_verified", True) is not True
+                    or metadata.get("ocr_review_required", False) is not False):
+                return None
+            rows.append(dict(chunk, doc_id=str(chunk["document_id"]), organization_id=tenant))
+        if not rows:
+            return None
+        clock = now.isoformat()
+        lang = _detect_language(question)
+        request = classify_multilingual_request(question, language=lang, frozen_clock_iso=clock)
+        decision = decide(request, question, rows, tenant=tenant, epoch=epoch, clock=clock)
+        if decision == "clarification_required":
+            facts = extract_verified_facts_from_chunks(tenant, rows, frozen_clock_iso=clock)
+            options = sorted({
+                f.subject.split("|")[-1].strip() or f.subject.strip()
+                for f in facts
+                if f.attribute == "price" and not f.expired
+            })
+            if len(options) >= 2:
+                clarify_txt = compose_deterministic_response(
+                    language=lang,
+                    outcome="clarify",
+                    facts=facts,
+                    ambiguous_options=", ".join(options[:4]),
+                )
+                payload = [{"source": row.get("tipo"), "field": row.get("field_name"),
+                            "content": row["content"]} for row in rows]
+                return Evidence(
+                    ContestoDocumenti(json.dumps(payload, ensure_ascii=False), rows, epoch, "verified"),
+                    profile,
+                    request,
+                    question,
+                    clarification_text=clarify_txt,
+                )
+            return None
+        if decision != "generation_required" or request.is_availability_check:
+            return None
+        payload = [{"source": row.get("tipo"), "field": row.get("field_name"),
+                    "content": row["content"]} for row in rows]
+        return Evidence(ContestoDocumenti(json.dumps(payload, ensure_ascii=False), rows, epoch, "verified"), profile, request, question)
+    except Exception:
+        return None

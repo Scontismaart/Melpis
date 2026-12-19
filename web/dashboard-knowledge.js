@@ -138,13 +138,15 @@
       }
       function clearPrivateDOM() {
         [kbFAQList, docLibrary, kbWebList, kbServiziTbody, docFontiList,
-          document.getElementById("kb-conflitti-dettagli")].forEach((node) => node?.replaceChildren());
+          document.getElementById("kb-conflitti-dettagli"),
+          document.getElementById("kb-ocr-review-list")].forEach((node) => node?.replaceChildren());
         [kbFAQDomanda, kbFAQRisposta, kbFAQEditId, docCaricaTesto, docCaricaNome,
           kbWebUrlInput, kbOrariInput, docQuery, docFile].forEach((node) => { if (node) node.value = ""; });
         [kbFAQFormStatus, docCaricaStatus, kbWebImportStatus, kbDatiSaveStatus,
           docRispostaText].forEach((node) => { if (node) node.textContent = ""; });
         [docRisposta, docFonti, document.getElementById("kb-conflitti-banner"),
-          document.getElementById("kb-conflitti-parziali")]
+          document.getElementById("kb-conflitti-parziali"),
+          document.getElementById("kb-ocr-review-banner")]
           .forEach((node) => { if (node) node.hidden = true; });
         if (kbFAQFormCard) kbFAQFormCard.style.display = "none";
         document.querySelectorAll("[id^='kb-badge-'], [id^='kb-stat-'], [id^='kb-'][id$='-status-text'], [id^='kb-'][id$='-updated-text']")
@@ -259,7 +261,44 @@
           const statDocMeta = document.getElementById("kb-stat-doc-meta");
           if (statDoc) statDoc.textContent = `${data.documenti?.attive || 0}/${data.documenti?.totale || 0}`;
           if (statDocMeta) {
-            statDocMeta.textContent = data.documenti?.errori ? `${data.documenti.errori} con errore` : "Tutti indicizzati";
+            if (data.documenti?.errori) {
+              statDocMeta.textContent = `${data.documenti.errori} con errore`;
+            } else if (data.documenti?.da_verificare) {
+              statDocMeta.textContent = _tDash("knowledge.runtime.ocr_review_stat", "{{count}} da verificare (OCR)", { count: data.documenti.da_verificare });
+            } else {
+              statDocMeta.textContent = "Tutti indicizzati";
+            }
+          }
+
+          const bannerOcr = document.getElementById("kb-ocr-review-banner");
+          const listOcr = document.getElementById("kb-ocr-review-list");
+          const titleOcr = document.getElementById("kb-ocr-review-title");
+          const noteOcr = document.getElementById("kb-ocr-review-note");
+          const ocrDocs = Array.isArray(data.ocr_review_documents) ? data.ocr_review_documents : [];
+          if (bannerOcr && listOcr) {
+            listOcr.innerHTML = "";
+            if (ocrDocs.length > 0) {
+              if (titleOcr) {
+                titleOcr.textContent = _tDash("knowledge.runtime.ocr_review_banner_title", "Documenti scansionati in revisione OCR");
+              }
+              if (noteOcr) {
+                noteOcr.textContent = _tDash("knowledge.runtime.ocr_review_banner_note",
+                  "Le scansioni OCR non sono autorizzate per risposte automatiche su prezzi o condizioni. Le altre fonti verificate (Dati struttura, FAQ, documenti testuali e pagine web) restano utilizzabili. Sostituisci il file con un PDF testuale o testo controllato tramite “Sostituisci documento”.");
+              }
+              ocrDocs.forEach((item) => {
+                const row = document.createElement("div");
+                row.className = "kb-conflict-item";
+                const name = typeof item === "string" ? item : (item?.nome || "");
+                const pages = typeof item === "object" && Number.isFinite(item?.ocr_pages) ? item.ocr_pages : 0;
+                row.textContent = _tDash("knowledge.runtime.ocr_review_banner_item",
+                  "{{name}} — scansione OCR rilevata ({{pages}} pagine): verifica o sostituisci con testo controllato.",
+                  { name, pages });
+                listOcr.appendChild(row);
+              });
+              bannerOcr.hidden = false;
+            } else {
+              bannerOcr.hidden = true;
+            }
           }
 
           const statWeb = document.getElementById("kb-stat-web");
@@ -1010,6 +1049,11 @@
             const replacementInProgress = doc.index_status === "in_progress";
             const replacementFailed = doc.index_status === "failed";
             const replacementInterrupted = doc.index_status === "interrupted";
+            const ocrPages = Number.isInteger(doc.ocr_pages) ? doc.ocr_pages
+              : (Number.isInteger(doc.metadata?.ocr_pages) ? doc.metadata.ocr_pages : 0);
+            const ocrReviewRequired = doc.ocr_review_required === true
+              || doc.metadata?.ocr_review_required === true
+              || ocrPages > 0;
             const hasPublishedVersion = ragEnabled === true && doc.is_active === true
               && doc.stato === "indicizzata" && doc.index_verified === true;
             if (replacementInProgress) {
@@ -1020,6 +1064,9 @@
               badgeStato.textContent = replacementFailed
                 ? _tDash("knowledge.runtime.document_index_failed_badge", "Aggiornamento non riuscito")
                 : _tDash("knowledge.runtime.document_index_interrupted_badge", "Aggiornamento interrotto");
+            } else if (ocrReviewRequired) {
+              badgeStato.className = "kb-badge kb-badge-warning";
+              badgeStato.textContent = _tDash("knowledge.runtime.ocr_review_badge", "Da verificare (OCR)");
             } else if (doc.index_verified === false) {
               badgeStato.className = "kb-badge kb-badge-warning";
               badgeStato.textContent = "Da reindicizzare";
@@ -1065,12 +1112,23 @@
               || (ragEnabled === true && (typeof doc.is_active !== "boolean" || typeof doc.index_verified !== "boolean"));
             availabilityMeta.textContent = availabilityUnknown
               ? _tDash("knowledge.runtime.document_availability_unknown", "Disponibilità non verificata")
-              : ragEnabled === true && doc.is_active === true && doc.index_verified === true && doc.stato === "indicizzata"
-                ? _tDash("knowledge.runtime.document_available", "Disponibile alla Knowledge Base")
-                : _tDash("knowledge.runtime.document_unavailable", "Non disponibile alla Knowledge Base");
+              : ocrReviewRequired
+                ? _tDash("knowledge.runtime.ocr_review_availability", "In revisione OCR (bloccato per risposte automatiche)")
+                : ragEnabled === true && doc.is_active === true && doc.index_verified === true && doc.stato === "indicizzata"
+                  ? _tDash("knowledge.runtime.document_available", "Disponibile alla Knowledge Base")
+                  : _tDash("knowledge.runtime.document_unavailable", "Non disponibile alla Knowledge Base");
 
             metaRow.append(badgeStato, chunkMeta, pageMeta, revisionMeta, availabilityMeta, dateMeta);
             main.append(title, metaRow);
+            if (ocrReviewRequired) {
+              const ocrNotice = document.createElement("p");
+              ocrNotice.className = "kb-document-ocr-notice kb-document-index-update-notice";
+              ocrNotice.dataset.ocrReviewNotice = "true";
+              ocrNotice.textContent = _tDash("knowledge.runtime.ocr_review_card_notice",
+                "Rilevate {{pages}} pagine scansionate: l'OCR automatico non autorizza prezzi o condizioni commerciali. Le altre fonti verificate restano utilizzabili. Verifica i dati e carica un file testuale controllato tramite “Sostituisci documento”.",
+                { pages: ocrPages });
+              main.appendChild(ocrNotice);
+            }
             if (hasPublishedVersion && (replacementInProgress || replacementFailed || replacementInterrupted)) {
               const updateNotice = document.createElement("p");
               updateNotice.className = "kb-document-index-update-notice";

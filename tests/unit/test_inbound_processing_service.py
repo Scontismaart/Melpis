@@ -521,3 +521,136 @@ async def test_step11_heartbeat_cancelled_in_finally_scenario_5(base_config, moc
         # Yield to event loop to confirm clean termination
         await asyncio.sleep(0)
         assert heartbeat_task_ref.cancelled() or heartbeat_task_ref.done()
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", [
+    "fresh", "replay", "legacy", "revoked", "old", "unassigned",
+    "rollback", "guard_off", "flip_reserve", "flip_commit", "false_commit", "false_replay",
+])
+async def test_runtime_delivery_boundary(base_config, mock_deps, monkeypatch, mode):
+    monkeypatch.setenv("MELPIS_AI_REL_RUNTIME_V2", "true")
+    monkeypatch.setenv("MELPIS_AI_REL_GUARDRAILS_V2", "true")
+    repo, quota = mock_deps["repo"], mock_deps["quota"]
+    msg = {
+        "id": uuid.uuid4(), "organization_id": uuid.uuid4(), "conversation_id": uuid.uuid4(),
+        "content_text": "A che ora aprite?", "content": {"from": "+393401122334"},
+    }
+    payload = {"risposta": "Alle 19.", "richiede_umano": False, "motivo": "",
+               "categoria": "faq", "prenotazione": None}
+    if mode.startswith("false_"):
+        payload["risposta"] = "Abbiamo confermato il tavolo."
+    final = SimpleNamespace(serialized=json.dumps(payload), knowledge_epoch=5)
+    orch = AsyncMock()
+    out = OrchestrationOutput(response_text="Alle 19.", richiede_umano=False, intent="faq", source="llm")
+    out._quota_final = final
+    orch.orchestrate.return_value = out
+    svc = InboundProcessingService(app_config=base_config, repo=repo, service=mock_deps["service"],
+                                   booking_service=mock_deps["booking_service"], orchestrator=orch)
+    if mode == "legacy":
+        svc.use_orchestrator = False
+        svc.legacy_pipeline = AsyncMock()
+        svc.legacy_pipeline.execute.return_value = SimpleNamespace(
+            handled=True, richiede_umano=False, response_text="Alle 19.", quota_final=final,
+            quota_exempt=False, intent_result=None,
+        )
+    if mode == "rollback":
+        monkeypatch.setenv("MELPIS_AI_REL_RUNTIME_V2", "false")
+    if mode == "guard_off":
+        monkeypatch.setenv("MELPIS_AI_REL_GUARDRAILS_V2", "false")
+    if mode == "flip_commit":
+        def commit(*args):
+            monkeypatch.setenv("MELPIS_AI_REL_RUNTIME_V2", "false")
+            return payload
+        quota.commit.side_effect = commit
+    replay_modes = {"replay", "old", "unassigned", "rollback", "guard_off", "flip_reserve", "false_replay"}
+    if mode in replay_modes:
+        repo.claim_message_for_processing.return_value["ai_reply_cache"] = {"text": "unsafe"}
+        quota.reserve.return_value = {"status": "replay", "response": payload, "knowledge_epoch": 5}
+        if mode not in {"old", "unassigned"}:
+            quota.reserve.return_value["inbound_runtime"] = "v2"
+    if mode == "flip_reserve":
+        def reserve(*args):
+            monkeypatch.setenv("MELPIS_AI_REL_GUARDRAILS_V2", "false")
+            return quota.reserve.return_value
+        quota.reserve.side_effect = reserve
+    blocked = mode in {"rollback", "guard_off", "flip_reserve", "flip_commit"}
+    if blocked:
+        # An invalid payload would fail canonical validation if reached.
+        payload["booking_state_proposal"] = {}
+        if mode != "flip_commit":
+            payload["prenotazione"] = "invalid"
+        svc._apply_committed_booking = AsyncMock()
+    if mode == "unassigned":
+        repo.escalate_to_human.return_value = None
+    read = repo.pool.acquire.return_value.__aenter__.return_value.fetchrow
+    read.return_value = {"knowledge_epoch": 5 if mode in {"fresh", "replay", "false_replay", "false_commit"} else 6}
+    with patch("src.core.inbound.service.load_tenant_config"), \
+         patch("src.core.documenti.access.snapshot_allows_rag", return_value=True), \
+         patch("src.core.inbound.service.enqueue_escalation") as notify, \
+         patch.object(svc, "_send_reply", new_callable=AsyncMock) as send:
+        send.return_value = {"wam_id": "meta-1"}
+        result = await svc.process_message(msg)
+        mock_deps["service"].fast_path_match.assert_not_awaited()
+        if blocked:
+            svc._apply_committed_booking.assert_not_awaited()
+            repo.save_outbound_dedup.assert_not_awaited()
+        if mode in replay_modes:
+            orch.orchestrate.assert_not_awaited()
+            quota.commit.assert_not_awaited()
+        if mode in {"fresh", "replay"}:
+            assert result.handling_type == "ai_handled"
+            assert send.await_args.args[4] == "Alle 19."
+            assert read.await_args.args[1] == msg["organization_id"]
+            repo.escalate_to_human.assert_not_awaited()
+        else:
+            if mode.startswith("false_"):
+                quota.commit.assert_not_awaited()
+                assert "Abbiamo confermato" not in send.await_args.args[4]
+            else:
+                send.assert_not_awaited()
+            repo.escalate_to_human.assert_awaited_once_with(str(msg["conversation_id"]), msg["organization_id"])
+            if mode == "unassigned":
+                assert result.handling_type == "escalation_failed"
+                notify.assert_not_called()
+                repo.try_mark_replied.assert_not_awaited()
+            else:
+                assert result.richiede_umano
+                notify.assert_called_once()
+
+@pytest.mark.asyncio
+async def test_runtime_handoff_retry_does_not_repeat_generation_or_notice(base_config, mock_deps, monkeypatch):
+    monkeypatch.setenv("MELPIS_AI_REL_RUNTIME_V2", "true")
+    monkeypatch.setenv("MELPIS_AI_REL_GUARDRAILS_V2", "true")
+    repo, quota = mock_deps["repo"], mock_deps["quota"]
+    msg = {
+        "id": uuid.uuid4(), "organization_id": uuid.uuid4(), "conversation_id": uuid.uuid4(),
+        "content_text": "A che ora aprite?", "content": {"from": "+393401122334"},
+    }
+    ticket = {"ticket_status": "AI_ACTIVE"}
+    repo.get_conversation.return_value = ticket
+
+    async def assign(conversation_id, organization_id):
+        assert (conversation_id, organization_id) == (str(msg["conversation_id"]), msg["organization_id"])
+        ticket["ticket_status"] = "PENDING_STAFF"
+        return ticket
+
+    repo.escalate_to_human.side_effect = assign
+    orch = AsyncMock()
+    out = OrchestrationOutput(response_text="untrusted", richiede_umano=True, intent="faq", source="llm")
+    out._quota_exempt = True
+    orch.orchestrate.return_value = out
+    svc = InboundProcessingService(app_config=base_config, repo=repo, service=mock_deps["service"],
+                                   booking_service=mock_deps["booking_service"], orchestrator=orch)
+    with patch("src.core.inbound.service.load_tenant_config"), \
+         patch("src.core.inbound.service.enqueue_escalation") as notify, \
+         patch.object(svc, "_send_reply", new_callable=AsyncMock) as send:
+        send.return_value = {"wam_id": "meta-1"}
+        for _ in range(2):
+            assert (await svc.process_message(msg)).richiede_umano
+        assert ticket["ticket_status"] == "PENDING_STAFF"
+        notify.assert_called_once()
+        send.assert_awaited_once()
+        assert "untrusted" not in send.await_args.args[4]
+        orch.orchestrate.assert_awaited_once()
+        quota.release.assert_awaited_once()
+        quota.commit.assert_not_awaited()

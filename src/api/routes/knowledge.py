@@ -479,6 +479,7 @@ async def knowledge_summary(
         attive = sum(1 for d in items if d.get("is_active", True))
         indicizzate = sum(1 for d in items if d.get("stato") == "indicizzata" and d.get("index_verified") is True and d.get("is_active", True))
         errori = sum(1 for d in items if d.get("stato") == "errore")
+        da_verificare = sum(1 for d in items if d.get("ocr_review_required") is True)
         ultimi = [d.get("updated_at") or d.get("caricato_il") for d in items if d.get("updated_at") or d.get("caricato_il")]
         ultimo_aggiornamento = max(ultimi).isoformat() if ultimi else None
         return {
@@ -486,6 +487,7 @@ async def knowledge_summary(
             "attive": attive,
             "indicizzate": indicizzate,
             "errori": errori,
+            "da_verificare": da_verificare,
             "ultimo_aggiornamento": ultimo_aggiornamento,
         }
 
@@ -494,6 +496,11 @@ async def knowledge_summary(
     all_chunks = await repo.list_all_active_chunks(org_id)
     complete = len(all_chunks) <= 4000 and not any(c.get("content_truncated") for c in all_chunks)
     conflitti = await asyncio.to_thread(rileva_conflitti_prezzo, servizi_strutturati, all_chunks[:4000])
+    ocr_review_docs = [
+        {"id": str(d.get("id") or ""), "nome": d.get("nome") or "", "ocr_pages": int(d.get("ocr_pages") or 0),
+         "reason": d.get("ocr_review_reason") or "scanned_ocr_unverified"}
+        for d in tutti if d.get("ocr_review_required") is True
+    ]
 
     return {
         "faq": _stats_tipo("faq"),
@@ -502,6 +509,7 @@ async def knowledge_summary(
         "dati_struttura": _stats_tipo("dati_struttura"),
         "conflitti_totali": len(conflitti),
         "conflitti_completi": complete,
+        "ocr_review_documents": ocr_review_docs,
         "chunk_indicizzati": await repo.count_chunks(org_id),
     }
 

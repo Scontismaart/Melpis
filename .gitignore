@@ -82,3 +82,20 @@ lh_report.json
 node_modules/
 
 /.runtime/
+
+# Sealed holdout benchmark data & local Phase B synthetic traces (NEVER commit/index/publish)
+eval/ai_reliability/holdout_sealed/
+eval/ai_reliability/phase_b/local_traces/
+eval/ai_reliability/phase_b/budget_state*.json
+
+# Bulky local evaluation dumps, JUnit XMLs, logs, and container lifecycle artifacts (kept locally for Astra)
+eval/ai_reliability/v2/results/
+eval/ai_reliability/artifacts/
+eval/ai_reliability/dev/*.jsonl
+eval/ai_reliability/phase_a_closure/*.xml
+eval/ai_reliability/phase_a_closure/*.log
+eval/ai_reliability/phase_a_closure/pg_container_lifecycle_*.json
+eval/ai_reliability/phase_a_closure/antigravity_*.json
+eval/ai_reliability/phase_a_closure/pg_real_app_query_bench.json
+eval/ai_reliability/phase_a_closure/post_closure_sha256.json
+eval/ai_reliability/independent/results/

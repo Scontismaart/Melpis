@@ -18,6 +18,7 @@ from pydantic import BaseModel, PrivateAttr
 
 from src.core.ai_raw_transport import create_bounded_http_client
 from src.core.ai_providers import PROVIDERS
+from src.core.commercial_ai_profile import CommercialOpenRouterRoute
 from src.core.cost_policy import assert_model_allowed
 from src.core.crewai_runtime import BaseLLM
 from src.core.llm_client_policy import LLMClientPolicy
@@ -90,9 +91,11 @@ def _validate_provider_usage(payload: dict, requested_model: str, route=None):
     observation = {}
     amount = None
     paid = type(route) is PaidOpenRouterRoute
+    commercial = type(route) is CommercialOpenRouterRoute
+    paid_or_commercial = paid or commercial
     try:
         if route is not None:
-            if not paid:
+            if not paid_or_commercial:
                 amount = parse_provider_usd(usage.get("cost"))
             routing = payload.get("openrouter_metadata")
             if routing is not None and type(routing) is not dict:
@@ -102,11 +105,11 @@ def _validate_provider_usage(payload: dict, requested_model: str, route=None):
             if not byok_flags or any(flag is not False for flag in byok_flags):
                 raise ValueError("Shared OpenRouter billing cannot be verified")
             provider = payload.get("provider")
-            if paid:
+            if paid_or_commercial:
                 if (actual_model != route.model or provider != route.provider_name
                         or (routing or {}).get("endpoint_tag", route.upstream) != route.upstream
                         or (routing or {}).get("data_region", "europe") != "europe"):
-                    raise ValueError("Paid Test response does not match the authorized route")
+                    raise ValueError("Paid/commercial response does not match the authorized route")
                 amount = parse_provider_usd(usage.get("cost"))
             details = usage.get("completion_tokens_details")
             if details is not None and type(details) is not dict:
@@ -121,11 +124,11 @@ def _validate_provider_usage(payload: dict, requested_model: str, route=None):
             raise ValueError("Unexpected provider model")
         verified = RawProviderUsage(actual_model, usage["prompt_tokens"],
                                     usage["completion_tokens"], usage["total_tokens"], **observation)
-        if paid and (
+        if paid_or_commercial and (
             verified.prompt_tokens > route.max_prompt_tokens
             or verified.completion_tokens > route.max_completion_tokens
         ):
-            raise ValueError("Reported use exceeds the paid Test contract")
+            raise ValueError("Reported use exceeds the authorized token contract")
     except (KeyError, TypeError, ValueError, ProviderAccountingError):
         raise ProviderResponseVerificationError(actual_model, True, amount) from None
     return payload, verified
@@ -401,32 +404,44 @@ class ObservedChatLLM(BaseLLM):
         elif paid_test is not None:
             _error("Paid OpenRouter scope requires locally validated structured output")
         extra = parameters.get("additional_params", {}).get("extra_body", {})
+        is_commercial = self._policy.requires_commercial_route
         try:
-            route = (
-                self._policy.verify_paid_dispatch(body["messages"], body["max_tokens"])
-                if paid_test is not None else self._policy.verify_free_dispatch()
-            )
+            if paid_test is not None:
+                route = self._policy.verify_paid_dispatch(body["messages"], body["max_tokens"])
+            elif is_commercial:
+                route = self._policy.verify_commercial_dispatch(body["messages"], body["max_tokens"])
+            else:
+                route = self._policy.verify_free_dispatch()
         except RuntimeError:
             _error("OpenRouter endpoint could not be verified")
-        if (paid_test is not None or self._policy.requires_openrouter_free_route) and route is None:
+        if (paid_test is not None or is_commercial or self._policy.requires_openrouter_free_route) and route is None:
             _error("OpenRouter endpoint could not be verified")
         if route is not None:
+            # Like #121, retain the schema prompt and mandatory local validation
+            # when the pinned endpoint has no JSON-mode request parameter.
+            if is_commercial and "response_format" not in route.supported_parameters:
+                body.pop("response_format", None)
             try:
                 route.require_parameters(
                     *(name for name in body if name in {"temperature", "max_tokens", "stop", "response_format"}),
                 )
             except RuntimeError:
                 _error("OpenRouter endpoint parameters could not be verified")
-            required_provider = paid_provider_options() if paid_test is not None else {
-                "only": [route.upstream], "data_collection": "deny", "zdr": True,
-                "allow_fallbacks": False, "require_parameters": True,
-                "max_price": {"prompt": 0, "completion": 0, "request": 0, "image": 0},
-            }
+            if paid_test is not None:
+                required_provider = paid_provider_options()
+            elif is_commercial:
+                required_provider = self._policy.commercial_config.provider_options()
+            else:
+                required_provider = {
+                    "only": [route.upstream], "data_collection": "deny", "zdr": True,
+                    "allow_fallbacks": False, "require_parameters": True,
+                    "max_price": {"prompt": 0, "completion": 0, "request": 0, "image": 0},
+                }
             if (set(extra) != {"provider"} or extra["provider"] != required_provider
                     or body["model"] != route.model or parameters.get("base_url") != route.gateway):
                 _error("OpenRouter dispatch policy could not be verified")
         body.update(extra)
-        if paid_test is not None:
+        if paid_test is not None or is_commercial:
             body["service_tier"] = "default"
         encoded = json.dumps(body, allow_nan=False, ensure_ascii=False).encode("utf-8")
         if len(encoded) > 262_144:
@@ -448,10 +463,11 @@ class ObservedChatLLM(BaseLLM):
     def _begin_binding(self, route):
         if route is None:
             return {}
-        return {
-            "paid_route" if type(route) is PaidOpenRouterRoute else "free_route": route,
-            "openrouter_api_key": self._policy.api_key,
-        }
+        if type(route) is PaidOpenRouterRoute:
+            return {"paid_route": route, "openrouter_api_key": self._policy.api_key}
+        if type(route) is CommercialOpenRouterRoute:
+            return {"commercial_route": route, "openrouter_api_key": self._policy.api_key}
+        return {"free_route": route, "openrouter_api_key": self._policy.api_key}
 
     def _remaining(self, deadline_at=None):
         self._session.assert_http_admission()
@@ -706,7 +722,8 @@ class ObservedChatLLM(BaseLLM):
         finish_latency_ms = None
         try:
             arguments = (messages, tools, available_functions, response_model)
-            if self._policy.paid_test is not None or self._policy.requires_openrouter_free_route:
+            if (self._policy.paid_test is not None or self._policy.requires_commercial_route
+                    or self._policy.requires_openrouter_free_route):
                 # The exact route lookup performs bounded blocking catalog reads.
                 url, headers, body, route = await asyncio.to_thread(self._parameters, *arguments)
             else:

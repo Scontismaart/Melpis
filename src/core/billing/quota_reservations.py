@@ -21,7 +21,7 @@ from src.core.billing.suspension import (
     assert_ai_generation_allowed,
 )
 from src.core.db.quota_provenance import require_quota_trust_epoch
-from src.core.guardrails.validator import applica_guardrail, valida_risposta
+from src.core.guardrails.validator import applica_guardrail, guardrail_scope, valida_risposta
 from src.models.schemas import ProfiloAttivita, RispostaOutput
 
 _EVENT = "system.quota_reservation"
@@ -34,6 +34,10 @@ _CURRENT_LEASE = ContextVar("a04_caller_lease", default=None)
 
 class QuotaConflict(AIGenerationBlocked):
     """The operation cannot safely be reused or completed."""
+
+
+class KnowledgeRevoked(QuotaConflict):
+    """The evidence for an otherwise valid response is no longer authorized."""
 
 
 class QuotaLease:
@@ -217,7 +221,7 @@ def validate_final_response(
     from src.core.bookings.conversation_state import StructuredConversationResponse
     if isinstance(response, StructuredConversationResponse):
         response.assert_catalog_organization(operation.organization_id)
-    verdict = valida_risposta(response, context_chunks, profile)
+    verdict = valida_risposta(response, context_chunks, profile, **guardrail_scope(operation.organization_id))
     if verdict.azione == "block":
         raise AIGenerationBlocked("Final AI response did not pass guardrails")
     guarded = applica_guardrail(response.model_copy(deep=True), verdict)
@@ -329,10 +333,15 @@ def _decode(row, operation):
     if not row or row["event_type"] != _EVENT or row["quantity"] != 0:
         _deny()
     value = json.loads(row["metadata"]) if isinstance(row["metadata"], str) else row["metadata"]
-    if not isinstance(value, dict) or set(value) - {"knowledge_epoch"} != {
+    if not isinstance(value, dict) or set(value) - {"knowledge_epoch", "inbound_runtime"} != {
         "version", "epoch", "period_id", "payload_hash", "channel", "state",
         "claim_id", "lease_start", "lease_end", "period_end", "response_hash",
     }:
+        _deny()
+    if "inbound_runtime" in value and (
+        value["inbound_runtime"] != "v2" or operation.channel != "inbound"
+        or value["state"] != "committed" or "knowledge_epoch" not in value
+    ):
         _deny()
     if "knowledge_epoch" in value and (type(value["knowledge_epoch"]) is not int or value["knowledge_epoch"] < 0):
         _deny()
@@ -372,7 +381,7 @@ class QuotaReservations:
         current = await conn.fetchrow("SELECT *,clock_timestamp() AS verified_now FROM organizations WHERE id=$1", operation.organization_id)
         if (type(knowledge_epoch) is not int or not current or current["knowledge_epoch"] != knowledge_epoch
                 or not snapshot_allows_rag(dict(current), operation.organization_id)):
-            _deny()
+            raise KnowledgeRevoked("Knowledge access changed")
 
     async def _lock(self, conn, operation, *, for_release=False):
         if type(operation) is not QuotaOperation:
@@ -507,11 +516,25 @@ class QuotaReservations:
                             or _hash(payload) != metadata["response_hash"]):
                         _deny()
                     await self._verify_knowledge(conn, operation, metadata.get("knowledge_epoch"))
+                    if operation.channel in {"simulator", "qa"}:
+                        from src.core.ai_reliability.runtime import runtime_enabled
+                        from src.core.guardrails.validator import guardrails_v2_enabled
+                        if runtime_enabled():
+                            rt_key = f"{operation.channel}_runtime"
+                            if (not guardrails_v2_enabled()
+                                    or metadata.get(rt_key) != "v2"
+                                    or type(metadata.get("knowledge_epoch")) is not int):
+                                raise KnowledgeRevoked("Legacy replay blocked under V2 runtime")
                     if operation.channel == "qa":
                         from src.core.documenti.sources import sources_current
                         if not await sources_current(conn, operation.organization_id, payload.get("fonti")):
                             _deny()
-                    return {"status": "replay", "response": payload}
+                    replay = {"status": "replay", "response": payload}
+                    if metadata.get("inbound_runtime") == "v2":
+                        replay.update(inbound_runtime="v2", knowledge_epoch=metadata["knowledge_epoch"])
+                    if metadata.get(f"{operation.channel}_runtime") == "v2":
+                        replay[f"{operation.channel}_runtime"] = "v2"
+                    return replay
                 expected = "reserved" if metadata["state"] == "reserved" else "failed"
                 if response["status"] != expected or response["response"] is not None:
                     _deny()
@@ -581,6 +604,21 @@ class QuotaReservations:
             metadata = _decode(row, operation)
             await self._verify_knowledge(conn, operation,
                 metadata.get("knowledge_epoch") if metadata["state"] == "committed" else final.knowledge_epoch)
+            if operation.channel in {"inbound", "simulator", "qa"}:
+                from src.core.ai_reliability.runtime import runtime_enabled
+                from src.core.guardrails.validator import guardrails_v2_enabled
+                if runtime_enabled():
+                    rt_key = f"{operation.channel}_runtime"
+                    if (not guardrails_v2_enabled()
+                            or type(final.knowledge_epoch) is not int
+                            or (
+                                metadata["state"] == "committed" and (
+                                    metadata.get(rt_key) != "v2"
+                                    or metadata.get("knowledge_epoch") != final.knowledge_epoch
+                                )
+                            )):
+                        raise KnowledgeRevoked(f"Missing current {operation.channel} V2 evidence")
+                    metadata[rt_key] = "v2"
             if operation.channel == "qa":
                 from src.core.documenti.sources import sources_current
                 from src.core.documenti.access import snapshot_allows_rag

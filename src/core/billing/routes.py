@@ -294,7 +294,7 @@ async def create_checkout_session(
         )
 
     from src.core.billing.checkout import create_durable_checkout, validate_redirect_url
-    base = os.getenv("APP_BASE_URL", "https://app.melpis.it")
+    base = (os.getenv("APP_BASE_URL") or os.getenv("PUBLIC_APP_URL") or "https://app.melpis.it").strip()
     return await create_durable_checkout(repo, org_id, request.headers.get("Idempotency-Key"), {
         "price_id": price_id, "plan": req.plan, "interval": req.interval,
         "success_url": validate_redirect_url(req.success_url, base),
@@ -321,7 +321,7 @@ async def create_portal_session(
         raise HTTPException(status_code=409, detail="An existing non-trial subscription is required to open the billing portal")
 
     st = _get_stripe()
-    base = os.getenv("APP_BASE_URL", "https://app.melpis.it").rstrip("/")
+    base = (os.getenv("APP_BASE_URL") or os.getenv("PUBLIC_APP_URL") or "https://app.melpis.it").strip().rstrip("/")
     return_url = os.getenv("STRIPE_RETURN_URL", f"{base}/app/")
     session = await _stripe_call(
         st.billing_portal.Session.create,

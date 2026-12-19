@@ -30,6 +30,10 @@ DEFAULT_TTL_HOURS = 72
 
 
 def cache_enabled() -> bool:
+    rel_mode = os.getenv("MELPIS_AI_REL_CACHE_MODE", "legacy").strip().lower()
+    # This database adapter implements semantic legacy matching only.
+    if rel_mode != "legacy":
+        return False
     return os.getenv("GUARDRAIL_CACHE_ENABLED", "true").strip().lower() in ("1", "true", "yes", "on")
 
 

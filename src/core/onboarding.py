@@ -3,7 +3,7 @@ from typing import Any
 from src.agents.prompts import assegna_variante
 from src.core.crew_runner import genera_risposta_async
 from src.core.documenti.rag_context import recupera_contesto_documenti
-from src.core.guardrails.validator import applica_guardrail, valida_risposta
+from src.core.guardrails.validator import applica_guardrail, guardrail_scope, valida_risposta
 from src.models.schemas import (
     MessaggioInput,
     OnboardingProfileInput,
@@ -224,17 +224,40 @@ async def generate_preview(
         organization_id, payload.messaggio, repo
     )
 
+    from src.core.ai_reliability.runtime import prepare, runtime_enabled
+    from src.core.guardrails.validator import guardrails_v2_enabled
+    v2_runtime = runtime_enabled()
+    evidence = None
+    if v2_runtime:
+        if not guardrails_v2_enabled() or contesto.reason not in {"verified", "no_sources"}:
+            return RispostaOutput(risposta="La fonte va verificata prima di rispondere.",
+                                  richiede_umano=True, motivo="source_review_required")
+        evidence = await prepare(contesto, repo, organization_id, payload.messaggio)
+        if evidence is None:
+            return RispostaOutput(risposta="La fonte va verificata prima di rispondere.",
+                                  richiede_umano=True, motivo="evidence_unavailable")
+        if evidence.clarification_text:
+            return RispostaOutput(risposta=evidence.clarification_text,
+                                  richiede_umano=False, motivo="clarification_required")
     messaggio = MessaggioInput(testo=payload.messaggio)
     from src.core.documenti.rag_context import require_current_context
     await require_current_context(contesto, repo, organization_id)
+    if v2_runtime and not await evidence.current(repo, repo, organization_id):
+        return RispostaOutput(risposta="La fonte va verificata prima di rispondere.",
+                              richiede_umano=True, motivo="evidence_revoked")
     risposta = await genera_risposta_async(
         messaggio,
         profilo,
         billing=billing,
-        contesto_documenti=contesto.testo,
+        contesto_documenti=evidence.context.testo if evidence is not None else contesto.testo,
         variante=assegna_variante(organization_id),
         provider_context=provider_context,
     )
     await require_current_context(contesto, repo, organization_id)
-    esito = valida_risposta(risposta, contesto.chunks, profilo)
+    if v2_runtime and not await evidence.current(repo, repo, organization_id):
+        return RispostaOutput(risposta="La fonte va verificata prima di rispondere.",
+                              richiede_umano=True, motivo="evidence_revoked")
+    esito = valida_risposta(risposta, contesto.chunks, profilo, **guardrail_scope(organization_id))
+    if v2_runtime:
+        esito = evidence.validate(esito)
     return applica_guardrail(risposta, esito)

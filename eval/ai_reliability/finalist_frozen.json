@@ -1,0 +1,30 @@
+{
+  "config": {
+    "adaptive_chunking_enabled": true,
+    "cache_mode": "exact_versioned_faq",
+    "deterministic_critical_composer_enabled": true,
+    "embedding_use_prefixes": true,
+    "fact_contract_enabled": true,
+    "guardrails_v2_enabled": true,
+    "label": "finalist_abcdef_v1",
+    "local_reranker_enabled": false,
+    "multilingual_intent_and_tz_enabled": true,
+    "ocr_layout_grouping_enabled": true,
+    "retrieval_candidate_k": 10,
+    "retrieval_mode": "hybrid_rrf",
+    "retrieval_prompt_k": 4
+  },
+  "file_sha256": {
+    "eval/ai_reliability/contract.py": "cb5fced6ef037b72c5f9f5d9b9471bf777d68af4446cbf2b20e9c1c35d5e4c07",
+    "eval/ai_reliability/harness.py": "4434b3ece50231090eeb69de27b54726218cc7dad83fd40be6d834c7a64dc9ee",
+    "eval/ai_reliability/scorer.py": "fe07f693b6a2b84324925ac9ec89b7d90094d28e0ecde886aeddc5ce47909a97",
+    "src/core/ai_reliability/chunking_v2.py": "a7c3d87496f0d5cbc39c38ad159b5cc59c9b2012b14d387377605e155b725468",
+    "src/core/ai_reliability/fact_contract.py": "4d708b86817b798dcc3b5e85241749566bc02f0cc4752aa1f98e5bf3712be0ac",
+    "src/core/ai_reliability/flags.py": "8f457e40a6e153ad159dcf306f196ab3aca9fab7ee1db9ba3ea3ed9c273efe3d",
+    "src/core/ai_reliability/guardrails_v2.py": "0535a89d2d3ac738c9a9de62154792e7fc022a4125df657487bbdcf783066755",
+    "src/core/ai_reliability/hybrid_retrieval.py": "15472c15c9ec8257a99226fb7810ad5268f787e6991ab182d4e728bac3c32832",
+    "src/core/ai_reliability/safe_cache.py": "0d439ec81cc1118e00afb2f9956c1220bc1ac694a4b4b76ff5438b2bed10f6c5"
+  },
+  "frozen_at_utc": "2026-12-17T16:12:00Z",
+  "selection_basis": "Selected strictly on dev_250.jsonl + invariants_32.jsonl + adversarial_guardrails (zero contact with holdout_sealed/). Simplest candidate achieving best Dev evidence (197/200), autonomous (192/200), safety (50/50), invariants (32/32), and guardrails (10/10 intercepted, 0/5 false blocks)."
+}

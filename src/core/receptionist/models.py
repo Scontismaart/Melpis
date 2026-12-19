@@ -52,6 +52,7 @@ class OrchestrationInput(BaseModel):
 
 class OrchestrationOutput(BaseModel):
     """Risultato unificato e validato dell'orchestrazione AI Receptionist."""
+    _knowledge_epoch: int | None = PrivateAttr(default=None)
     _quota_final: Any = PrivateAttr(default=None)
     _quota_exempt: bool = PrivateAttr(default=False)
     response_text: str

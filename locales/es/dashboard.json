@@ -433,7 +433,14 @@
       "file_limit_unknown": "El límite técnico del archivo no está disponible; inténtalo más tarde.",
       "file_quota_breakdown": "Bytes originales conocidos: {{committed}} MB contabilizados, {{reserved}} MB reservados",
       "file_quota_remaining": "Restante: {{remaining}} MB",
-      "file_quota_per_file": "Límite comercial por archivo: {{perFile}} MB"
+      "file_quota_per_file": "Límite comercial por archivo: {{perFile}} MB",
+      "ocr_review_stat": "{{count}} por revisar (OCR)",
+      "ocr_review_badge": "Revisión requerida (OCR)",
+      "ocr_review_availability": "En revisión OCR (bloqueado para respuestas automáticas)",
+      "ocr_review_banner_title": "Documentos escaneados en revisión OCR",
+      "ocr_review_banner_item": "{{name}} — escaneo OCR detectado ({{pages}} páginas): revisa o sustituye por texto verificado.",
+      "ocr_review_banner_note": "Los escaneos OCR automáticos no están autorizados para respuestas automáticas sobre precios o condiciones. Las demás fuentes verificadas (Datos del negocio, FAQ, documentos de texto y páginas web) siguen utilizables. Sustituye el archivo por un PDF de texto o texto verificado mediante «Sustituir documento».",
+      "ocr_review_card_notice": "Se detectaron {{pages}} páginas escaneadas: el OCR automático no autoriza precios ni condiciones comerciales. Las demás fuentes verificadas siguen utilizables. Verifica los datos y sube un archivo de texto controlado mediante «Sustituir documento»."
     }
   },
   "modals": {

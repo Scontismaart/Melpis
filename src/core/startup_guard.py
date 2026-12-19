@@ -72,8 +72,44 @@ def _require_safe_value(
 
 
 def _assert_free_groq_profile() -> None:
-    if os.getenv("LLM_COST_POLICY", "").strip().lower() != "free_only":
-        raise RuntimeError("AVVIO BLOCCATO: LLM_COST_POLICY deve essere free_only")
+    policy = os.getenv("LLM_COST_POLICY", "").strip().lower()
+    if policy == "commercial_bounded":
+        from src.core.commercial_ai_profile import load_commercial_openrouter_config, spend_mode
+        from src.core.provider_evidence import parse_stored_provider_usd
+
+        if spend_mode() == "bounded":
+            from src.core.ai_reliability.flags import _env_bool
+            for flag in ("MELPIS_AI_REL_RUNTIME_V2", "MELPIS_AI_REL_GUARDRAILS_V2", "MELPIS_AI_REL_STRIP_EXTRACT_ENV"):
+                if not _env_bool(flag):
+                    raise RuntimeError(f"AVVIO BLOCCATO: {flag} richiesto per il profilo commerciale")
+        if spend_mode() not in {"bounded", "stop"}:
+            raise RuntimeError("AVVIO BLOCCATO: commercial_bounded richiede MELPIS_AI_SPEND_MODE=bounded o stop")
+        provider = os.getenv("AI_PROVIDER", "openrouter").strip().lower()
+        if provider != "openrouter":
+            raise RuntimeError("AVVIO BLOCCATO: commercial_bounded richiede AI_PROVIDER=openrouter")
+        _require_safe_value("OPENROUTER_API_KEY", min_length=16)
+        cfg = load_commercial_openrouter_config()
+        try:
+            global_cap = parse_stored_provider_usd(_require_safe_value("MELPIS_AI_GLOBAL_USD"))
+            if global_cap <= 0:
+                raise ValueError
+        except ValueError as exc:
+            raise RuntimeError("AVVIO BLOCCATO: MELPIS_AI_GLOBAL_USD non valido") from exc
+        if os.getenv("AI_BASE_URL", "").strip() or os.getenv("AI_API_KEY", "").strip():
+            raise RuntimeError("AVVIO BLOCCATO: endpoint/chiave AI custom non autorizzati nel profilo commerciale")
+        if os.getenv("AI_MODEL_FALLBACKS", "").strip() or os.getenv("OPENROUTER_MODEL_FALLBACKS", "").strip():
+            raise RuntimeError("AVVIO BLOCCATO: fallback modelli vietati nel profilo commerciale")
+        for name in MODEL_ENV_NAMES:
+            configured = os.getenv(name, "").strip()
+            if not configured:
+                continue
+            models = [m.strip() for m in configured.split(",") if m.strip()]
+            if any(is_openrouter_free_model(m) or m != cfg.prefixed_model for m in models):
+                raise RuntimeError(f"AVVIO BLOCCATO: {name} contiene un modello fuori allowlist commerciale")
+        return
+
+    if policy != "free_only":
+        raise RuntimeError("AVVIO BLOCCATO: LLM_COST_POLICY deve essere free_only o commercial_bounded")
     provider = os.getenv("AI_PROVIDER", "groq").strip().lower()
     if provider not in {"groq", "openrouter"}:
         raise RuntimeError("AVVIO BLOCCATO: provider non autorizzato nel profilo EUR 0")

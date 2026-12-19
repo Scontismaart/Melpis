@@ -1,0 +1,43 @@
+{
+  "cases": [
+    ["listino", ["Servizio","Feriale EUR","Festivo EUR","Eccezioni"], [
+      ["Taglio corto","18,50","28,50","Escluso lunedi"],
+      ["Taglio lungo","28,50","38,50","Solo su richiesta"],
+      ["Piega base","14,00","19,00","No sabato"]]],
+    ["hours", ["Branch","Opening","Closing","Exceptions"], [
+      ["North Park","08:15","18:45","Closed Sundays"],
+      ["North Port","08:45","18:15","Closed Saturdays"],
+      ["West Hill","09:30","17:00","By appointment"]]],
+    ["tarifs", ["Formule","Adulte","Enfant","Conditions"], [
+      ["Musée central","12 EUR","6 EUR","Sauf mardi"],
+      ["Jardin botanique","16 EUR","8 EUR","Hors vacances"],
+      ["Visite privée","62 EUR","12 EUR","Sur réservation"]]],
+    ["preise", ["Paket","Minuten","Preis","Hinweise"], [
+      ["Berlin Mitte","30","45.90","Nur werktags"],
+      ["Berlin West","45","30.90","Ohne Versand"],
+      ["Frankfurt Nord","90","54.30","Ab September"]]],
+    ["turni", ["Medico","Dal","Al","Eccezione"], [
+      ["Rosa Galli","14/03/27","19/03/27","No visite urgenti"],
+      ["Rosa Gallo","19/03/27","24/03/27","Solo mattina"],
+      ["Bruno Costa","04/03/27","14/03/27","Solo pomeriggio"]]],
+    ["logistics", ["Destination","Weight kg","Cost USD","Restrictions"], [
+      ["New York","2.50","125.00","No express"],
+      ["New Jersey","12.50","25.00","Except holidays"],
+      ["New Haven","5.25","152.00","Local pickup only"]]],
+    ["sconti", ["Attività","Durata","Sconto","Condizioni"], [
+      ["Caffè teatro","20 min","15%","Esclusi gruppi"],
+      ["Caffè museo","15 min","20%","Solo soci"],
+      ["Caffè verde","50 min","5%","Non cumulabile"]]],
+    ["planes", ["Plan","Alta EUR","Mes EUR","Excepciones"], [
+      ["Casa Norte","0","29,99","Sin llamadas"],
+      ["Casa Sur","29,99","0","Solo residentes"],
+      ["Casa Centro","9,99","39,99","Sin entrega"]]]
+  ],
+  "variants": ["native_rows", "native_columns", "scan"],
+  "columns_pt": [34, 222, 365, 502],
+  "row_gap_pt": 42,
+  "font_pt": 15,
+  "scan_scale": 3,
+  "grid_even_cases": true,
+  "acceptance": "Each expected data row must appear on one line in order, preserving all words and numeric tokens including decimal separators, dates and percentages. Ignore case, accent marks, table pipes and repeated spaces. Report headers separately."
+}

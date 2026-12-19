@@ -1,4 +1,5 @@
 import io
+import os
 from functools import lru_cache
 from pathlib import Path
 
@@ -22,7 +23,22 @@ def _ocr_engine():
     return RapidOCR(intra_op_num_threads=2, inter_op_num_threads=2)
 
 
+@lru_cache(maxsize=1)
+def _layout_engine():
+    from src.core.documenti.page_layout import layout_engine
+    return layout_engine()
+
+
 def _ocr_immagine(immagine) -> str:
+    if os.getenv("MELPIS_AI_REL_OCR_LAYOUT", "false").strip().lower() in {"1", "true", "yes", "on"}:
+        from src.core.ai_reliability.chunking_v2 import (
+            group_ocr_boxes_by_row,
+            preprocess_scan_image_for_ocr,
+        )
+        immagine = preprocess_scan_image_for_ocr(immagine)
+        import numpy as np
+        risultato, _ = _layout_engine()(np.asarray(immagine))
+        return group_ocr_boxes_by_row(risultato).strip()
     risultato, _ = _ocr_engine()(immagine)
     testo = "\n".join(riga[1] for riga in (risultato or []) if len(riga) > 1 and riga[1])
     return testo.strip()

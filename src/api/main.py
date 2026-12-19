@@ -309,6 +309,12 @@ async def lifespan(app: FastAPI):
                 while True:
                     try:
                         processed = await billing_repo.drain_governance_outbox(limit=100)
+                        from src.core.commercial_ai_profile import commercial_profile_enabled
+
+                        if commercial_profile_enabled():
+                            status = await billing_repo.settle_next_commercial_receipt()
+                            if status not in {"idle", "reconciled", "already_reconciled"}:
+                                logger.warning("Commercial provider receipt pending (%s)", status)
                         app.state.job_progress["governance_task"] = time.monotonic()
                     except asyncio.CancelledError:
                         break

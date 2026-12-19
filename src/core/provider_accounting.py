@@ -21,6 +21,8 @@ from src.core.billing.suspension import AIGenerationBlocked, assert_ai_generatio
 from src.core.ai_providers import PROVIDERS
 from src.core.provider_evidence import (
     ProviderHttpDiagnostic,
+    commercial_openrouter_usage_within_budget,
+    openrouter_commercial_contract_required,
     openrouter_cost_contract_required,
     openrouter_key_binding,
     openrouter_paid_contract_required,
@@ -28,6 +30,7 @@ from src.core.provider_evidence import (
     parse_provider_usd,
     parse_stored_provider_usd,
     safe_provider_generation_id,
+    verified_commercial_route,
     verified_free_route,
     verified_paid_route,
 )
@@ -259,6 +262,12 @@ class ProviderAccountingContext:
             if (type(paid_test) is not OpenRouterPaidTest or not simulation_claimed
                     or not paid_test.permits(org_id, actor_id, simulator=task_type == "simulator")):
                 _deny()
+        from src.core.commercial_ai_profile import assert_spend_mode_allows_dispatch, commercial_profile_enabled
+
+        try:
+            assert_spend_mode_allows_dispatch(commercial=commercial_profile_enabled() and paid_test is None)
+        except RuntimeError:
+            _deny()
         context = dict(context or {})
         if (set(context) - {"message_id", "conversation_id", "trace_id", "simulation_request_id",
                             "quota_operation_id", "quota_claim_id", "quota_period_id"}
@@ -502,11 +511,13 @@ class ProviderAccountingContext:
         return self._authorize_billing(dict(row), inbound_message, simulation_reservation)
 
     async def begin(self, provider: str, model: str, reason: str, *,
-                    free_route=None, paid_route=None, openrouter_api_key: str | None = None) -> ProviderAttempt:
+                    free_route=None, paid_route=None, commercial_route=None,
+                    openrouter_api_key: str | None = None) -> ProviderAttempt:
         if (provider not in PROVIDERS or type(model) is not str or not model or len(model) > 256
                 or type(reason) is not str or not reason or len(reason) > 128):
             _deny()
         self.assert_http_admission()
+        from src.core.commercial_ai_profile import CommercialOpenRouterRoute, commercial_profile_enabled
         from src.core.rate_limit import get_rate_limiter
 
         limiter = await get_rate_limiter()
@@ -534,6 +545,7 @@ class ProviderAccountingContext:
             from src.core.openrouter_paid_test import PaidOpenRouterRoute
 
             if (type(paid_route) is not PaidOpenRouterRoute or free_route is not None
+                    or commercial_route is not None
                     or paid_route.experimental is not self._paid_test.experimental
                     or type(openrouter_api_key) is not str
                     or not compare_digest(openrouter_api_key.encode(), self._paid_test.api_key.encode())):
@@ -551,6 +563,24 @@ class ProviderAccountingContext:
             route_sha256 = openrouter_route_sha256(route)
         elif paid_route is not None:
             _deny()
+        elif commercial_route is not None or commercial_profile_enabled():
+            if (type(commercial_route) is not CommercialOpenRouterRoute
+                    or free_route is not None or provider != "openrouter"
+                    or type(openrouter_api_key) is not str or len(openrouter_api_key) < 16):
+                _deny()
+            try:
+                route_meta = commercial_route.metadata()
+            except RuntimeError:
+                _deny()
+            metadata["openrouter_commercial_route"] = {
+                **route_meta,
+                "key_binding": openrouter_key_binding(openrouter_api_key, attempt_id),
+            }
+            metadata["cost_status"] = "reserved"
+            route = verified_commercial_route(metadata)
+            if route is None:
+                _deny()
+            route_sha256 = openrouter_route_sha256(route)
         elif openrouter_cost_contract_required(metadata):
             from src.core.cost_policy import FreeOpenRouterRoute
 
@@ -649,6 +679,9 @@ class ProviderAccountingContext:
             ) is None:
                 _deny()
             details = {}
+            metadata = {}
+            route = None
+            is_commercial = False
             if attempt.route_sha256 is not None:
                 data = await conn.fetchval(
                     """SELECT metadata FROM usage_events
@@ -656,20 +689,31 @@ class ProviderAccountingContext:
                     self.organization_id, attempt.attempt_id, _ATTEMPT,
                 )
                 metadata = _object(data) if data is not None else {}
-                route = (verified_paid_route(metadata) if self._paid_test is not None
-                         else verified_free_route(metadata))
+                if self._paid_test is not None:
+                    route = verified_paid_route(metadata)
+                elif openrouter_commercial_contract_required(metadata):
+                    route = verified_commercial_route(metadata)
+                    is_commercial = route is not None
+                else:
+                    route = verified_free_route(metadata)
                 if route is None or openrouter_route_sha256(route) != attempt.route_sha256:
                     _deny()
                 details["openrouter_route_sha256"] = attempt.route_sha256
                 if self._paid_test is not None:
                     details["openrouter_paid_test"] = True
-            # Never grant a route here. This guard can only further restrict a
-            # server-verified paid dispatch, including an offline rehearsal.
-            mode = os.getenv("MELPIS_AI_SPEND_MODE", "off")
+                elif is_commercial:
+                    details["openrouter_commercial"] = True
+            # Never grant a route here. This guard enforces global stop,
+            # commercial-bounded budget coverage, and isolated Test caps.
+            from src.core.commercial_ai_profile import commercial_profile_enabled, spend_mode
+
+            mode = spend_mode()
             if mode not in {"off", "bounded"}:  # stop and unknown values
                 _deny()
+            if (is_commercial or (commercial_profile_enabled() and self._paid_test is None)) and mode != "bounded":
+                _deny()
             if mode == "bounded":
-                if self._paid_test is None or attempt.route_sha256 is None:
+                if (self._paid_test is None and not is_commercial) or attempt.route_sha256 is None or route is None:
                     _deny()
                 from src.core.provider_budget import SpendDenied, reserve_dispatch
                 try:
@@ -898,9 +942,51 @@ class ProviderAccountingContext:
                     _paid_post_cost_observation(route, amount),
                 )
                 return False
+            commercial_contract = openrouter_commercial_contract_required(metadata)
             free_contract = openrouter_cost_contract_required(metadata)
             provider_observation = {}
-            if free_contract:
+            if commercial_contract:
+                route = verified_commercial_route(metadata)
+                amount = usage.provider_cost_usd
+                if route is None or openrouter_route_sha256(route) != attempt.route_sha256:
+                    _deny()
+                cost_conflict = (
+                    amount is not None
+                    and not 0 < amount <= parse_stored_provider_usd(route["reserved_cost_usd"])
+                )
+                provider_observation = {
+                    "observed_provider_cost_usd": None if amount is None else format(amount, "f"),
+                    "provider_cost_conflict": cost_conflict,
+                    "reasoning_tokens": usage.reasoning_tokens,
+                    "cost_status": "observed_pending_reconciliation",
+                }
+                if usage.provider_name == route["provider_name"]:
+                    provider_observation["provider_name"] = route["provider_name"]
+                if (usage.actual_model != route["model"]
+                        or "provider_name" not in provider_observation
+                        or not safe_provider_generation_id(provider_generation_id)
+                        or (route["reasoning_required"] and usage.reasoning_tokens is None)
+                        or amount is None
+                        or not commercial_openrouter_usage_within_budget(
+                            route, amount, usage.prompt_tokens, usage.completion_tokens,
+                        )
+                        or metadata.get("provider_cost_conflict") is True):
+                    provider_observation["cost_status"] = "uncertain"
+                    await self._record_uncertain(
+                        conn, attempt, metadata, lease, "invalid_usage", latency_ms,
+                        usage.actual_model, True, provider_request_id, provider_generation_id,
+                        provider_observation,
+                    )
+                    return False
+                expected.update(provider_observation)
+                # Keep estimated_cost_eur strictly indicative and separate from
+                # authoritative reconciled USD; budget hold stays locked until
+                # openrouter_generation_verified + attempt_reconciled arrives.
+                expected.update(
+                    accounting_status="recorded",
+                    failure_code=None if output_valid else "invalid_content",
+                )
+            elif free_contract:
                 route = verified_free_route(metadata)
                 amount = usage.provider_cost_usd
                 provider_observation = {
@@ -1017,7 +1103,7 @@ class ProviderAccountingContext:
                 uuid4(), self.organization_id, attempt.attempt_id, attempt.worker_id,
                 attempt.lease_epoch, _json(evidence),
             )
-            if cost is None:
+            if cost is None and not commercial_contract:
                 await conn.execute(
                     "UPDATE organizations SET ai_accounting_blocked=TRUE WHERE id=$1",
                     self.organization_id,
@@ -1094,6 +1180,12 @@ class ProviderAccountingContext:
                         if route is None or openrouter_route_sha256(route) != attempt.route_sha256:
                             _deny()
                         observation.update(_paid_post_cost_observation(route, amount))
+                    elif openrouter_commercial_contract_required(metadata):
+                        route = verified_commercial_route(metadata)
+                        if route is None or openrouter_route_sha256(route) != attempt.route_sha256:
+                            _deny()
+                        observation.update(_paid_post_cost_observation(route, amount))
+                        observation["cost_status"] = "uncertain"
                     elif openrouter_cost_contract_required(metadata):
                         observation.update(provider_cost_usd="0" if amount == 0 else format(amount, "f"),
                                            provider_cost_conflict=amount != 0)
@@ -1135,7 +1227,8 @@ class ProviderAccountingContext:
         if terminal and observation.get("provider_cost_conflict") is not True:
             return
         if terminal:
-            route = verified_paid_route(metadata) or verified_free_route(metadata)
+            route = (verified_paid_route(metadata) or verified_commercial_route(metadata)
+                     or verified_free_route(metadata))
             if (route is None or metadata.get("accounting_status") != "recorded"
                     or not safe_provider_generation_id(provider_generation_id)
                     or lease["generation_id"] != provider_generation_id
@@ -1217,8 +1310,16 @@ class ProviderAccountingContext:
             self._closed = True
 
     def assert_http_admission(self):
+        from src.core.commercial_ai_profile import assert_spend_mode_allows_dispatch, commercial_profile_enabled
+
         with self._state_lock:
             if self._closed:
+                _deny()
+            try:
+                assert_spend_mode_allows_dispatch(
+                    commercial=commercial_profile_enabled() and self._paid_test is None,
+                )
+            except RuntimeError:
                 _deny()
             if self._caller_quota_lease is not None:
                 self._caller_quota_lease.assert_healthy()

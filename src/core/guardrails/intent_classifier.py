@@ -68,6 +68,11 @@ def _tokens(testo: str) -> set[str]:
 
 
 def _euristica(testo: str) -> IntentResult:
+    if os.getenv("MELPIS_AI_REL_MULTILINGUAL_TZ", "false").strip().lower() in {"1", "true", "yes", "on"}:
+        from src.core.ai_reliability.fact_contract import classify_multilingual_request
+        req = classify_multilingual_request(testo or "")
+        conf = 0.85 if req.intent != "out_of_scope" else 0.3
+        return IntentResult(req.intent, conf, "heuristic")
     lowered = (testo or "").lower()
     words = _tokens(testo)
 

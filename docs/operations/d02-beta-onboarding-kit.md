@@ -44,6 +44,25 @@ Prima di ammettere un'attività alla beta privata, verificare il verticale e con
    - Mostrare cosa succede se un cliente scrive `STOP` (opt-out automatico e definitivo lato marketing) o `OPERATORE` (handoff immediato).
    - Fornire il contatto diretto del founder per segnalazioni durante la beta.
 
+### 2.1 Dati critici, verifica manuale delle fonti e gestione attività con sole scansioni (OCR)
+
+Melpis scarta sempre i PDF originali dopo estrazione e indicizzazione (`originals_retained=false`): non esiste conservazione permanente degli allegati originali lato server. Prima di autorizzare le risposte automatiche per una nuova attività beta:
+
+1. **Dati critici in sorgente strutturata (`dati_struttura` / Profilo AI — Priorità 1)**:
+   - Inserire sempre nel profilo gli orari ordinari, l'indirizzo, le policy essenziali (animali, parcheggio, preavviso disdetta) e, per eventuali festività/chiusure straordinarie, righe esplicite con data ISO (`Eccezione straordinaria YYYY-MM-DD: chiuso ...`).
+   - Per i listini ricorrenti (prezzi, codici servizio, unità/valuta EUR, supplementi, durate), privilegiare una tabella testuale pulita (`Codice | Servizio | Prezzo | EUR | Condizioni`) controllata insieme al titolare.
+2. **Checklist di verifica manuale delle fonti (prima del go-live del tenant)**:
+   - [ ] Nessun documento marcato `ocr_review_required=true` o `stato != indicizzata` tra le fonti critiche.
+   - [ ] Verifica cifra-per-cifra su almeno 5 tariffe chiave, 1 supplemento/condizione e 1 eccezione oraria rispetto al listino del titolare.
+   - [ ] Verifica di 1 caso di disambiguazione (es. domanda generica `"Quanto costa?"`) e 1 caso fuori perimetro (`OPERATORE` / `STOP`).
+3. **Cosa accade se un'attività dispone SOLO di PDF scansionati / immagini**:
+   - Con la policy di sicurezza AI V2 (`MELPIS_AI_REL_RUNTIME_V2=true` + `MELPIS_AI_REL_GUARDRAILS_V2=true`), l'OCR automatico su scansioni non è certificato per pubblicare cifre o condizioni critiche senza revisione: `DocumentPublication` marca automaticamente i chunk provenienti da pagine scansionate (`ocr_pages > 0`) con `ocr_review_required=true` (non sovrascrivibile dal client) e il retrieval blocca l'uso automatico della scansione (`source_review_required`), instradando la richiesta allo staff (`PENDING_STAFF`) invece di rischiare un prezzo errato.
+   - **Procedura operativa di bonifica (5-10 min durante l'onboarding)**:
+     1. Chiedere al titolare un export digitale nativo (PDF testuale, DOCX, TXT/CSV) oppure trascrivere insieme al titolare le righe critiche del listino (codice, nome, importo EUR, condizioni) verificandole cifra per cifra sulla scansione originale.
+     2. Sostituire la scansione tramite il flusso di reindicizzazione/sostituzione esistente (`/reindicizza` / `replace_document_id`), che aggiorna atomicamente la `revision`, incrementa `knowledge_epoch`, svuota `faq_cache` e rimuove il flag `ocr_review_required` (`ocr_pages=0`).
+     3. Eseguire 3 domande di controllo in preview per confermare che le tariffe verificate vengano recuperate correttamente e che i vecchi replay vengano invalidati.
+   - **Limiti espliciti**: una revisione manuale mitiga il rischio operativo sui primi 3-5 clienti beta, ma non trasforma la pipeline OCR automatica in certificata; non caricare mai scansioni originali dei clienti su servizi OCR/LLM esterni di terze parti.
+
 ---
 
 ## 3. Rehearsal Escalation & AI Kill Switch (3 livelli)

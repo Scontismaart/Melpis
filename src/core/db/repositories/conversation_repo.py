@@ -223,11 +223,14 @@ class ConversationRepository(TenantScopedRepository):
                 """UPDATE conversations
                    SET ticket_status = 'PENDING_STAFF',
                        pending_staff_at = NOW(),
+                       resolved_at = NULL,
+                       assigned_to = NULL,
+                       claimed_at = NULL,
                        updated_at = NOW(),
                        version = version + 1
                    WHERE id = $1::uuid
                      AND organization_id = $2::uuid
-                     AND ticket_status NOT IN ('PENDING_STAFF', 'CLAIMED', 'RESOLVED')
+                     AND ticket_status NOT IN ('PENDING_STAFF', 'CLAIMED')
                      AND deleted_at IS NULL
                    RETURNING *""",
                 conversation_id, organization_id
