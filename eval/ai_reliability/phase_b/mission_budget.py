@@ -314,7 +314,24 @@ class PersistentMissionBudget:
             elif status == "released_not_sent":
                 continue
             else:
-                # reserved | dispatching | uncertain_after_crash | receipt_conflict
+                if status == "reviewed_rejection":
+                    # Mission-only review of a retired, single-use synthetic key.
+                    # Never create a generation receipt or release its original hold.
+                    review = rec.get("rejection_review")
+                    if (not isinstance(review, dict) or review.get("attempt") != aid
+                            or review.get("http") != 400 or rec.get("actual_usd") is not None
+                            or rec.get("generation_id") is not None
+                            or rec.get("settled_eur") is not None
+                            or not isinstance(review.get("evidence_sha256"), str)
+                            or not isinstance(review.get("evidence"), dict)
+                            or review["evidence_sha256"] != hashlib.sha256(
+                                json.dumps(review["evidence"], sort_keys=True).encode()
+                            ).hexdigest()
+                            or rec.get("error") != "HTTP400_generation_404"
+                            or _dec(rec["reserved_eur"], field="rejection hold") <= 0):
+                        raise MissionBudgetError("Invalid rejection review")
+                elif status not in {"reserved", "dispatching", "uncertain_after_crash", "receipt_conflict"}:
+                    raise MissionBudgetError("Unknown attempt state")
                 amt = _dec(rec["reserved_eur"], field=f"attempt[{aid}].reserved_eur", allow_zero=True)
                 held += amt
                 per_phase[phase] = per_phase.get(phase, Decimal("0")) + amt
@@ -454,6 +471,39 @@ class PersistentMissionBudget:
                 )
             rec["status"] = "released_not_sent"
             rec["error"] = reason
+
+    def record_reviewed_rejection(self, attempt_id: str, *, evidence: dict) -> None:
+        """Operator-reviewed mission accounting only, never provider settlement.
+
+        Require independent final account evidence for an expired dedicated
+        key. HTTP status or an absent generation alone is never sufficient.
+        The rejected request still counts against all limits, in full.
+        """
+        required = {
+            "attempt": attempt_id, "http": 400, "upstream_status": 400,
+            "upstream_attempts": 1, "key_expired": True, "key_disabled": True,
+            "exclusive_key": True, "generation_transactions": 0,
+            "usage_usd": "0", "byok_usd": "0", "auxiliary_services": False,
+        }
+        if (type(evidence) is not dict or any(type(evidence.get(k)) is not type(v)
+                or evidence[k] != v for k, v in required.items())
+                or not all(isinstance(evidence.get(k), str) and evidence[k].strip()
+                           for k in ("key_name", "reviewed_at", "upstream_id", "source"))):
+            raise MissionBudgetError("Incomplete rejection evidence")
+        digest = hashlib.sha256(json.dumps(evidence, sort_keys=True).encode()).hexdigest()
+        review = dict(attempt=attempt_id, http=400, evidence=evidence, evidence_sha256=digest)
+        with self._locked_state() as state:
+            rec = state["attempts"].get(attempt_id)
+            if rec and rec.get("status") == "reviewed_rejection" and rec.get("rejection_review") == review:
+                return
+            if (not rec or len(state["attempts"]) != 1
+                    or rec["status"] != "uncertain_after_crash" or rec["phase"] != "smoke"
+                    or rec["error"] != "HTTP400_generation_404"
+                    or evidence.get("model") != rec["model_id"]
+                    or evidence.get("case") != rec["case_id"]):
+                raise MissionBudgetError("Ineligible rejection")
+            rec.update(status="reviewed_rejection", rejection_review=review)
+            self._totals(state)
 
     def mark_uncertain(self, attempt_id: str, reason: str = "network_timeout_or_crash") -> None:
         """Keep full reservation locked after uncertain network outcome or crash."""

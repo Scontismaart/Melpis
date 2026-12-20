@@ -368,8 +368,14 @@ class ObservedChatLLM(BaseLLM):
         return False
 
     def supports_stop_words(self):
-        # The pinned GPT-OSS Bedrock Test route does not use external tools.
-        # Avoid forwarding CrewAI's tool-loop stop marker as stopSequences.
+        # CrewAI's tool-loop marker is incompatible with GPT-OSS on Bedrock.
+        # Scope the exception to the same pinned EU route as the #121 test.
+        from src.core.openrouter_paid_test import GATEWAY, UPSTREAM
+
+        cfg = self._policy.commercial_config
+        if (cfg is not None and cfg.gateway == GATEWAY and cfg.upstream == UPSTREAM
+                and cfg.model in {"openai/gpt-oss-20b", "openai/gpt-oss-120b"}):
+            return False
         scope = self._policy.paid_test
         return scope is None or not scope.experimental
 

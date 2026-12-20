@@ -63,6 +63,7 @@ async def test_application_smoke(pg_pool, monkeypatch, case_id, answer, valid, t
     def reply(request):
         assert request.url.host == "eu.openrouter.ai"
         assert request.url.path.endswith("/chat/completions")
+        assert "stop" not in json.loads(request.content)
         guard.before_send(request)
         assert budget.snapshot()["unreconciled_attempts"] == [str(guard.attempt)]
         with pytest.raises(MissionBudgetError):
