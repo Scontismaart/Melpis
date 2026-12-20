@@ -1043,3 +1043,30 @@ def test_streamed_malformed_rejected_without_data_echo(experimental_receipt, inv
     data["streamed"] = invalid
     trace = _verify_rejected({"data": data}, options, "streamed_invalid", text_cost=True, reviewed_test=True)
     assert trace["streamed_state"] == "invalid"
+
+
+@pytest.mark.parametrize("change", [
+    {}, {"tokens_completion": 1001}, {"finish_reason": "stop"},
+    {"native_finish_reason": "end_turn"}, {"native_tokens_completion": 999},
+    {"native_tokens_cached": True}, {"num_search_results": 1},
+    {"upstream_inference_prompt_cost": None}, {"usage": 0},
+    {"upstream_inference_completions_cost": 0}, {"cancelled": True},
+])
+def test_truncated_reasoning_requires_independent_cost_breakdown(change):
+    from decimal import Decimal
+    from src.core.provider_recovery import _truncated_bedrock_cost_matches
+
+    route = dict(model="openai/gpt-oss-20b", provider_name="Amazon Bedrock",
+                 upstream="amazon-bedrock/eu-west-1", max_completion_tokens=1000,
+                 prompt_price_usd="0.00000008", completion_price_usd="0.00000035",
+                 request_price_usd="0")
+    data = dict(native_tokens_prompt=3190, native_tokens_completion=1000,
+                native_tokens_reasoning=1057, tokens_completion=1131,
+                finish_reason="length", native_finish_reason="max_tokens",
+                cancelled=False, native_tokens_cached=0, usage=Decimal("0.0006052"),
+                upstream_inference_prompt_cost=Decimal("0.0002552"),
+                upstream_inference_completions_cost=Decimal("0.00035"))
+    cost = Decimal("0.0006052")
+    assert _truncated_bedrock_cost_matches(data | change, route, cost) is (not change)
+    assert not _truncated_bedrock_cost_matches(data, route | {"model": "openai/gpt-oss-120b"}, cost)
+    assert not _truncated_bedrock_cost_matches(data, route, cost + Decimal("0.00001"))

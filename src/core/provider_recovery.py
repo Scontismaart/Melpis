@@ -78,6 +78,7 @@ class VerifiedOpenRouterGeneration(OpenRouterGenerationIdentity):
     receipt_policy: str | None = None
     unreported_counters: tuple[str, ...] = ()
     receipt_notes: tuple[str, ...] = ()
+    anomalous_reasoning_tokens: int | None = None
 
     def __repr__(self):
         return "VerifiedOpenRouterGeneration(<verified>)"
@@ -302,6 +303,35 @@ def _checked_timestamp(data, attempt_created_at, checks):
         return None
 
 
+def _truncated_bedrock_cost_matches(data, route, cost):
+    """Allow cost recovery only. Never infer a valid reasoning breakdown."""
+    if not route or route["model"] != "openai/gpt-oss-20b" or (
+        route["upstream"] != "amazon-bedrock/eu-west-1"
+        or route["provider_name"] != "Amazon Bedrock"
+        or data.get("finish_reason") != "length"
+        or data.get("native_finish_reason") != "max_tokens"
+        or data.get("cancelled") is not False
+        or data.get("native_tokens_completion") != route["max_completion_tokens"]
+        or type(data.get("tokens_completion")) is not int
+        or not 0 < data["native_tokens_completion"] < data["native_tokens_reasoning"] <= data["tokens_completion"] <= 131072
+        or type(data.get("native_tokens_cached")) is not int or data["native_tokens_cached"] != 0
+    ):
+        return False
+    for name in ("num_media_completion", *TEXT_NULLABLE_COUNTERS, "upstream_inference_request_cost"):
+        value = data.get(name)
+        if value is not None and (type(value) is not int or value != 0):
+            return False
+    try:
+        prompt = parse_stored_provider_usd(route["prompt_price_usd"]) * data["native_tokens_prompt"]
+        output = parse_stored_provider_usd(route["completion_price_usd"]) * data["native_tokens_completion"]
+        return (parse_stored_provider_usd(route["request_price_usd"]) == 0
+                and parse_provider_usd(data.get("upstream_inference_prompt_cost")) == prompt > 0
+                and parse_provider_usd(data.get("upstream_inference_completions_cost")) == output > 0
+                and parse_provider_usd(data.get("usage")) == cost == prompt + output)
+    except ValueError:
+        return False
+
+
 def verify_openrouter_generation(
     payload: bytes | dict,
     *,
@@ -430,11 +460,16 @@ def _verify_generation(payload, generation_id, attempt_id, requested_model, atte
         if "native_tokens_total" in data:
             checks.check(type(data["native_tokens_total"]) is int and data["native_tokens_total"] == prompt + completion,
                          "native_tokens_total_mismatch")
+    anomaly = None
     reasoning = data.get("native_tokens_reasoning")
     if reasoning is None:
         checks.check(route is None or not route["reasoning_required"], "reasoning_unreported")
     elif checks.check(type(reasoning) is int, "reasoning_invalid"):
-        checks.check(reasoning >= 0 and (not valid_completion or reasoning <= completion), "reasoning_range")
+        if (commercial_route is not None and valid_prompt and valid_completion
+                and reasoning > completion and _truncated_bedrock_cost_matches(data, route, cost)):
+            anomaly, reasoning = reasoning, None
+        else:
+            checks.check(reasoning >= 0 and (not valid_completion or reasoning <= completion), "reasoning_range")
 
     receipt = {}
     if paid_route is not None:
@@ -509,7 +544,7 @@ def _verify_generation(payload, generation_id, attempt_id, requested_model, atte
         completion_tokens=usage.completion_tokens,
         total_tokens=usage.total_tokens,
         latency_ms=None if latency is None else round(latency),
-        finish_reason=finish_reason, reasoning_tokens=reasoning, **receipt,
+        finish_reason=finish_reason, reasoning_tokens=reasoning, anomalous_reasoning_tokens=anomaly, **receipt,
     )
 
 
