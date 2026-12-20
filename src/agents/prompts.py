@@ -132,7 +132,7 @@ def costruisci_system_prompt(
 ) -> str:
     """Genera le istruzioni di ruolo per l'agente delegando alla strategia verticale specializzata."""
     from src.core.verticals import get_vertical_strategy
-    strategy = get_vertical_strategy(profilo.verticale)
+    strategy = get_vertical_strategy(profilo.verticale or profilo.tipo_attivita, for_prompt=True)
     return strategy.costruisci_system_prompt(
         profilo=profilo,
         variante=variante,

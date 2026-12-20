@@ -260,3 +260,16 @@ def test_studio_medico_prompt_invariants():
     assert "FAIL-CLOSED MEDICO ASSOLUTO" in prompt
     assert "sintomi_urgenza_medica" in prompt
     assert "112" in prompt
+
+
+@pytest.mark.parametrize("sector", ["officina", "centro_fitness", "negozio", "sconosciuto"])
+def test_unregistered_sector_prompt_never_claims_restaurant(sector):
+    from src.agents.prompts import costruisci_system_prompt
+    from src.models.schemas import ProfiloAttivita
+
+    profile = ProfiloAttivita(nome="Conti", verticale=sector, tipo_attivita=sector,
+                              tono="professionale", orari="09-17")
+    prompt = costruisci_system_prompt(profile)
+    assert "Conti" in prompt and "SICUREZZA E PRIVACY" in prompt
+    assert "Attività generica" in prompt
+    assert "trattoria" not in prompt.lower() and "pizzeria" not in prompt.lower()
