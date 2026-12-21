@@ -293,7 +293,7 @@ test("failed auth refresh leaves private UI hidden and redirects once", async (t
   assert.equal(harness.requests.some((request) => request.pathname === "/api/ui/summary"), false,
     "authenticated dashboard loaders do not start after failed authentication");
   assert.deepEqual(harness.jsdomErrors.map((error) => error.message), [
-    "Not implemented: navigation (except hash changes)",
+    "Not implemented: navigation to another Document",
   ]);
   assert.deepEqual(harness.unexpectedRequests, []);
 });
