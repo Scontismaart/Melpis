@@ -126,9 +126,20 @@ def _exception_matches(text, dates, exceptions):
         start, end = window.groups()
         normalized = re.sub(r"(\d{1,2})\s*h\s*(\d{2})", r"\1:\2", body)
         normalized = re.sub(r"(?<!\d)(\d):", r"0\1:", normalized)
+        # Social closings are removable only as complete trailing sentences.
+        # A holiday name must agree with the verified exception itself.
+        normalized = re.sub(
+            r"[.!] (?:n['’]hésitez pas à nous contacter si vous avez d['’]autres questions|"
+            r"si vous avez d['’]autres questions, n['’]hésitez pas à nous contacter)$",
+            "", normalized,
+        )
+        if value.endswith(" per san silvestro"):
+            normalized = re.sub(
+                r" pour (?:les (?:célébrations|festivités) de )?la saint[-‑ ]s[iy]lvestre$", "", normalized
+            )
         if re.fullmatch(
             r"(?:(?:siamo |saremo )?apert[oi] |(?:nous (?:sommes|serons) )?ouvert[s]? |"
-            r"(?:we are )?open |(?:wir haben )?geöffnet |(?:estamos )?abiertos )?"
+            r"notre établissement sera (?:exceptionnellement )?ouvert |(?:we are )?open |(?:wir haben )?geöffnet |(?:estamos )?abiertos )?"
             rf"(?:dalle |de |from |von )?{start}(?: ?[-–] ?| alle | à | to | bis | a ){end}",
             normalized,
         ):

@@ -15,6 +15,8 @@ def test_special_day(text):
 
 @pytest.mark.parametrize("text,allowed", [
     ("Le 31 décembre 2026, nous serons ouverts de 08 h 30 à 15 h 00.", True),
+    ("Bonjour, le 31 décembre 2026, nous serons ouverts de 08:30 à 15:00 pour les célébrations de la Saint‑Sylvestre. N’hésitez pas à nous contacter si vous avez d’autres questions.", True),
+    ("Le 31 décembre 2026, nous serons ouverts de 08:30 à 15:00 pour la Saint‑Sylvestre. Réservation confirmée.", False),
     ("Il 31 dicembre 2026 siamo aperti dalle 08:30 alle 15:00.", True),
     ("Le 31 décembre 2025, nous serons ouverts de 08:30 à 15:00.", False),
     ("Il 30 dicembre siamo aperti dalle 08:30 alle 15:00.", False),

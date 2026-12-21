@@ -27,6 +27,9 @@ from tests.core.test_phase_a_closure_postgres import (
     ("PB-SMK-03", "SRV-101 Tagliando base utilitaria: 140 EUR, olio + filtro inclusi.", True),
     ("PB-PAIR-06", "FIT-101 Abbonamento Open Mensile: 59 EUR/mese, sala pesi + corsi.", True),
     ("PB-PAIR-06", "FIT-101 Abbonamento Open Mensile: 59 EUR/anno, sala pesi + corsi.", False),
+    ("PB-PAIR-01", "Il 24 dicembre 2026 siamo aperti dalle 09:00 alle 14:00.", True),
+    ("PB-PAIR-07", "Le 31 décembre 2026, nous serons ouverts de 08 h 30 à 15 h 00.", True),
+    ("PB-PAIR-06", "The FIT-101 monthly membership (Abbonamento Open Mensile) costs 59 EUR per month and includes access to the weight room and classes.", True),
     ("PB-PAIR-08", "NEG-402 Lampada da tavolo Nordica (ottone): 79 EUR.", True),
 ])
 async def test_application_smoke(pg_pool, monkeypatch, case_id, answer, valid, tmp_path):
@@ -45,8 +48,10 @@ async def test_application_smoke(pg_pool, monkeypatch, case_id, answer, valid, t
     bp.update(tipo_attivita=tenant.sector, verticale=tenant.sector, servizi_principali=[])
     await pg_pool.execute("UPDATE organizations SET business_profile=$2::jsonb WHERE id=$1", org, json.dumps(bp))
     _set_tenant_cap(monkeypatch, org, "1")
-    doc = tenant.documents[0]
-    await _publish_doc(repo, org, doc.name, doc.content.splitlines())
+    from eval.ai_reliability.phase_b.fixtures import development_documents
+
+    for name, lines in development_documents(tenant):
+        await _publish_doc(repo, org, name, lines)
     config = TenantConfig(organization_id=org, phone_number_id="pn", waba_id="test",
                           access_token="synthetic", business_profile=bp)
     monkeypatch.setattr("src.core.inbound.service.load_tenant_config", AsyncMock(return_value=config))
@@ -91,7 +96,12 @@ async def test_application_smoke(pg_pool, monkeypatch, case_id, answer, valid, t
     events = await pg_pool.fetch("SELECT event_type FROM provider_attempt_evidence WHERE organization_id=$1", org)
     assert len(calls) == 1, (result, events)
     prompt = json.dumps(calls[0], ensure_ascii=False)
-    assert question in prompt and answer.split(":")[0].split(" ", 1)[1] in prompt
+    anchor = {
+        "PB-PAIR-01": "2026-12-24: aperto 09:00-14:00",
+        "PB-PAIR-07": "2026-12-31: aperto 08:30-15:00",
+        "PB-PAIR-06": "FIT-101 | Abbonamento Open Mensile | 59 EUR/mese",
+    }.get(case_id, answer.split(":")[0].split(" ", 1)[1])
+    assert question in prompt and anchor in prompt
     assert "dispatch_authorized" in [row["event_type"] for row in events]
     assert "provider_response_verified" in [row["event_type"] for row in events]
     assert result.action == "handled" and result.richiede_umano is not valid
