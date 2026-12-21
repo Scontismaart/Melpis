@@ -386,7 +386,7 @@ def validate_response_v2(
         return GuardrailV2Outcome("block", fallback, ("false_booking_confirmation",), True)
 
     # 3. Multilingual refusal check
-    low = raw.lower()
+    low = normalize_tariff_hyphens(raw.lower())
     if any(ref in low for ref in _REFUSAL_MULTILINGUAL):
         return GuardrailV2Outcome("block", fallback, ("forbidden_refusal_phrase",), True)
 
@@ -507,6 +507,49 @@ def has_negated_policy_contradiction(text: str, facts: list[VerifiedFact]) -> bo
     return False
 
 
+def normalize_tariff_hyphens(text: str) -> str:
+    """Match typographic and non-breaking hyphens without collapsing separators."""
+    return text.replace("\u2010", "-").replace("\u2011", "-")
+
+
+# Only recognise a whole, single-code price sentence. Never drop charges, expiry
+# conditions, negations or exclusions to make a translation fit a price row.
+_MEMBERSHIP = re.compile(
+    r"(?:the )?(?P<code>[a-z0-9]+-\d+) (?P<open>open )?"
+    r"(?P<term>monthly|annual|yearly) (?:membership|subscription|plan) "
+    r"(?:costs|is) (?P<price>\d+(?:[.,]\d{1,2})?) eur per (?P<period>month|year)"
+    r"(?: and includes (?:access to )?(?:the )?(?P<features>[a-z ]+))?[.!]?"
+)
+_AMENITIES = {"sala pesi": "weight room", "corsi": "classes", "piscina": "pool", "sauna": "sauna"}
+
+
+def _localized_membership(raw, subject, amount, conditions):
+    code, _, name = subject.casefold().partition("|")
+    # Localized copy may repeat the exact original product label.
+    normalized = " ".join(raw.split()).replace(f" ({name.strip()}) ", " ", 1)
+    normalized = _PRICE_V2_RE.sub(lambda m: (m[1] or m[2]) + " eur", normalized)
+    match = _MEMBERSHIP.fullmatch(normalized)
+    if match is None:
+        return False
+    if (match["code"] != code.strip() or _normalize_money_token(match["price"]) != amount
+            or (match["open"] and "open" not in name.split())):
+        return False
+    monthly = match["term"] == "monthly"
+    # A restriction embedded in the label is as binding as a separate qualifier.
+    term = "mensile" if monthly else "annuale"
+    if not re.fullmatch(rf"abbonamento (?:open )?{term}", name.strip()):
+        return False
+    if (match["period"] != ("month" if monthly else "year")
+            or not conditions or conditions[-1] != ("eur/mese" if monthly else "eur/anno")):
+        return False
+    # Positive amenity lists are descriptions, not restrictions. They may be
+    # omitted for a price-only response, but any stated inclusions must match.
+    features = [_AMENITIES.get(item.strip().casefold())
+                for q in conditions[:-1] for item in q.split("+")]
+    stated = (match["features"] or "").replace("group classes", "classes")
+    return all(features) and (not stated or stated == " and ".join(features))
+
+
 def prices_bound_to_facts(text: str, facts: list[VerifiedFact]) -> bool:
     """Require one unambiguous EUR tariff per named clause, including verified qualifiers/supplements."""
     tariffs: dict[str, set[tuple[str, str, tuple[str, ...]]]] = {}
@@ -526,7 +569,7 @@ def prices_bound_to_facts(text: str, facts: list[VerifiedFact]) -> bool:
                 )
     if not tariffs:
         return False
-    raw = text.casefold()
+    raw = normalize_tariff_hyphens(text.casefold())
     labels = "|".join(re.escape(k) for k in sorted(tariffs, key=len, reverse=True))
     raw_mentions = list(re.finditer(r"(?<![\w-])(?:" + labels + r")(?![\w-])", raw))
     if not raw_mentions or extract_money_amounts_v2(raw[:raw_mentions[0].start()], include_bare=True):
@@ -548,7 +591,9 @@ def prices_bound_to_facts(text: str, facts: list[VerifiedFact]) -> bool:
         amounts = extract_money_amounts_v2(clause, include_bare=True)
         if not amounts or len(options) != 1:
             return False
-        _, amount, conditions = next(iter(options))
+        subject, amount, conditions = next(iter(options))
+        if len(merged) == 1 and _localized_membership(raw, subject, amount, conditions):
+            return True
         if any(q.casefold() not in clause for q in conditions):
             return False
         periods = re.findall(r"\b(eur/\w+)", clause)

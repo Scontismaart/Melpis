@@ -241,3 +241,47 @@ def test_phase_call_limit_survives_restart(tmp_path):
             attempt_id="sixth", phase="smoke", case_id="c", turn_index=0,
             tariff=tariff, input_tokens_bound=100, output_tokens_bound=50,
         )
+
+
+def test_unknown_mission_state_stops_dispatch(tmp_path):
+    import json
+    path = tmp_path / "mission.json"
+    budget = PersistentMissionBudget(path)
+    budget.reserve_attempt(attempt_id="one", phase="smoke", case_id="c", turn_index=0,
+                           tariff=_dummy_tariff(), input_tokens_bound=1, output_tokens_bound=1)
+    data = json.loads(path.read_text())
+    data["attempts"]["one"]["status"] = "unverified"
+    path.write_text(json.dumps(data))
+    with pytest.raises(MissionBudgetError, match="Unknown attempt state"):
+        budget.snapshot()
+
+
+@pytest.mark.parametrize("reason", ["timeout", "HTTP400_generation_404"])
+def test_review_only_for_verified_first_rejection_keeps_hold(tmp_path, reason):
+    b = PersistentMissionBudget(tmp_path / "mission.json", policy=MissionBudgetPolicy())
+    tariff = _dummy_tariff(input_usd="1", output_usd="2")
+    args = dict(phase="smoke", case_id="C1", turn_index=0, tariff=tariff,
+                input_tokens_bound=500, output_tokens_bound=200)
+    b.reserve_attempt(attempt_id="a", **args)
+    b.mark_dispatching("a")
+    b.mark_uncertain("a", reason)
+    snap = b.snapshot()
+    evidence = dict(attempt="a", http=400, upstream_status=400, upstream_attempts=1,
+                    key_expired=True, key_disabled=True, exclusive_key=True,
+                    generation_transactions=0, usage_usd="0", byok_usd="0",
+                    auxiliary_services=False, key_name="test", reviewed_at="2026-12-20",
+                    upstream_id="gen-test", source="account", case="C1", model=tariff.model_id)
+    for change in (dict(usage_usd="1"), dict(key_expired=False), dict(model="other"),
+                   dict(upstream_attempts=True), dict(source="")):
+        with pytest.raises(MissionBudgetError):
+            b.record_reviewed_rejection("a", evidence=evidence | change)
+    assert b.snapshot() == snap
+    if reason == "timeout":
+        with pytest.raises(MissionBudgetError):
+            b.record_reviewed_rejection("a", evidence=evidence)
+        return
+    for _ in range(2):
+        b.record_reviewed_rejection("a", evidence=evidence)
+    assert b.snapshot() == snap | {"unreconciled_attempts": []}
+    b.reserve_attempt(attempt_id="b", **args)
+    assert b.snapshot()["total_attempts"] == 2

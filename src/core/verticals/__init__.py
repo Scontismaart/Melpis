@@ -36,9 +36,23 @@ _STRATEGIES: dict[str, BaseVerticalStrategy] = {
 DEFAULT_VERTICAL_CODE = RistoranteVerticalStrategy.code
 
 
+class _NeutralPromptStrategy(BaseVerticalStrategy):
+    """No sector-specific assumptions for profiles outside the registry."""
+
+    def costruisci_blocco_settore(self, profilo: ProfiloAttivita) -> str:
+        return (
+            "Non dedurre il settore o i servizi dal nome. Usa solo il profilo e le fonti "
+            "pertinenti dell'attività. Non confermare prenotazioni o disponibilità non verificate."
+        )
+
+
+_NEUTRAL_PROMPT = _NeutralPromptStrategy()
+
+
 def get_vertical_strategy(
     verticale: str | None,
     organization_id: str | None = None,
+    *, for_prompt: bool = False,
 ) -> BaseVerticalStrategy:
     """
     Recupera la strategia verticale appropriata in base al codice o sinonimo.
@@ -61,7 +75,7 @@ def get_vertical_strategy(
                 return strat
 
     # 3. Fallback Esplicito
-    fallback = _STRATEGIES[DEFAULT_VERTICAL_CODE]
+    fallback = _NEUTRAL_PROMPT if for_prompt else _STRATEGIES[DEFAULT_VERTICAL_CODE]
     logger.warning(
         "[verticals] Verticale '%s' non riconosciuto o mancante (org_id=%s). Applico fallback esplicito: '%s' (%s)",
         verticale,

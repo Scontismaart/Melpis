@@ -92,6 +92,27 @@ async def recupera_contesto_documenti(
                     return ContestoDocumenti(reason="unresolved_code")
             else:
                 risultati = await repo.search_similar(organization_id, q_emb, k)
+                if v2_runtime:
+                    from src.core.ai_reliability.fact_contract import classify_multilingual_request
+
+                    request = classify_multilingual_request(testo, language="it")
+                    if "hours" in request.sub_intents and len(request.resolved_dates) == 1:
+                        # Vector similarity can prefer the adjacent holiday. Include
+                        # all exact-day matches under the same tenant and epoch.
+                        dated = await documents.search_similar(
+                            organization_id, q_emb, 9, exact_codes=request.resolved_dates
+                        )
+                        if len(dated) > 8:
+                            return ContestoDocumenti(reason="ambiguous_date")
+                        from src.core.ai_reliability.fact_contract import extract_verified_facts_from_chunks
+
+                        # A single-day hours request needs no neighbouring holiday,
+                        # regular schedule, or unrelated promotional context.
+                        exact_window = request.sub_intents == ("hours",) and any(
+                            f.attribute == "hours" and f.subject == request.resolved_dates[0] and not f.expired
+                            for f in extract_verified_facts_from_chunks(str(organization_id), dated)
+                        )
+                        risultati = dated if exact_window else dated + [r for r in risultati if r not in dated]
             if risultati:
                 # Legacy adapters can omit the tenant field, but never accept
                 # a mismatched tenant or unreviewed OCR, even with V2 off.

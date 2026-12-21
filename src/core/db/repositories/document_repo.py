@@ -146,7 +146,7 @@ class DocumentRepository(DocumentPublication, TenantScopedRepository):
                 codes_tuple = tuple(exact_codes)
                 if len(codes_tuple) > 8 or any(
                     not isinstance(c, str)
-                    or not re.fullmatch(r"[a-zA-Z0-9]{1,8}(?:-[a-zA-Z0-9]{1,6})?", c)
+                    or not re.fullmatch(r"(?:[a-zA-Z0-9]{1,8}(?:-[a-zA-Z0-9]{1,6})?|[0-9]{4}-[0-9]{2}-[0-9]{2})", c)
                     for c in codes_tuple
                 ):
                     raise ValueError("invalid_code_filter")

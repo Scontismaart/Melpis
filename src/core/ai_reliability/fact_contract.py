@@ -229,8 +229,16 @@ def is_safe_opt_out(text: str) -> bool:
 
 IT_MONTHS = ("gennaio", "febbraio", "marzo", "aprile", "maggio", "giugno",
               "luglio", "agosto", "settembre", "ottobre", "novembre", "dicembre")
-_IT_DATE = re.compile(
-    r"\b(\d{1,2})\s+(" + "|".join(IT_MONTHS) + r")(?:\s+(\d{4}))?\b", re.I
+MONTH_NAMES = (
+    IT_MONTHS,
+    tuple("janvier février mars avril mai juin juillet août septembre octobre novembre décembre".split()),
+    tuple("january february march april may june july august september october november december".split()),
+    tuple("januar februar märz april mai juni juli august september oktober november dezember".split()),
+    tuple("enero febrero marzo abril mayo junio julio agosto septiembre octubre noviembre diciembre".split()),
+)
+_MONTH_NUMBER = {name: n for names in MONTH_NAMES for n, name in enumerate(names, 1)}
+_NAMED_DATE = re.compile(
+    r"\b(\d{1,2})\.?\s+(?:de\s+)?(" + "|".join(_MONTH_NUMBER) + r")(?:\s+(?:de\s+)?(\d{4}))?\b", re.I
 )
 
 
@@ -249,8 +257,8 @@ def resolve_dates_tz_aware(text: str, frozen_clock_iso: str | None = None, tz_na
                 found.append(m)
         except ValueError:
             pass
-    for day, month, year in _IT_DATE.findall(text or ""):
-        number = IT_MONTHS.index(month.casefold()) + 1
+    for day, month, year in _NAMED_DATE.findall(text or ""):
+        number = _MONTH_NUMBER[month.casefold()]
         # A day without a year refers to its next occurrence in tenant time.
         target = int(year) if year else local_today.year + int(
             (number, int(day)) < (local_today.month, local_today.day)

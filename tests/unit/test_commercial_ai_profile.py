@@ -343,3 +343,22 @@ def test_preflight_and_startup_guard_coherence_for_commercial_bounded(monkeypatc
     monkeypatch.setenv("MELPIS_AI_SPEND_MODE", "off")
     with pytest.raises(RuntimeError, match="MELPIS_AI_SPEND_MODE"):
         assert_production_safe()
+
+
+@pytest.mark.parametrize("model,upstream,expected", [
+    ("openai/gpt-oss-20b", _UPSTREAM, False),
+    ("openai/gpt-oss-120b", _UPSTREAM, False),
+    ("openai/gpt-oss-120b", "other/region", True),
+    ("other/model", _UPSTREAM, True),
+])
+def test_bedrock_stop_marker_scope(monkeypatch, model, upstream, expected):
+    from types import SimpleNamespace
+    from src.core.observed_llm import ObservedChatLLM
+
+    _commercial_env(monkeypatch, extra={
+        "OPENROUTER_COMMERCIAL_MODEL": model,
+        "OPENROUTER_COMMERCIAL_UPSTREAM": upstream,
+    })
+    cfg = load_commercial_openrouter_config()
+    policy = SimpleNamespace(paid_test=None, commercial_config=cfg)
+    assert ObservedChatLLM.supports_stop_words(SimpleNamespace(_policy=policy)) is expected

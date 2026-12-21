@@ -1962,6 +1962,9 @@ class BillingRepository(TenantScopedRepository):
                 provider_generation_id=evidence.generation_id,
                 provider_request_id=evidence.request_id or metadata.get("provider_request_id"),
             )
+            if evidence.anomalous_reasoning_tokens is not None:
+                metadata["anomalous_reasoning_tokens"] = evidence.anomalous_reasoning_tokens
+                metadata["reasoning_status"] = "inconsistent_not_billed_separately"
             if evidence.latency_ms is not None and metadata.get("latency_ms") is None:
                 metadata["latency_ms"] = evidence.latency_ms
             if metadata.get("outcome") in {"in_flight", "invalid_usage", "deadline_exceeded", "transport_error"}:
@@ -1982,6 +1985,8 @@ class BillingRepository(TenantScopedRepository):
                 "completion_tokens": evidence.completion_tokens,
                 "total_tokens": evidence.total_tokens,
                 "native_tokens_reasoning": evidence.reasoning_tokens,
+                **({"anomalous_reasoning_tokens": evidence.anomalous_reasoning_tokens}
+                   if evidence.anomalous_reasoning_tokens is not None else {}),
                 "latency_ms": evidence.latency_ms,
                 "provider_cost_usd": evidence.provider_cost_usd,
                 "reserved_cost_usd": route["reserved_cost_usd"],
