@@ -8,7 +8,7 @@ import re
 from src.core.ai_reliability.evidence_decision import decide
 from src.core.ai_reliability.fact_contract import (
     ResolvedRequest,
-    IT_MONTHS,
+    MONTH_NAMES,
     classify_multilingual_request,
     extract_verified_facts_from_chunks,
 )
@@ -69,6 +69,9 @@ _HOURS = re.compile(r"(?:orari|hours|horaires|horario|öffnungszeiten)\s*:?\s*",
 
 def _match_price_subjects(facts, message: str) -> set[str]:
     """Only a whole name or code identifies a tariff. Retrieval is not a catalog."""
+    from src.core.ai_reliability.guardrails_v2 import normalize_tariff_hyphens
+
+    message = normalize_tariff_hyphens(message)
     matched = {
         f.subject for f in facts if f.attribute == "price" and not f.expired
         and any(
@@ -105,12 +108,31 @@ def _exception_matches(text, dates, exceptions):
         return False
     value = values.pop()
     day = datetime.fromisoformat(dates[0])
-    label = f"{day.day} {IT_MONTHS[day.month - 1]}"
+    names = "|".join(months[day.month - 1] for months in MONTH_NAMES)
+    label = rf"0?{day.day}\.? (?:de )?(?:{names})"
     body = " ".join(text.casefold().split()).rstrip(".!")
+    body = re.sub(r"^(?:bonjour|buongiorno|hello|hola|hallo)[!,] ", "", body)
     body = re.sub(
         rf"^(?:(?:il|on|le|am|el) )?(?:{day.date().isoformat()}|{label}(?: {day.year})?)(?:[:,] | )",
         "", body, count=1,
     )
+    # Match the entire proposition. A different day, extra window, condition
+    # or negation must never pass by merely containing both expected times.
+    window = re.fullmatch(
+        r"(?:apert[oi] )?(\d\d:\d\d)\s*[-–]\s*(\d\d:\d\d)(?: per (?:vigilia|san silvestro|natale|pasqua))?",
+        value,
+    )
+    if window:
+        start, end = window.groups()
+        normalized = re.sub(r"(\d{1,2})\s*h\s*(\d{2})", r"\1:\2", body)
+        normalized = re.sub(r"(?<!\d)(\d):", r"0\1:", normalized)
+        if re.fullmatch(
+            r"(?:(?:siamo |saremo )?apert[oi] |(?:nous (?:sommes|serons) )?ouvert[s]? |"
+            r"(?:we are )?open |(?:wir haben )?geöffnet |(?:estamos )?abiertos )?"
+            rf"(?:dalle |de |from |von )?{start}(?: ?[-–] ?| alle | à | to | bis | a ){end}",
+            normalized,
+        ):
+            return True
     body = _COPULA.sub("", body, count=1)
     if body == value and value:
         return True
@@ -260,6 +282,13 @@ async def prepare(context, organizations, org_id, question) -> Evidence | None:
             return None
         payload = [{"source": row.get("tipo"), "field": row.get("field_name"),
                     "content": row["content"]} for row in rows]
+        if request.sub_intents == ("hours",) and len(request.resolved_dates) == 1:
+            facts = extract_verified_facts_from_chunks(tenant, rows, frozen_clock_iso=clock)
+            exceptions = {f.value for f in facts if f.attribute == "hours" and not f.expired
+                          and f.subject == request.resolved_dates[0]}
+            if len(exceptions) == 1:
+                payload.insert(0, {"date": request.resolved_dates[0],
+                                   "special_hours_override_regular_hours": exceptions.pop()})
         return Evidence(ContestoDocumenti(json.dumps(payload, ensure_ascii=False), rows, epoch, "verified"), profile, request, question)
     except Exception:
         return None
