@@ -1055,7 +1055,7 @@ def test_streamed_malformed_rejected_without_data_echo(experimental_receipt, inv
 @pytest.mark.parametrize("model", ["openai/gpt-oss-20b", "openai/gpt-oss-120b"])
 def test_truncated_reasoning_requires_independent_cost_breakdown(change, model):
     from decimal import Decimal
-    from src.core.provider_recovery import _truncated_bedrock_cost_matches
+    from src.core.provider_recovery import _bedrock_itemized_cost_matches
 
     route = dict(model="openai/gpt-oss-20b", provider_name="Amazon Bedrock",
                  upstream="amazon-bedrock/eu-west-1", max_completion_tokens=1000,
@@ -1073,6 +1073,32 @@ def test_truncated_reasoning_requires_independent_cost_breakdown(change, model):
                     usage=Decimal("0.00128734"), upstream_inference_prompt_cost=Decimal("0.00058734"),
                     upstream_inference_completions_cost=Decimal("0.0007"))
     cost = data["usage"]
-    assert _truncated_bedrock_cost_matches(data | change, route, cost) is (not change)
-    assert not _truncated_bedrock_cost_matches(data, route | {"model": "other/model"}, cost)
-    assert not _truncated_bedrock_cost_matches(data, route, cost + Decimal("0.00001"))
+    assert _bedrock_itemized_cost_matches(data | change, route, cost) is (not change)
+    assert not _bedrock_itemized_cost_matches(data, route | {"model": "other/model"}, cost)
+    assert not _bedrock_itemized_cost_matches(data, route, cost + Decimal("0.00001"))
+
+
+@pytest.mark.parametrize("change", [
+    {}, {"native_finish_reason": "max_tokens"}, {"finish_reason": "length"},
+    {"native_tokens_reasoning": 834}, {"native_tokens_completion": True},
+    {"cancelled": True}, {"native_tokens_cached": 1}, {"usage": 0},
+    {"upstream_inference_prompt_cost": None}, {"upstream_inference_completions_cost": 0},
+])
+def test_completed_bedrock_reasoning_anomaly_is_cost_only(change):
+    from decimal import Decimal
+    from src.core.provider_recovery import _bedrock_itemized_cost_matches
+
+    route = dict(model="openai/gpt-oss-120b", provider_name="Amazon Bedrock",
+                 upstream="amazon-bedrock/eu-west-1", max_completion_tokens=1000,
+                 prompt_price_usd="0.00000018", completion_price_usd="0.00000070",
+                 request_price_usd="0")
+    cost = Decimal("0.0011061")
+    data = dict(native_tokens_prompt=3240, native_tokens_completion=747,
+                native_tokens_reasoning=783, tokens_completion=833,
+                finish_reason="stop", native_finish_reason="end_turn",
+                cancelled=False, native_tokens_cached=0, usage=cost,
+                upstream_inference_prompt_cost=Decimal("0.0005832"),
+                upstream_inference_completions_cost=Decimal("0.0005229"))
+    assert _bedrock_itemized_cost_matches(data | change, route, cost) is (not change)
+    assert not _bedrock_itemized_cost_matches(data, route | {"max_completion_tokens": 746}, cost)
+    assert not _bedrock_itemized_cost_matches(data, route | {"upstream": "other"}, cost)
