@@ -29,3 +29,10 @@ def test_special_hours_full_statement(text, allowed):
     assert _exception_matches(text, ("2026-12-31",), facts) is allowed
     assert not _exception_matches(text, ("2026-12-31",), facts + [SimpleNamespace(value="chiuso")])
     assert not _exception_matches(text, ("2026-12-31",), [SimpleNamespace(value="aperto 08:30-15:00 solo su appuntamento")])
+
+
+def test_hours_preserve_holiday_identity():
+    source = [SimpleNamespace(value="aperto 09:00-14:00 per Vigilia")]
+    reply = "Il 24 dicembre 2026 siamo aperti dalle 09:00 alle 14:00 per la Vigilia."
+    assert _exception_matches(reply, ("2026-12-24",), source)
+    assert not _exception_matches(reply.replace("Vigilia", "Pasqua"), ("2026-12-24",), source)

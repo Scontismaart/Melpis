@@ -133,6 +133,9 @@ def _exception_matches(text, dates, exceptions):
             r"si vous avez d['’]autres questions, n['’]hésitez pas à nous contacter)$",
             "", normalized,
         )
+        if " per " in value:
+            reason = re.escape(value.rsplit(" per ", 1)[1])
+            normalized = re.sub(rf" per (?:(?:il|la) )?{reason}$", "", normalized)
         if value.endswith(" per san silvestro"):
             normalized = re.sub(
                 r" pour (?:les (?:célébrations|festivités) de )?la saint[-‑ ]s[iy]lvestre$", "", normalized

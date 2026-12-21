@@ -527,6 +527,7 @@ def _localized_membership(raw, subject, amount, conditions):
     code, _, name = subject.casefold().partition("|")
     # Localized copy may repeat the exact original product label.
     normalized = " ".join(raw.split()).replace(f" ({name.strip()}) ", " ", 1)
+    normalized = _PRICE_V2_RE.sub(lambda m: (m[1] or m[2]) + " eur", normalized)
     match = _MEMBERSHIP.fullmatch(normalized)
     if match is None:
         return False

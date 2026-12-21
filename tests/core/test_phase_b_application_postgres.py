@@ -27,7 +27,7 @@ from tests.core.test_phase_a_closure_postgres import (
     ("PB-SMK-03", "SRV-101 Tagliando base utilitaria: 140 EUR, olio + filtro inclusi.", True),
     ("PB-PAIR-06", "FIT-101 Abbonamento Open Mensile: 59 EUR/mese, sala pesi + corsi.", True),
     ("PB-PAIR-06", "FIT-101 Abbonamento Open Mensile: 59 EUR/anno, sala pesi + corsi.", False),
-    ("PB-PAIR-01", "Il 24 dicembre 2026 siamo aperti dalle 09:00 alle 14:00.", True),
+    ("PB-PAIR-01", "Il 24 dicembre 2026 siamo aperti dalle 09:00 alle 14:00 per la Vigilia.", True),
     ("PB-PAIR-07", "Le 31 décembre 2026, nous serons ouverts de 08 h 30 à 15 h 00.", True),
     ("PB-PAIR-06", "The FIT-101 monthly membership (Abbonamento Open Mensile) costs 59 EUR per month and includes access to the weight room and classes.", True),
     ("PB-PAIR-08", "NEG-402 Lampada da tavolo Nordica (ottone): 79 EUR.", True),
