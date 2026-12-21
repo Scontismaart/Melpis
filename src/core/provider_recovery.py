@@ -303,18 +303,25 @@ def _checked_timestamp(data, attempt_created_at, checks):
         return None
 
 
-def _truncated_bedrock_cost_matches(data, route, cost):
+def _bedrock_itemized_cost_matches(data, route, cost):
     """Allow cost recovery only. Never infer a valid reasoning breakdown."""
-    if not route or route["model"] != "openai/gpt-oss-20b" or (
+    if not route or route["model"] not in ("openai/gpt-oss-20b", "openai/gpt-oss-120b") or (
         route["upstream"] != "amazon-bedrock/eu-west-1"
         or route["provider_name"] != "Amazon Bedrock"
-        or data.get("finish_reason") != "length"
-        or data.get("native_finish_reason") != "max_tokens"
         or data.get("cancelled") is not False
-        or data.get("native_tokens_completion") != route["max_completion_tokens"]
+        or type(data.get("native_tokens_completion")) is not int
+        or type(data.get("native_tokens_reasoning")) is not int
         or type(data.get("tokens_completion")) is not int
         or not 0 < data["native_tokens_completion"] < data["native_tokens_reasoning"] <= data["tokens_completion"] <= 131072
         or type(data.get("native_tokens_cached")) is not int or data["native_tokens_cached"] != 0
+    ):
+        return False
+    finish = (data.get("finish_reason"), data.get("native_finish_reason"))
+    completion = data["native_tokens_completion"]
+    limit = route["max_completion_tokens"]
+    if not (
+        (finish == ("length", "max_tokens") and completion == limit)
+        or (finish == ("stop", "end_turn") and completion < limit)
     ):
         return False
     for name in ("num_media_completion", *TEXT_NULLABLE_COUNTERS, "upstream_inference_request_cost"):
@@ -466,7 +473,7 @@ def _verify_generation(payload, generation_id, attempt_id, requested_model, atte
         checks.check(route is None or not route["reasoning_required"], "reasoning_unreported")
     elif checks.check(type(reasoning) is int, "reasoning_invalid"):
         if (commercial_route is not None and valid_prompt and valid_completion
-                and reasoning > completion and _truncated_bedrock_cost_matches(data, route, cost)):
+                and reasoning > completion and _bedrock_itemized_cost_matches(data, route, cost)):
             anomaly, reasoning = reasoning, None
         else:
             checks.check(reasoning >= 0 and (not valid_completion or reasoning <= completion), "reasoning_range")
