@@ -1052,7 +1052,8 @@ def test_streamed_malformed_rejected_without_data_echo(experimental_receipt, inv
     {"upstream_inference_prompt_cost": None}, {"usage": 0},
     {"upstream_inference_completions_cost": 0}, {"cancelled": True},
 ])
-def test_truncated_reasoning_requires_independent_cost_breakdown(change):
+@pytest.mark.parametrize("model", ["openai/gpt-oss-20b", "openai/gpt-oss-120b"])
+def test_truncated_reasoning_requires_independent_cost_breakdown(change, model):
     from decimal import Decimal
     from src.core.provider_recovery import _truncated_bedrock_cost_matches
 
@@ -1066,7 +1067,12 @@ def test_truncated_reasoning_requires_independent_cost_breakdown(change):
                 cancelled=False, native_tokens_cached=0, usage=Decimal("0.0006052"),
                 upstream_inference_prompt_cost=Decimal("0.0002552"),
                 upstream_inference_completions_cost=Decimal("0.00035"))
-    cost = Decimal("0.0006052")
+    if model == "openai/gpt-oss-120b":
+        route.update(model=model, prompt_price_usd="0.00000018", completion_price_usd="0.00000070")
+        data.update(native_tokens_prompt=3263, native_tokens_reasoning=1019, tokens_completion=1019,
+                    usage=Decimal("0.00128734"), upstream_inference_prompt_cost=Decimal("0.00058734"),
+                    upstream_inference_completions_cost=Decimal("0.0007"))
+    cost = data["usage"]
     assert _truncated_bedrock_cost_matches(data | change, route, cost) is (not change)
-    assert not _truncated_bedrock_cost_matches(data, route | {"model": "openai/gpt-oss-120b"}, cost)
+    assert not _truncated_bedrock_cost_matches(data, route | {"model": "other/model"}, cost)
     assert not _truncated_bedrock_cost_matches(data, route, cost + Decimal("0.00001"))

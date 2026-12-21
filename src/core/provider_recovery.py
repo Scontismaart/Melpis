@@ -305,7 +305,7 @@ def _checked_timestamp(data, attempt_created_at, checks):
 
 def _truncated_bedrock_cost_matches(data, route, cost):
     """Allow cost recovery only. Never infer a valid reasoning breakdown."""
-    if not route or route["model"] != "openai/gpt-oss-20b" or (
+    if not route or route["model"] not in ("openai/gpt-oss-20b", "openai/gpt-oss-120b") or (
         route["upstream"] != "amazon-bedrock/eu-west-1"
         or route["provider_name"] != "Amazon Bedrock"
         or data.get("finish_reason") != "length"
