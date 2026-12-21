@@ -17,6 +17,8 @@ MONTHLY = VerifiedFact("org", "CLB-71 | Abbonamento Open Mensile", "price", "49"
 
 @pytest.mark.parametrize("reply", [
     "The CLB-71 monthly membership costs 49 EUR per month.",
+    "The CLB-71 monthly membership (Abbonamento Open Mensile) costs 49 EUR per month and includes access to the weight room and classes.",
+    "The CLB-71 Open Monthly membership costs 49 EUR per month and includes access to the weight room and group classes.",
     "The CLB-71 Open Monthly membership costs 49\u202fEUR per month and includes access to the weight room and classes.",
 ])
 def test_localized_membership_preserves_price_and_period(reply):
@@ -30,6 +32,7 @@ def test_localized_membership_preserves_price_and_period(reply):
 
 
 @pytest.mark.parametrize("reply", [
+    "The CLB-71 monthly membership (Abbonamento Annuale) costs 49 EUR per month.",
     "The CLB-71 monthly membership costs 49 EUR per year.",
     "The CLB-72 monthly membership costs 49 EUR per month.",
     "The CLB-71 annual membership costs 49 EUR per month.",

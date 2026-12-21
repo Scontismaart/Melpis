@@ -524,10 +524,12 @@ _AMENITIES = {"sala pesi": "weight room", "corsi": "classes", "piscina": "pool",
 
 
 def _localized_membership(raw, subject, amount, conditions):
-    match = _MEMBERSHIP.fullmatch(" ".join(raw.split()))
+    code, _, name = subject.casefold().partition("|")
+    # Localized copy may repeat the exact original product label.
+    normalized = " ".join(raw.split()).replace(f" ({name.strip()}) ", " ", 1)
+    match = _MEMBERSHIP.fullmatch(normalized)
     if match is None:
         return False
-    code, _, name = subject.casefold().partition("|")
     if (match["code"] != code.strip() or _normalize_money_token(match["price"]) != amount
             or (match["open"] and "open" not in name.split())):
         return False
@@ -543,7 +545,8 @@ def _localized_membership(raw, subject, amount, conditions):
     # omitted for a price-only response, but any stated inclusions must match.
     features = [_AMENITIES.get(item.strip().casefold())
                 for q in conditions[:-1] for item in q.split("+")]
-    return all(features) and (not match["features"] or match["features"] == " and ".join(features))
+    stated = (match["features"] or "").replace("group classes", "classes")
+    return all(features) and (not stated or stated == " and ".join(features))
 
 
 def prices_bound_to_facts(text: str, facts: list[VerifiedFact]) -> bool:
