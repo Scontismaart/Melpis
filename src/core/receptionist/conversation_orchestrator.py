@@ -6,6 +6,7 @@ LLM, guardrails, vertical strategies, booking creation) dal layer di trasporto
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import uuid
@@ -31,6 +32,7 @@ from src.core.llm_config import budget_ratio_from_billing
 from src.core.openrouter_paid_test import OpenRouterPaidTest
 from src.core.provider_accounting import ProviderAccountingContext, ProviderAccountingError
 from src.core.receptionist.models import OrchestrationInput, OrchestrationOutput
+from src.core.receptionist.table_availability import table_enquiry, table_reply
 from src.core.verticals import get_vertical_strategy
 from src.models.schemas import (
     CanaleMessaggio,
@@ -243,6 +245,25 @@ class ConversationOrchestrator:
                         knowledge_epoch=cache_epoch,
                     )
                 return output
+
+        if runtime and table_enquiry(req.text):
+            if not guardrails_v2_enabled() or not self.booking_service or not rag_enabled:
+                return handoff()
+            try:
+                documents = getattr(self.doc_repo, "doc_repo", self.doc_repo)
+                async with asyncio.timeout(3):
+                    epoch = await documents.knowledge_version(org_id)
+                    reply = await table_reply(req.text, org_id, self.org_repo, self.booking_service)
+                    if not reply or type(epoch) is not int or await documents.knowledge_version(org_id) != epoch:
+                        return handoff()
+            except Exception as exc:
+                logger.warning("table_check_unavailable organization_id=%s error_type=%s", org_id, type(exc).__name__)
+                return handoff()
+            output = OrchestrationOutput(response_text=reply, source="deterministic_availability",
+                                         intent="booking", richiede_umano=False)
+            output._knowledge_epoch = epoch
+            output._quota_exempt = True
+            return output
 
         # 5. RAG Retrieval vettoriale pgvector
         contesto = ContestoDocumenti()

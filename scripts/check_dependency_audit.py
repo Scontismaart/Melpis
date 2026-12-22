@@ -9,6 +9,11 @@ from pathlib import Path
 # does not run. json-repair 0.25.3 predates the affected schema parser, and
 # Melpis supplies no untrusted schema. Reassess on every dependency change.
 ACCEPTED = {
+    # 2026-12-22, GHSA-rr9w-vmjp-9cg9. No fixed Pillow release yet.
+    # The affected ImageMath arithmetic is not used in document processing.
+    # The regression check below the audit policy tests enforces that boundary.
+    # Reassess on a version change or before adopting ImageMath.
+    ("pillow", "13.0.0"): {"CVE-2026-137940"},
     ("chromadb", "1.1.1"): {
         "PYSEC-2026-311",
         "PYSEC-2026-3813",

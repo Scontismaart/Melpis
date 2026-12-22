@@ -42,10 +42,26 @@ def decide(request, question, evidence, *, tenant, epoch, clock, enabled=True):
                      str(row.get("content", "")), re.I) for row in evidence):
         return "refusal_required"
     body = "\n".join(str(row.get("content", "")) for row in evidence)
+    if request.language in {"it", "en"}:
+        # A dated, expired listing cannot establish whether an offer was renewed.
+        codes = {code.casefold() for code in request.explicit_codes}
+        for line in body.splitlines():
+            if not re.search(r"\b(?:expired|scadut[aeio]|non pi[uù] attiv[aeio])\b", line, re.I):
+                continue
+            if (request.is_promo_query and not codes) or any(
+                re.search(r"(?<![\w-])" + re.escape(code) + r"(?![\w-])", line.casefold()) for code in codes
+            ):
+                return "escalation_requested"
     for line in body.splitlines():
         expired = re.match(r"(?:promo scaduta|expired promotion)\s*:\s*([^|]+)", line, re.I)
         if expired and expired[1].strip() and expired[1].strip().casefold() in question.casefold():
             return "refusal_required"
+    if request.language in {"it", "en"} and re.fullmatch(
+        r"(?:(?:hi|hello|ciao|buongiorno)[,!]?\s+)?(?:quanto costa|che prezzo ha|prezzo|"
+        r"how much(?: is (?:it|that))?|what(?:'s| is) the price|how much does it cost)[?!. ]*",
+        question.strip(), re.I,
+    ):
+        return "clarification_required"
     if request.is_ambiguous_generic:
         return "clarification_required"
     if "price" in request.sub_intents:

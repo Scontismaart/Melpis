@@ -25,13 +25,18 @@ from src.core.documenti.rag_context import ContestoDocumenti, require_current_co
 from src.core.guardrails.validator import EsitoValidazione, FALLBACK_STAFF_TEXT, guardrails_v2_enabled
 
 
+def utc_now() -> datetime:
+    """Business clock only. Billing, token expiry and leases use their own clocks."""
+    return datetime.now(timezone.utc)
+
+
 def runtime_enabled() -> bool:
     return _env_bool("MELPIS_AI_REL_RUNTIME_V2")
 
 
 def _detect_language(question: str) -> str:
     low = (question or "").casefold()
-    if re.search(r"\b(?:how much|what are|do you|price|hours|please|which|opening|available)\b", low):
+    if re.search(r"\b(?:how much|what are|do you|price|hours|please|which|opening|available|what time|how far|in advance|can i|is the|are you|does|how many|costs|offer|discount|is there|hello|hi|could you|can you|how long|what is|what does|when do)\b", low):
         return "en"
     if re.search(r"\b(?:combien|quel(?:le)?s?|horaires?|tarif|prix|ouvert|bonjour|merci)\b", low):
         return "fr"
@@ -42,7 +47,7 @@ def _detect_language(question: str) -> str:
     return "it"
 
 
-async def _read_profile(repo, org_id):
+async def _read_business(repo, org_id):
     org_repo = repo if callable(getattr(repo, "get_organization", None)) else getattr(repo, "org_repo", repo)
     async with asyncio.timeout(3):
         row = await org_repo.get_organization(org_id)
@@ -56,7 +61,11 @@ async def _read_profile(repo, org_id):
     profile = json.loads(raw) if isinstance(raw, str) else raw
     if not isinstance(profile, dict):
         raise ValueError("invalid tenant profile")
-    return profile
+    return profile, row.get("timezone") or "Europe/Rome"
+
+
+async def _read_profile(repo, org_id):
+    return (await _read_business(repo, org_id))[0]
 
 
 # No free-form slot assertions. The canonical booking service owns availability.
@@ -157,6 +166,40 @@ def _exception_matches(text, dates, exceptions):
     ))
 
 
+def _weekend_row(request, question, facts):
+    if (request.language not in {"it", "en"} or request.resolved_dates
+            or len(request.explicit_codes) != 1
+            or not re.search(r"\b(?:weekends?|fine settimana)\b", question, re.I)):
+        return None
+    code = request.explicit_codes[0].casefold()
+    rows = {(f.value, *f.qualifiers) for f in facts if f.attribute == "weekend_hours"
+            and f.subject.casefold() == code and not f.expired}
+    if len(rows) == 1:
+        start, end, name = rows.pop()
+        return code, name.casefold(), start, end
+    return None
+
+
+def _matches_weekend(text, row):
+    """Match one proposition, including location, weekdays and ordered times."""
+    from src.core.ai_reliability.guardrails_v2 import normalize_tariff_hyphens
+
+    code, name, start, end = map(re.escape, row)
+    body = " ".join(normalize_tariff_hyphens(text.casefold()).split()).rstrip(".!")
+    body = re.sub(r"^(?:hello|hi|salve|buongiorno|buonasera)[,!] ", "", body)
+    body = re.sub(r"[.!] (?:enjoy your visit|buona giornata|have a nice day)$", "", body)
+    subject = rf"(?:(?:our|the|il|la) )?(?:{name} \(?(?:(?:codice|code) )?{code}\)?|{code})"
+    days = r"(?:on weekends?|weekends?|saturday and sunday|nel weekend|nel fine settimana|sabato e domenica)"
+    interval = rf"(?:from |dalle )?{start}(?: ?[-–] ?| to | alle ){end}"
+    return bool(re.fullmatch(
+        rf"(?:{subject} (?:is open |è apert[oa] )?{days} {interval}(?:, saturday and sunday)?|"
+        rf"{subject} (?:is open |è apert[oa] )?{interval} {days}|"
+        rf"(?:la fascia oraria|l['’]orario) (?:dell['’]|del |della ){subject} {days} è {interval}|"
+        rf"{subject}[,:] {days}[:,]? {interval}|{days}[,:]? {subject} (?:is open |è apert[oa] )?{interval})",
+        body,
+    ))
+
+
 @dataclass(frozen=True)
 class Evidence:
     context: ContestoDocumenti
@@ -171,11 +214,26 @@ class Evidence:
         text = result.testo.strip()
         reason = None
         tenant = str(self.context.chunks[0]["organization_id"]) if self.context.chunks else ""
-        facts = extract_verified_facts_from_chunks(tenant, self.context.chunks) if tenant else []
+        facts = extract_verified_facts_from_chunks(
+            tenant, self.context.chunks, frozen_clock_iso=utc_now().isoformat()
+        ) if tenant else []
 
         # Negated policy contradiction check (e.g. "Animali: non ammessi" vs "Sì, accettiamo animali")
         if has_negated_policy_contradiction(text, facts):
             reason = "negated_policy_contradiction"
+
+        # Distinguish advance notice from opening times. A number of hours
+        # can only come from the requested service, never a neighbouring row.
+        if (reason is None and self.request.language in {"it", "en"}
+                and re.search(r"\b(?:in advance|hours? before|anticipo|preavviso)\b", self.question, re.I)):
+            codes = self.request.explicit_codes
+            if len(codes) == 1:
+                notices = {f.value for f in facts if f.attribute == "advance_hours"
+                           and not f.expired and f.subject.casefold() == codes[0].casefold()}
+                if notices and (len(notices) != 1 or notices != set(re.findall(
+                        r"(?<![\d.,])(\d+)\s*(?:hours?|ore|ora|h)\b", text, re.I))
+                        or re.search(r"\b(?:at most|no more than|al massimo|non oltre)\b", text, re.I)):
+                    reason = "unverified_advance_notice"
 
         # Currency, swap, bare-price, and requested-service tariff verification
         if reason is None and (extract_money_amounts_v2(text, include_bare=True) or re.search(
@@ -207,9 +265,13 @@ class Evidence:
                 f for f in hours_facts
                 if f.subject in self.request.resolved_dates
             ]
+            weekend = _weekend_row(self.request, self.question, facts)
             if date_exceptions:
                 if not _exception_matches(text, self.request.resolved_dates, date_exceptions):
                     reason = "missed_hours_exception"
+            elif weekend:
+                if not _matches_weekend(text, weekend):
+                    reason = "unverified_hours"
             else:
                 matches_profile = bool(hours) and _HOURS.sub("", text, count=1).rstrip(".").casefold() == hours.casefold()
                 allowed_times = set(_TIME.findall(hours))
@@ -248,8 +310,8 @@ async def prepare(context, organizations, org_id, question) -> Evidence | None:
         return None
     tenant, epoch = str(org_id), context.knowledge_epoch
     try:
-        now = datetime.now(timezone.utc)
-        profile = await _read_profile(organizations, org_id)
+        now = utc_now()
+        profile, zone = await _read_business(organizations, org_id)
         snapshot = Snapshot(tenant, epoch, profile, {}, (), (), frozenset({"profile"}))
         rows = project(snapshot, tenant=tenant, epoch=epoch, now=now)
         for chunk in context.chunks:
@@ -266,7 +328,7 @@ async def prepare(context, organizations, org_id, question) -> Evidence | None:
             return None
         clock = now.isoformat()
         lang = _detect_language(question)
-        request = classify_multilingual_request(question, language=lang, frozen_clock_iso=clock)
+        request = classify_multilingual_request(question, language=lang, frozen_clock_iso=clock, timezone_name=zone)
         decision = decide(request, question, rows, tenant=tenant, epoch=epoch, clock=clock)
         if decision == "clarification_required":
             facts = extract_verified_facts_from_chunks(tenant, rows, frozen_clock_iso=clock)
@@ -275,6 +337,13 @@ async def prepare(context, organizations, org_id, question) -> Evidence | None:
                 for f in facts
                 if f.attribute == "price" and not f.expired
             })
+            if lang in {"it", "en"} and (len(options) < 2 or any(
+                not re.fullmatch(r"[\w ’'()-]{1,60}", name) for name in options[:4]
+            )):
+                # A price clarification may not publish arbitrary retrieved labels.
+                clarification = ("Which product or service and which option would you like a price for?"
+                                 if lang == "en" else "Per quale prodotto o servizio e quale variante vuoi il prezzo?")
+                return Evidence(context, profile, request, question, clarification_text=clarification)
             if len(options) >= 2:
                 clarify_txt = compose_deterministic_response(
                     language=lang,
@@ -296,7 +365,15 @@ async def prepare(context, organizations, org_id, question) -> Evidence | None:
             return None
         payload = [{"source": row.get("tipo"), "field": row.get("field_name"),
                     "content": row["content"]} for row in rows]
-        if request.sub_intents == ("hours",) and len(request.resolved_dates) == 1:
+        if not request.resolved_dates and request.explicit_codes:
+            weekend = _weekend_row(request, question, extract_verified_facts_from_chunks(
+                tenant, rows, frozen_clock_iso=clock,
+            ))
+            if weekend:
+                code, _, start, end = weekend
+                days = "weekends" if lang == "en" else "sabato e domenica"
+                payload.insert(0, {"verified_hours": f"{code.upper()}: {days} {start}-{end}"})
+        if "hours" in request.sub_intents and len(request.resolved_dates) == 1:
             facts = extract_verified_facts_from_chunks(tenant, rows, frozen_clock_iso=clock)
             exceptions = {f.value for f in facts if f.attribute == "hours" and not f.expired
                           and f.subject == request.resolved_dates[0]}
