@@ -45,6 +45,9 @@ DISCLOSURE_TEXT = (
     "Ciao! Sono l'assistente automatico di {nome}, un sistema di intelligenza "
     "artificiale. Scrivi OPERATORE se vuoi parlare con una persona."
 )
+DISCLOSURE_TEXT_EN = (
+    "Hi! I'm the AI assistant for {nome}. Type OPERATORE to speak to a person."
+)
 HUMAN_WAIT_REPLY = "Ti passo una persona dello staff, un attimo!"
 HUMAN_WAIT_REPLY_EN = "I'll connect you with a member of our staff. One moment, please!"
 
@@ -374,6 +377,11 @@ class InboundProcessingService:
                 raise DeliveryUnconfirmed("First AI disclosure is being sent")
             if first:
                 decorated, contact_id = await decorate(org_id, sender, text, self.repo, nome)
+            if contact_id is not None and runtime_enabled():
+                from src.core.ai_reliability.runtime import _detect_language
+                if (_detect_language(msg.get("content_text") or "") == "en"
+                        and decorated == DISCLOSURE_TEXT.format(nome=nome) + "\n\n" + text):
+                    decorated = DISCLOSURE_TEXT_EN.format(nome=nome) + "\n\n" + text
             if sender and msg.get("id"):
                 # A receipt on this or another reply can change the contact marker.
                 # On retry, preserve only the known disclosure variant of the
@@ -383,11 +391,13 @@ class InboundProcessingService:
                     existing = await lookup(str(org_id), f"reply:{msg['id']}")
                     if isinstance(existing, dict) and existing.get("direction") == "outbound":
                         stored = existing.get("content_text")
-                        prefix, suffix = DISCLOSURE_TEXT.split("{nome}", 1)
-                        ending = suffix + "\n\n" + text
-                        if (isinstance(stored, str) and len(stored) > len(prefix) + len(ending)
-                                and stored.startswith(prefix) and stored.endswith(ending)):
-                            decorated = stored
+                        for template in (DISCLOSURE_TEXT, DISCLOSURE_TEXT_EN):
+                            prefix, suffix = template.split("{nome}", 1)
+                            ending = suffix + "\n\n" + text
+                            if (isinstance(stored, str) and len(stored) > len(prefix) + len(ending)
+                                    and stored.startswith(prefix) and stored.endswith(ending)):
+                                decorated = stored
+                                break
             if knowledge_epoch is not None:
                 # Read entitlement and version together before saving outbound
                 # dedup or dispatching, immediately before transport send.
@@ -420,6 +430,12 @@ class InboundProcessingService:
 
     async def _escalate(self, org_id, msg, content, tenant_config, text, handling_type="escalated", *, ai_name=None, knowledge_epoch=None):
         """Create the staff ticket regardless of courtesy-message delivery."""
+        if runtime_enabled() and handling_type == "escalated" and text:
+            from src.core.guardrails.validator import FALLBACK_STAFF_TEXT
+            from src.core.ai_reliability.runtime import _detect_language
+            if (text in (FALLBACK_STAFF_TEXT, HUMAN_WAIT_REPLY)
+                    and _detect_language(msg.get("content_text") or "") == "en"):
+                text = HUMAN_WAIT_REPLY_EN
         try:
             conv = await self.repo.escalate_to_human(str(msg["conversation_id"]), org_id)
             if not conv and runtime_enabled():

@@ -89,6 +89,6 @@ async def table_reply(text, org_id, organizations, service):
         status = "available" if available else "unavailable"
         return (f"Seating for {size} on {slot.date} at {hour} is currently {status}. "
                 "No reservation has been made.")
-    status = "disponibile" if available else "non disponibile"
-    return (f"Al momento il tavolo per {size} del {slot.date} alle {hour} è {status}. "
+    status = "è disponibile" if available else "non è disponibile"
+    return (f"Al momento il tavolo per {size} del {slot.date} alle {hour} {status}. "
             "Nessuna prenotazione è stata effettuata.")

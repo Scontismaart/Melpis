@@ -54,7 +54,7 @@ def restaurant(monkeypatch):
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("question", "expected"), [
     ("Is a table available for 2 people on 2027-01-03 at 19:00?", "currently available"),
-    ("Avete un tavolo disponibile per 3 persone il 2027-01-03 alle 19:00?", "non disponibile"),
+    ("Avete un tavolo disponibile per 3 persone il 2027-01-03 alle 19:00?", "non è disponibile"),
     ("Is there a table available tomorrow at 19:00 for 3?", "currently unavailable"),
     ("Avete un tavolo libero domani alle 19:00 per 2?", "è disponibile"),
 ])
