@@ -348,7 +348,10 @@ def classify_multilingual_request(
         txt,
         re.I,
     ):
-        sub_intents.append("hours")
+        # "How many hours in advance" is a duration query, not opening hours.
+        if not (language == "en" and re.search(r"\bhours?\s+(?:in advance|before)\b", txt, re.I)
+                and not re.search(r"\b(?:open\w*|clos\w*|business hours|working hours)\b", txt, re.I)):
+            sub_intents.append("hours")
     if is_avail or intent == "booking":
         sub_intents.append("booking_availability")
     if re.search(r"\b(?:animal\w*|can[ei]|pets?|dogs?|animaux|chiens?|hunde?|haustier\w*|mascotas?|perros?)\b", txt, re.I):
@@ -564,7 +567,7 @@ def extract_verified_facts_from_chunks(
                         ))
                     continue
                 if len(cols) >= 4 and re.fullmatch(r"\d+(?:[.,]\d{1,2})?", cols[2]):
-                    quals = tuple(q.strip() for q in cols[4].split(",") if q.strip()) if len(cols) > 4 else ()
+                    quals = tuple(q.strip() for column in cols[4:] for q in column.split(",") if q.strip())
                     facts.append(
                         VerifiedFact(
                             tenant_id=organization_id,
@@ -585,10 +588,11 @@ def extract_verified_facts_from_chunks(
                     )
                     continue
                 if len(cols) >= 3:
-                    m_amt = re.match(r"^(\d+(?:[.,]\d{1,2})?)\s*(€|EUR(?:/\w+)?)\b(.*)$", cols[2], re.I)
+                    m_amt = re.match(r"^(\d+(?:[.,]\d{1,2})?)\s*((?:€|EUR)(?:/\w+)?)(?![\w/])(.*)$", cols[2], re.I)
                     if m_amt:
                         unit_val = m_amt.group(2).upper().replace("€", "EUR")
-                        extra_q = tuple(q.strip() for q in (m_amt.group(3).strip(" ,()|-") + ("," + cols[3] if len(cols) > 3 else "")).split(",") if q.strip())
+                        details = [m_amt.group(3).strip(" ,()|-"), *cols[3:]]
+                        extra_q = tuple(q.strip() for col in details for q in col.split(",") if q.strip())
                         facts.append(
                             VerifiedFact(
                                 tenant_id=organization_id,
@@ -608,6 +612,33 @@ def extract_verified_facts_from_chunks(
                             )
                         )
                         continue
+
+            notice = re.match(
+                r"^([a-z0-9]+-\d+)\s*\|[^|\n]+\|\s*(?:advance booking|preavviso|anticipo)\s+(\d+)\s*(?:h|ore|hours?)\b",
+                ln, re.I,
+            )
+            if notice:
+                facts.append(VerifiedFact(
+                    organization_id, notice[1], "advance_hours", notice[2], unit="hours",
+                    source_doc_id=doc_id, source_kind=tipo, revision=rev, page=page, raw_line=ln,
+                ))
+                continue
+
+            # A weekend window belongs to a single coded location/service. Keep
+            # it separate from generic business hours and all dated exceptions.
+            if "|" in ln:
+                parts = [part.strip() for part in ln.split("|")]
+                if (len(parts) == 4 and re.fullmatch(r"[A-Za-z0-9]+-\d+", parts[0])
+                        and re.fullmatch(r"[\w '’.-]{1,70}", parts[1])
+                        and re.fullmatch(r"(?:sat\s*[-–]\s*sun|sab\s*[-–]\s*dom|weekend)", parts[3], re.I)
+                        and re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d\s*[-–]\s*(?:[01]\d|2[0-3]):[0-5]\d", parts[2])):
+                    start, end = re.split(r"\s*[-–]\s*", parts[2])
+                    if start < end:
+                        facts.append(VerifiedFact(
+                            organization_id, parts[0], "weekend_hours", start, qualifiers=(end, parts[1]),
+                            source_doc_id=doc_id, source_kind=tipo, revision=rev, page=page, raw_line=ln,
+                        ))
+                    continue
 
             # Hours exception line inside document (multilingual)
             m_exc = re.match(

@@ -550,12 +550,45 @@ def _localized_membership(raw, subject, amount, conditions):
     return all(features) and (not stated or stated == " and ".join(features))
 
 
+# Only translate whole billing units, never free-form restrictions.
+_BILLING_UNITS = {
+    "person": ("per person", "a persona", "per persona", "/persona", "/person"),
+    "session": ("per session", "a seduta", "per seduta", "a sessione", "per sessione", "/session", "/seduta"),
+    "night": ("per night", "a notte", "per notte", "/notte", "/night"),
+    "month": ("per month", "al mese", "per mese", "/mese", "/month"),
+    "year": ("per year", "all'anno", "per anno", "/anno", "/year"),
+}
+_BASIS = {alias: key for key, aliases in _BILLING_UNITS.items() for alias in aliases}
+_BASIS_RE = re.compile(r"(?<!\w)(?:" + "|".join(map(re.escape, _BASIS)) + r")(?!\w)")
+
+
+def _matches_charge_unit(raw: str, clause: str, expected: str) -> bool:
+    """Match one exact charge followed by its unit, with no additional claims."""
+    if re.search(r"\b(?:not|non|instead|anzich[eé]|only|solo|excluding|esclus[oa])\b", raw):
+        return False
+    if ((expected != "month" and re.search(r"\b(?:mensile|monthly)\b", raw))
+            or (expected != "year" and re.search(r"\b(?:annuale|annual|yearly)\b", raw))):
+        return False
+    normalized = " ".join(_PRICE_V2_RE.sub(" PRICE ", raw).split())
+    if (normalized.count("PRICE") != 1 or _BASIS_RE.search(normalized.partition("PRICE")[0])
+            or re.search(r"\b(?:from|da) PRICE", normalized)):
+        return False
+    tail = " ".join(_PRICE_V2_RE.sub(" PRICE ", clause).split())
+    match = re.fullmatch(
+        r"\)?\s*(?:(?:costa|costs|is|è(?: di)?|ha un costo di|is priced at|:|-) )?"
+        r"PRICE [(]?([^()]+?)[)]?[.!]?", tail,
+    )
+    return bool(match and _BASIS.get(match[1]) == expected)
+
+
 def prices_bound_to_facts(text: str, facts: list[VerifiedFact]) -> bool:
     """Require one unambiguous EUR tariff per named clause, including verified qualifiers/supplements."""
     tariffs: dict[str, set[tuple[str, str, tuple[str, ...]]]] = {}
     for f in facts:
         unit = f.unit.casefold()
-        if f.attribute != "price" or f.expired or unit not in ("eur", "€", "eur/mese", "eur/anno"):
+        if f.attribute != "price" or f.expired or (
+            unit not in ("eur", "€") and not (unit.startswith("eur/") and unit[3:] in _BASIS)
+        ):
             continue
         conditions = f.qualifiers
         if "/" in unit:
@@ -594,6 +627,10 @@ def prices_bound_to_facts(text: str, facts: list[VerifiedFact]) -> bool:
         subject, amount, conditions = next(iter(options))
         if len(merged) == 1 and _localized_membership(raw, subject, amount, conditions):
             return True
+        if len(merged) == 1 and len(conditions) == 1:
+            basis = _BASIS.get(conditions[0].casefold().removeprefix("eur"))
+            if basis:
+                return amounts == {amount} and _matches_charge_unit(raw, clause, basis)
         if any(q.casefold() not in clause for q in conditions):
             return False
         periods = re.findall(r"\b(eur/\w+)", clause)

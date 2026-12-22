@@ -618,13 +618,17 @@ async def test_runtime_delivery_boundary(base_config, mock_deps, monkeypatch, mo
                 notify.assert_called_once()
 
 @pytest.mark.asyncio
-async def test_runtime_handoff_retry_does_not_repeat_generation_or_notice(base_config, mock_deps, monkeypatch):
+@pytest.mark.parametrize("failure", [None, "legacy", "orchestrator"])
+@pytest.mark.parametrize("english", [True, False])
+async def test_runtime_handoff_retry_does_not_repeat_generation_or_notice(
+    base_config, mock_deps, monkeypatch, failure, english,
+):
     monkeypatch.setenv("MELPIS_AI_REL_RUNTIME_V2", "true")
     monkeypatch.setenv("MELPIS_AI_REL_GUARDRAILS_V2", "true")
     repo, quota = mock_deps["repo"], mock_deps["quota"]
     msg = {
         "id": uuid.uuid4(), "organization_id": uuid.uuid4(), "conversation_id": uuid.uuid4(),
-        "content_text": "A che ora aprite?", "content": {"from": "+393401122334"},
+        "content_text": "Can you help me?" if english else "A che ora aprite?", "content": {"from": "+393401122334"},
     }
     ticket = {"ticket_status": "AI_ACTIVE"}
     repo.get_conversation.return_value = ticket
@@ -641,6 +645,13 @@ async def test_runtime_handoff_retry_does_not_repeat_generation_or_notice(base_c
     orch.orchestrate.return_value = out
     svc = InboundProcessingService(app_config=base_config, repo=repo, service=mock_deps["service"],
                                    booking_service=mock_deps["booking_service"], orchestrator=orch)
+    generate = orch.orchestrate
+    if failure == "legacy":
+        svc.use_orchestrator = False
+        svc.legacy_pipeline = AsyncMock()
+        generate = svc.legacy_pipeline.execute
+    if failure:
+        generate.side_effect = RuntimeError("untrusted")
     with patch("src.core.inbound.service.load_tenant_config"), \
          patch("src.core.inbound.service.enqueue_escalation") as notify, \
          patch.object(svc, "_send_reply", new_callable=AsyncMock) as send:
@@ -651,6 +662,51 @@ async def test_runtime_handoff_retry_does_not_repeat_generation_or_notice(base_c
         notify.assert_called_once()
         send.assert_awaited_once()
         assert "untrusted" not in send.await_args.args[4]
-        orch.orchestrate.assert_awaited_once()
+        if failure:
+            from src.core.inbound.service import HUMAN_WAIT_REPLY, HUMAN_WAIT_REPLY_EN
+            assert send.await_args.args[4] == (HUMAN_WAIT_REPLY_EN if english else HUMAN_WAIT_REPLY)
+        generate.assert_awaited_once()
         quota.release.assert_awaited_once()
         quota.commit.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("epoch", [5, 6, None])
+async def test_runtime_availability_read_only_delivery(base_config, mock_deps, monkeypatch, epoch):
+    monkeypatch.setenv("MELPIS_AI_REL_RUNTIME_V2", "true")
+    monkeypatch.setenv("MELPIS_AI_REL_GUARDRAILS_V2", "true")
+    repo, quota = mock_deps["repo"], mock_deps["quota"]
+    msg = {
+        "id": uuid.uuid4(), "organization_id": uuid.uuid4(), "conversation_id": uuid.uuid4(),
+        "content_text": "Is it available?", "content": {"from": "+393401122334"},
+    }
+    orch = AsyncMock()
+    out = OrchestrationOutput(response_text="Available at 12:30.", richiede_umano=False,
+                              source="deterministic_availability")
+    out._knowledge_epoch = epoch
+    orch.orchestrate.return_value = out
+    svc = InboundProcessingService(app_config=base_config, repo=repo, service=mock_deps["service"],
+                                   booking_service=mock_deps["booking_service"], orchestrator=orch)
+    read = repo.pool.acquire.return_value.__aenter__.return_value.fetchrow
+    read.return_value = {"knowledge_epoch": 5}
+    with (
+        patch("src.core.inbound.service.load_tenant_config"),
+        patch("src.core.documenti.access.snapshot_allows_rag", return_value=True),
+        patch("src.core.inbound.service.enqueue_escalation"),
+        patch.object(svc, "_apply_committed_booking", new_callable=AsyncMock) as book,
+        patch.object(svc, "_send_reply", new_callable=AsyncMock) as send,
+    ):
+        send.return_value = {"wam_id": "meta-1"}
+        result = await svc.process_message(msg)
+        quota.release.assert_awaited_once()
+        quota.commit.assert_not_awaited()
+        book.assert_not_awaited()
+        repo.save_outbound_dedup.assert_not_awaited()
+        if epoch == 5:
+            assert result.handling_type == "ai_handled"
+            assert send.await_args.args[4] == out.response_text
+            repo.escalate_to_human.assert_not_awaited()
+        else:
+            assert result.richiede_umano
+            send.assert_not_awaited()
+            repo.escalate_to_human.assert_awaited_once_with(str(msg["conversation_id"]), msg["organization_id"])

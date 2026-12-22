@@ -23,7 +23,7 @@ class OrganizationRepository(TenantScopedRepository):
             organization_id = uuid.UUID(organization_id)
         async with self.pool.acquire() as conn:
             row = await conn.fetchrow(
-                """SELECT id, name, business_profile
+                """SELECT id, name, business_profile, timezone
                    FROM organizations WHERE id = $1""",
                 organization_id,
             )

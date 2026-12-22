@@ -173,6 +173,11 @@ async def test_runtime_evidence_boundary(monkeypatch, module, case):
         evidence = generator.await_args.kwargs["contesto_documenti"]
         assert "09-18" in evidence and "UNSAFE" not in evidence
         assert generator.await_args.args[1].orari == "09-18"
+    if case == "ambiguous":
+        # No model call, no guessed option or price, no unnecessary ticket.
+        assert not output.richiede_umano and epoch == 1
+        assert output.response_text == "Per quale prodotto o servizio e quale variante vuoi il prezzo?"
+        return
     assert output.richiede_umano is not allowed
     assert (output.response_text == reply) == allowed
     if allowed:

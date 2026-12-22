@@ -864,7 +864,7 @@ class InboundProcessingService:
             claim_result.get("ai_reply_cache") is not None or outbound_dedup is not None
         )
         delivery_epoch = None
-        is_deterministic_clarify = False
+        is_deterministic_reply = False
 
         def policy_changed():
             from src.core.guardrails.validator import guardrails_v2_enabled
@@ -878,6 +878,22 @@ class InboundProcessingService:
             # A prior delivery may already have succeeded. Never replace its
             # payload under the same idempotency key.
             return await self._escalate(org_id, msg, content, tenant_config, "")
+
+        async def generation_handoff():
+            # Only before committing a canonical response. The staff ticket is
+            # authoritative even if the courtesy message cannot be delivered.
+            from src.core.ai_reliability.runtime import _detect_language
+
+            if policy_changed():
+                return await revoked_handoff()
+            english = _detect_language(text) == "en" or re.search(
+                r"\b(?:can (?:you|i)|could you|i['’]d like|what(?:'s| is)|how (?:many|long)|hello|hi there)\b",
+                text, re.I,
+            )
+            return await self._escalate(
+                org_id, msg, content, tenant_config,
+                HUMAN_WAIT_REPLY_EN if english else HUMAN_WAIT_REPLY,
+            )
 
         if replay_marker_present:
             try:
@@ -1238,6 +1254,7 @@ class InboundProcessingService:
                 heartbeat_task = asyncio.ensure_future(
                     self._heartbeat_loop(msg["id"], org_id)
                 )
+                out = None
                 try:
                     req = OrchestrationInput(
                         organization_id=org_id,
@@ -1259,12 +1276,12 @@ class InboundProcessingService:
                     if v2 and out.source == "fast_path":
                         await release_quota_if_safe()
                         return await revoked_handoff()
-                    if v2 and out.source == "deterministic_clarify":
+                    if v2 and out.source in {"deterministic_clarify", "deterministic_availability"}:
                         if type(out._knowledge_epoch) is not int:
                             await release_quota_if_safe()
                             return await revoked_handoff()
                         delivery_epoch = out._knowledge_epoch
-                        is_deterministic_clarify = True
+                        is_deterministic_reply = True
                         await release_quota_if_safe()
                     elif out.source in {"fast_path", "manual_gate"}:
                         await release_quota_if_safe()
@@ -1291,6 +1308,8 @@ class InboundProcessingService:
                         "inbound=generation_or_commit_failed organization_id=%s message_id=%s error_type=%s",
                         org_id, msg["id"], type(exc).__name__,
                     )
+                    if v2 and out is None:
+                        return await generation_handoff()
                     return ProcessingOutcome(action="error", handling_type="ai_generation_failed")
                 finally:
                     heartbeat_task.cancel()
@@ -1328,6 +1347,8 @@ class InboundProcessingService:
                     "inbound=legacy_generation_failed organization_id=%s message_id=%s error_type=%s",
                     org_id, msg["id"], type(exc).__name__,
                 )
+                if v2:
+                    return await generation_handoff()
                 return ProcessingOutcome(action="error", handling_type="ai_generation_failed")
             if v2 and legacy_res.handled:
                 richiede_umano = legacy_res.richiede_umano
@@ -1462,7 +1483,7 @@ class InboundProcessingService:
         try:
             res, decorated = await self._send_automated_reply(
                 org_id, msg, content, tenant_config, risposta_text, nome_attivita,
-                dedup=not is_deterministic_clarify, knowledge_epoch=delivery_epoch,
+                dedup=not is_deterministic_reply, knowledge_epoch=delivery_epoch,
             )
             meta_message_id = provider_message_id(res)
             await self._finalize_message(
