@@ -3,6 +3,8 @@ import asyncio
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import json
+import logging
+from zoneinfo import ZoneInfo
 import re
 
 from src.core.ai_reliability.evidence_decision import decide
@@ -12,8 +14,9 @@ from src.core.ai_reliability.fact_contract import (
     classify_multilingual_request,
     extract_verified_facts_from_chunks,
 )
+from src.core.ai_reliability.hours import localize_verified_day, single_day_answer
 from src.core.ai_reliability.flags import _env_bool
-from src.core.ai_reliability.hybrid_retrieval import extract_explicit_codes
+from src.core.ai_reliability.hybrid_retrieval import extract_explicit_codes, resolve_tariff_codes
 from src.core.ai_reliability.guardrails_v2 import (
     compose_deterministic_response,
     extract_money_amounts_v2,
@@ -36,7 +39,7 @@ def runtime_enabled() -> bool:
 
 def _detect_language(question: str) -> str:
     low = (question or "").casefold()
-    if re.search(r"\b(?:how much|what are|do you|price|hours|please|which|opening|available|what time|how far|in advance|can i|is the|are you|does|how many|costs|offer|discount|is there|hello|hi|could you|can you|how long|what is|what does|when do)\b", low):
+    if re.search(r"\b(?:how much|how do|what are|what[’\x27]s|tell me|show me|could i|how can|when is|where is|do i|how soon|how late|may i|do you|price|hours|please|which|opening|available|what time|how far|in advance|can i|is the|are you|does|how many|costs|offer|discount|is there|hello|hi|could you|can you|how long|what is|what does|when do)\b", low):
         return "en"
     if re.search(r"\b(?:combien|quel(?:le)?s?|horaires?|tarif|prix|ouvert|bonjour|merci)\b", low):
         return "fr"
@@ -64,10 +67,6 @@ async def _read_business(repo, org_id):
     return profile, row.get("timezone") or "Europe/Rome"
 
 
-async def _read_profile(repo, org_id):
-    return (await _read_business(repo, org_id))[0]
-
-
 # No free-form slot assertions. The canonical booking service owns availability.
 _SLOT = re.compile(
     r"\b(?:disponibil\w*|disponible\w*|availab\w*|verf[üu]gbar\w*|slot\w*|"
@@ -90,6 +89,7 @@ def _match_price_subjects(facts, message: str) -> set[str]:
         )
     }
     codes = {c.casefold() for c in extract_explicit_codes(message)}
+    codes = resolve_tariff_codes(message, codes, matched)
     if codes and codes != {item.partition("|")[0].strip().casefold() for item in matched}:
         return set()
     if matched:
@@ -207,15 +207,20 @@ class Evidence:
     request: ResolvedRequest
     question: str
     clarification_text: str | None = None
+    business_day: str | None = None
+    business_zone: str = "Europe/Rome"
 
     def validate(self, result: EsitoValidazione) -> EsitoValidazione:
         if result.azione == "block":
             return result
+        local_now = utc_now().astimezone(ZoneInfo(self.business_zone))
+        if self.business_day and self.business_day != local_now.date().isoformat():
+            return EsitoValidazione("block", FALLBACK_STAFF_TEXT, "business_day_changed", ("business_day_changed",))
         text = result.testo.strip()
         reason = None
         tenant = str(self.context.chunks[0]["organization_id"]) if self.context.chunks else ""
         facts = extract_verified_facts_from_chunks(
-            tenant, self.context.chunks, frozen_clock_iso=utc_now().isoformat()
+            tenant, self.context.chunks, frozen_clock_iso=local_now.isoformat()
         ) if tenant else []
 
         # Negated policy contradiction check (e.g. "Animali: non ammessi" vs "Sì, accettiamo animali")
@@ -266,9 +271,17 @@ class Evidence:
                 if f.subject in self.request.resolved_dates
             ]
             weekend = _weekend_row(self.request, self.question, facts)
+            single_day = single_day_answer(self.request, self.question, text, facts, date_exceptions)
+            if single_day:
+                localized = localize_verified_day(self.request, text, dated=bool(date_exceptions))
+                if localized and single_day_answer(self.request, self.question, localized, facts, date_exceptions):
+                    return EsitoValidazione("trim", localized, "localized_hours", result.violazioni)
             if date_exceptions:
-                if not _exception_matches(text, self.request.resolved_dates, date_exceptions):
+                if not single_day and not _exception_matches(text, self.request.resolved_dates, date_exceptions):
                     reason = "missed_hours_exception"
+            elif single_day is not None:
+                if not single_day:
+                    reason = "unverified_hours"
             elif weekend:
                 if not _matches_weekend(text, weekend):
                     reason = "unverified_hours"
@@ -296,7 +309,8 @@ class Evidence:
 
     async def current(self, documents, organizations, org_id) -> bool:
         try:
-            if not guardrails_v2_enabled() or await _read_profile(organizations, org_id) != self.profile:
+            profile, zone = await _read_business(organizations, org_id)
+            if not guardrails_v2_enabled() or profile != self.profile or zone != self.business_zone:
                 return False
             await require_current_context(self.context, documents, org_id)
             return True
@@ -326,9 +340,13 @@ async def prepare(context, organizations, org_id, question) -> Evidence | None:
             rows.append(dict(chunk, doc_id=str(chunk["document_id"]), organization_id=tenant))
         if not rows:
             return None
-        clock = now.isoformat()
+        clock = now.astimezone(ZoneInfo(zone)).isoformat()
         lang = _detect_language(question)
         request = classify_multilingual_request(question, language=lang, frozen_clock_iso=clock, timezone_name=zone)
+        from src.core.ai_reliability.promotion_scope import current_evidence
+        rows = current_evidence(rows, request, question, now=now, timezone_name=zone)
+        if not rows:
+            return None
         decision = decide(request, question, rows, tenant=tenant, epoch=epoch, clock=clock)
         if decision == "clarification_required":
             facts = extract_verified_facts_from_chunks(tenant, rows, frozen_clock_iso=clock)
@@ -380,6 +398,12 @@ async def prepare(context, organizations, org_id, question) -> Evidence | None:
             if len(exceptions) == 1:
                 payload.insert(0, {"date": request.resolved_dates[0],
                                    "special_hours_override_regular_hours": exceptions.pop()})
-        return Evidence(ContestoDocumenti(json.dumps(payload, ensure_ascii=False), rows, epoch, "verified"), profile, request, question)
-    except Exception:
+        return Evidence(
+            ContestoDocumenti(json.dumps(payload, ensure_ascii=False), rows, epoch, "verified"),
+            profile, request, question, business_day=clock[:10], business_zone=zone,
+        )
+    except Exception as exc:
+        logging.getLogger(__name__).warning(
+            "evidence_preparation_failed organization_id=%s error_type=%s", org_id, type(exc).__name__,
+        )
         return None

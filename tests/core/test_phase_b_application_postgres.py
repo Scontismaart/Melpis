@@ -121,3 +121,51 @@ async def test_application_smoke(pg_pool, monkeypatch, case_id, answer, valid, t
     assert (await guard.settle(pg_pool, org))["status"] == "reconciled"
     assert budget.snapshot()["unreconciled_attempts"] == []
     assert budget.snapshot()["settled_eur"] == "0.0007"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("orchestrated", [True, False])
+async def test_missing_tariff_opens_ticket_without_generation(pg_pool, monkeypatch, orchestrated):
+    _block_external_network(monkeypatch)
+    _set_v2_flags(monkeypatch)
+    _set_commercial_env(monkeypatch, global_usd="1", max_cost="0.05")
+    repo, svc = _make_inbound_service(pg_pool, use_orchestrator=orchestrated)
+    org, bp = await _setup_org(pg_pool)
+    _set_tenant_cap(monkeypatch, org, "1")
+    await _publish_doc(repo, org, "Services", ["VX39 | Restauro | 90 minutes"])
+    config = TenantConfig(organization_id=org, phone_number_id="pn", waba_id="test",
+                          access_token="synthetic", business_profile=bp)
+    monkeypatch.setattr("src.core.inbound.service.load_tenant_config", AsyncMock(return_value=config))
+    monkeypatch.setattr("src.core.documenti.rag_context.vettorizza", Mock(return_value=[_unit_vec(0)]))
+    monkeypatch.setattr("src.core.inbound.service.enqueue_escalation", Mock())
+    monkeypatch.setattr(svc, "_send_reply", AsyncMock(return_value={"wam_id": "test-out"}))
+    msg = await _create_inbound_msg(pg_pool, org, "Quanto costa il restauro VX39?")
+    result = await svc.process_message(msg)
+    assert result.richiede_umano
+    ticket = await repo.get_conversation(str(msg["conversation_id"]), org)
+    assert ticket["ticket_status"] == "PENDING_STAFF"
+    assert not await pg_pool.fetchval(
+        "SELECT count(*) FROM provider_attempt_evidence WHERE organization_id=$1", org,
+    )
+
+
+@pytest.mark.asyncio
+async def test_recent_context_is_chronological_and_scoped(pg_pool):
+    repo, _ = _make_inbound_service(pg_pool, use_orchestrator=True)
+    org, _ = await _setup_org(pg_pool)
+    other, _ = await _setup_org(pg_pool)
+    first = await _create_inbound_msg(pg_pool, org, "first")
+    conv = str(first["conversation_id"])
+    for text in ("middle", "last"):
+        await _create_inbound_msg(pg_pool, org, text, conv_id=first["conversation_id"])
+    # Stable ordering even when the fixture uses a transaction-wide timestamp.
+    await pg_pool.execute("""
+        UPDATE messages SET created_at=clock_timestamp() - CASE content_text
+            WHEN 'first' THEN interval '3 minutes' WHEN 'middle' THEN interval '2 minutes'
+            ELSE interval '1 minute' END WHERE conversation_id=$1 AND organization_id=$2
+    """, first["conversation_id"], org)
+    assert [r["content_text"] for r in await repo.list_conversation_messages(org, conv, limit=2)] == [
+        "first", "middle"]
+    assert [r["content_text"] for r in await repo.list_conversation_messages(org, conv, limit=2, recent=True)] == [
+        "middle", "last"]
+    assert not await repo.list_conversation_messages(other, conv, limit=2, recent=True)

@@ -4,6 +4,7 @@ from decimal import Decimal
 import re
 
 from src.core.ai_reliability.fact_contract import extract_verified_facts_from_chunks
+from src.core.ai_reliability.hybrid_retrieval import resolve_tariff_codes
 
 
 # Conservative triage only. Never authorize a write or lookup from matching text.
@@ -80,8 +81,18 @@ def decide(request, question, evidence, *, tenant, epoch, clock, enabled=True):
         if any(not re.search(r"(?<![\w-])"+re.escape(code)+r"(?![\w-])", body.casefold())
                for code in codes):
             return "escalation_requested"
+        codes = resolve_tariff_codes(question, codes, {
+            f.subject for f in facts if f.attribute == "price" and not f.expired
+        })
         if codes and named and codes != named:
             return "clarification_required"
+        # Classifier also tags bare codes as "price". Only a monetary
+        # request for an identified service requires a tariff at this stage.
+        if len(codes) == 1 and not codes.intersection(options) and re.search(
+            r"\b(?:costa|costano|costo|prezz[oi]|tariff[ae]|costs?|prices?|how much(?!\s+(?:time|notice|advance|longer))"
+            r"|prix|co[ûu]te|preis|kostet|precio|cuesta)\b", question, re.IGNORECASE,
+        ):
+            return "escalation_requested"
         selected = codes or named
         if not selected and len(options) > 1:
             return "clarification_required"

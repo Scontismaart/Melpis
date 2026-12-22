@@ -72,7 +72,15 @@ def costruisci_descrizione_responder_task(
     if contesto_documenti.strip():
         from src.core.ai_reliability.runtime import runtime_enabled
         if runtime_enabled():
+            from src.core.ai_reliability.dialogue import response_language
+            language = response_language(messaggio.testo, cronologia)
             descrizione += (
+                f"Customer reply language: {language}. Write the entire reply in this language, "
+                "including questions and handoffs. Preserve product names and codes. "
+                "Answer the current request directly. History identifies references only. "
+                "Use current verified sources for facts. Do not infer missing prices. "
+                "Ask one question for an ambiguous choice. If a specific price is missing, "
+                "set richiede_umano=true. Never confirm a booking yourself.\n"
                 "Per ogni prezzo cita il servizio e la variante esatti, con il codice se richiesto. "
                 "Riporta anche durata, supplementi e condizioni della stessa tariffa se presenti. "
                 "Se la variante è ambigua chiedi un chiarimento.\n"

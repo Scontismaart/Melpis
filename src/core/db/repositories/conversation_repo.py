@@ -168,7 +168,7 @@ class ConversationRepository(TenantScopedRepository):
             return dict(row) if row else None
 
     async def list_conversation_messages(
-        self, org_id: str, conversation_id: str, limit: int = 50, offset: int = 0
+        self, org_id: str, conversation_id: str, limit: int = 50, offset: int = 0, *, recent: bool = False
     ) -> list[dict]:
         """Storico messaggi di una conversazione per l'inbox HITL."""
         async with self.pool.acquire() as conn:
@@ -211,11 +211,11 @@ class ConversationRepository(TenantScopedRepository):
                                 AND lineage_ct.id::text = to_jsonb(m)->>'c24_original_subject_id'
                           ) AND (to_jsonb(m)->>'c24_received_at')::timestamptz <= clock_timestamp()
                           THEN (to_jsonb(m)->>'c24_received_at')::timestamptz END) > NOW() - INTERVAL '60 days'
-                   ORDER BY m.created_at ASC
+                   ORDER BY m.created_at {"DESC" if recent else "ASC"}, m.id {"DESC" if recent else "ASC"}
                    LIMIT $3 OFFSET $4""",
                 conversation_id, org_id, limit, offset
             )
-            return [dict(r) for r in rows]
+            return [dict(r) for r in (reversed(rows) if recent else rows)]
 
     async def escalate_to_human(self, conversation_id: str, organization_id) -> dict | None:
         async with self.scoped_conn(organization_id) as conn:

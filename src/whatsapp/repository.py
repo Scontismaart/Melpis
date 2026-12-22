@@ -322,8 +322,10 @@ class Repository(TenantScopedRepository):
         return await self._conv_repo.get_conversation(conversation_id, organization_id)
 
     async def list_conversation_messages(self, org_id: str, conversation_id: str,
-                                         limit: int = 50, offset: int = 0) -> list[dict]:
-        return await self._conv_repo.list_conversation_messages(org_id, conversation_id, limit=limit, offset=offset)
+                                         limit: int = 50, offset: int = 0, *, recent: bool = False) -> list[dict]:
+        return await self._conv_repo.list_conversation_messages(
+            org_id, conversation_id, limit=limit, offset=offset, recent=recent,
+        )
 
     async def escalate_to_human(self, conversation_id: str, organization_id) -> dict | None:
         return await self._conv_repo.escalate_to_human(conversation_id, organization_id)

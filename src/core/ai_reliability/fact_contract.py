@@ -257,7 +257,13 @@ def resolve_dates_tz_aware(text: str, frozen_clock_iso: str | None = None, tz_na
                 found.append(m)
         except ValueError:
             pass
-    for day, month, year in _NAMED_DATE.findall(text or ""):
+    # Normalize English month-first labels before applying the same timezone
+    # and next-occurrence rules used for the other supported languages.
+    normalized = re.sub(
+        r"\b(" + "|".join(MONTH_NAMES[2]) + r")\s+(\d{1,2})(?:st|nd|rd|th)?\b,?",
+        r"\2 \1", text or "", flags=re.I,
+    )
+    for day, month, year in _NAMED_DATE.findall(normalized):
         number = _MONTH_NUMBER[month.casefold()]
         # A day without a year refers to its next occurrence in tenant time.
         target = int(year) if year else local_today.year + int(
@@ -628,7 +634,7 @@ def extract_verified_facts_from_chunks(
             # it separate from generic business hours and all dated exceptions.
             if "|" in ln:
                 parts = [part.strip() for part in ln.split("|")]
-                if (len(parts) == 4 and re.fullmatch(r"[A-Za-z0-9]+-\d+", parts[0])
+                if (len(parts) == 4 and re.fullmatch(r"(?:[A-Za-z0-9]+-\d+|[A-Za-z]{1,6}\d{1,6})", parts[0])
                         and re.fullmatch(r"[\w '’.-]{1,70}", parts[1])
                         and re.fullmatch(r"(?:sat\s*[-–]\s*sun|sab\s*[-–]\s*dom|weekend)", parts[3], re.I)
                         and re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d\s*[-–]\s*(?:[01]\d|2[0-3]):[0-5]\d", parts[2])):
@@ -646,6 +652,15 @@ def extract_verified_facts_from_chunks(
                 ln,
                 re.I,
             )
+            if not m_exc:
+                # A standalone, single, ordered ISO schedule row. Never discard
+                # trailing qualifications, second windows or other columns.
+                m_exc = re.fullmatch(
+                    r"(\d{4}-\d{2}-\d{2}):\s*((?:[01]\d|2[0-3]):[0-5]\d\s*[-–]\s*(?:[01]\d|2[0-3]):[0-5]\d)",
+                    ln,
+                )
+                if m_exc and m_exc[2][:5] >= m_exc[2][-5:]:
+                    continue
             if m_exc:
                 facts.append(
                     VerifiedFact(
