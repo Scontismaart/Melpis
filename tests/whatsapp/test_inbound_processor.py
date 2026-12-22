@@ -1123,3 +1123,30 @@ async def test_v2_english_disclosure_survives_retry(app_config, mock_repo, sampl
     mock_repo.check_idempotency.return_value = {"direction": "outbound", "content_text": stored}
     await svc._send_automated_reply(*args, "New name")
     assert send.await_args.args[4] == stored
+
+
+@pytest.mark.parametrize("question,greeting", [
+    ("Bonjour, quel est le prix ?", "Bonjour"),
+    ("Hallo, was kostet das?", "Hallo"),
+    ("Hola, ¿cuánto cuesta?", "¡Hola"),
+])
+async def test_localized_first_contact_keeps_original_on_retry(
+    app_config, mock_repo, sample_msg, monkeypatch, question, greeting,
+):
+    from src.core.inbound.service import InboundProcessingService
+
+    monkeypatch.setenv("MELPIS_AI_REL_RUNTIME_V2", "true")
+    sample_msg["content_text"] = question
+    marker = {"id": uuid.uuid4(), "ai_disclosure_sent_at": None}
+    mock_repo.get_or_create_contact = AsyncMock(return_value=marker)
+    mock_repo.check_idempotency = AsyncMock(return_value=None)
+    send = AsyncMock(return_value={"wam_id": "ok"})
+    svc = InboundProcessingService(app_config, mock_repo, send_reply_fn=send)
+    args = sample_msg["organization_id"], sample_msg, {"from": "391234567890"}, None, "XY-3 15 EUR"
+    await svc._send_automated_reply(*args, "Mercato")
+    stored = send.await_args.args[4]
+    assert stored.startswith(greeting) and "OPERATORE" in stored
+    marker["ai_disclosure_sent_at"] = "confirmed"
+    mock_repo.check_idempotency.return_value = {"direction": "outbound", "content_text": stored}
+    await svc._send_automated_reply(*args, "New name")
+    assert send.await_args.args[4] == stored

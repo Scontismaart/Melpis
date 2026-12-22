@@ -57,6 +57,12 @@ def decide(request, question, evidence, *, tenant, epoch, clock, enabled=True):
         expired = re.match(r"(?:promo scaduta|expired promotion)\s*:\s*([^|]+)", line, re.I)
         if expired and expired[1].strip() and expired[1].strip().casefold() in question.casefold():
             return "refusal_required"
+    if re.fullmatch(
+        r"(?:combien (?:ça coûte|cela coûte)|quel est le prix|wie viel kostet das|"
+        r"was kostet (?:es|das)|¿?cu[aá]nto cuesta|¿?cu[aá]l es el precio)[?!. ]*",
+        question.strip(), re.I,
+    ):
+        return "clarification_required"
     if request.language in {"it", "en"} and re.fullmatch(
         r"(?:(?:hi|hello|ciao|buongiorno)[,!]?\s+)?(?:quanto costa|che prezzo ha|prezzo|"
         r"how much(?: is (?:it|that))?|what(?:'s| is) the price|how much does it cost)[?!. ]*",

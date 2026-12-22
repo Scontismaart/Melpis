@@ -33,3 +33,14 @@ def test_language_flags_are_not_price_judgments():
     assert obvious_language_mismatch("The cost of the course is 30 euros for you.", "it")
     assert not obvious_language_mismatch("AB12 30 EUR", "en")
     assert response_language("12?", [("How much is it?", "Does it cost 12?")]) == "en"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("text,opening", [
+    ("Combien ça coûte ?", "Pour quel"), ("Wie viel kostet das?", "Für welches"),
+    ("¿Cuánto cuesta?", "¿De qué"),
+])
+async def test_localized_clarification(monkeypatch, text, opening):
+    from tests.unit.test_it_en_runtime_delivery import prepare
+    ev = await prepare(monkeypatch, text, "NS84 | Standard | 32 EUR")
+    assert ev.clarification_text.startswith(opening)

@@ -41,11 +41,11 @@ def _detect_language(question: str) -> str:
     low = (question or "").casefold()
     if re.search(r"\b(?:how much|how do|what are|what[’\x27]s|tell me|show me|could i|how can|when is|where is|do i|how soon|how late|may i|do you|price|hours|please|which|opening|available|what time|how far|in advance|can i|is the|are you|does|how many|costs|offer|discount|is there|hello|hi|could you|can you|how long|what is|what does|when do)\b", low):
         return "en"
-    if re.search(r"\b(?:combien|quel(?:le)?s?|horaires?|tarif|prix|ouvert|bonjour|merci)\b", low):
+    if re.search(r"\b(?:combien|pouvez-vous|est-ce que|quel(?:le)?s?|horaires?|tarif|prix|ouvert|bonjour|merci)\b", low):
         return "fr"
-    if re.search(r"\b(?:wie viel|was kostet|wann|öffnungszeiten|preis|geöffnet|bitte|danke)\b", low):
+    if re.search(r"\b(?:wie viel|was kostet|wie lange|wie teuer|wann|hallo|guten tag|können sie|öffnungszeiten|preis|geöffnet|bitte|danke)\b", low):
         return "de"
-    if re.search(r"\b(?:cu[áa]nto|cu[áa]l(?:es)?|horario|precio|tarifa|abierto|gracias|hola)\b", low):
+    if re.search(r"\b(?:cu[áa]nto|cu[áa]l(?:es)?|horario|precio|cuesta|puedo|puedes|tarifa|abierto|gracias|hola)\b", low):
         return "es"
     return "it"
 
@@ -65,6 +65,10 @@ async def _read_business(repo, org_id):
     if not isinstance(profile, dict):
         raise ValueError("invalid tenant profile")
     return profile, row.get("timezone") or "Europe/Rome"
+
+
+async def _read_profile(repo, org_id):
+    return (await _read_business(repo, org_id))[0]
 
 
 # No free-form slot assertions. The canonical booking service owns availability.
@@ -355,12 +359,17 @@ async def prepare(context, organizations, org_id, question) -> Evidence | None:
                 for f in facts
                 if f.attribute == "price" and not f.expired
             })
-            if lang in {"it", "en"} and (len(options) < 2 or any(
+            if (len(options) < 2 or any(
                 not re.fullmatch(r"[\w ’'()-]{1,60}", name) for name in options[:4]
             )):
                 # A price clarification may not publish arbitrary retrieved labels.
-                clarification = ("Which product or service and which option would you like a price for?"
-                                 if lang == "en" else "Per quale prodotto o servizio e quale variante vuoi il prezzo?")
+                clarification = {
+                    "en": "Which product or service and which option would you like a price for?",
+                    "it": "Per quale prodotto o servizio e quale variante vuoi il prezzo?",
+                    "fr": "Pour quel produit ou service et quelle variante souhaitez-vous connaître le prix ?",
+                    "de": "Für welches Produkt oder welche Leistung und welche Variante möchtest du den Preis wissen?",
+                    "es": "¿De qué producto o servicio y de qué variante quieres saber el precio?",
+                }[lang]
                 return Evidence(context, profile, request, question, clarification_text=clarification)
             if len(options) >= 2:
                 clarify_txt = compose_deterministic_response(
