@@ -5,8 +5,10 @@ crewai[litellm]==1.15.4
 crewai-core==1.15.4
 # Official release without a direct filelock edge; never resolve incident 1.107.0.
 litellm==1.103.10
-# Preserve the reviewed embedding client when LiteLLM no longer supplies its <2 bound.
-huggingface-hub==1.33.0
+# CVE-2026-145808. Keep the compatible hub/tokenizer pair for Transformers 5.25.0.
+huggingface-hub==2.4.0
+tokenizers==0.23.3
+transformers==5.25.0
 # Exact security-fixed SDK; install through scripts/reviewed_runtime.py.
 mcp==1.30.0
 # CVE-2026-114603 and GHSA-mf5v-w3w3-f6cg: pin official 1.45.2 wheels by SHA-256.

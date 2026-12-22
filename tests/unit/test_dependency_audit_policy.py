@@ -126,3 +126,17 @@ def test_control_characters_fail_before_printing_report_details(tmp_path, capsys
     captured = capsys.readouterr()
     assert "private-marker" not in captured.out + captured.err
     assert "Audited" not in captured.out
+
+
+def test_pillow_review_is_scoped_to_unused_imagemath_operations(tmp_path):
+    root = Path(__file__).resolve().parents[2]
+    imports = [p for p in (root / "src").rglob("*.py") if "ImageMath" in p.read_text(encoding="utf-8")]
+    assert not imports, "Reassess CVE-2026-137940 before using Pillow ImageMath"
+    deps = [{"name": f"clean-{n}", "version": "1", "vulns": []} for n in range(50)]
+    advisory = {"id": "CVE-2026-137940"}
+    package = {"name": "Pillow", "version": "13.0.0", "vulns": [advisory]}
+    report = tmp_path / "audit.json"
+    for entry, result in [(package, 0), (dict(package, version="13.0.1"), 1),
+                          (dict(package, vulns=[advisory, {"id": "CVE-OTHER"}]), 1)]:
+        report.write_text(json.dumps({"dependencies": [*deps, entry]}), encoding="utf-8")
+        assert AUDIT["main"](str(report)) == result
