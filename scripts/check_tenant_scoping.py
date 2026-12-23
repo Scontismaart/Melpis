@@ -64,7 +64,7 @@ ALLOWLISTED_SQL_FINGERPRINTS: dict[tuple[str, str], str] = {
     ): "tenant conversation preview uses fixed exact confirmation visibility predicate",
     (
         "src/core/db/repositories/conversation_repo.py::list_conversation_messages",
-        "c64126a73b2241649c49dc9d113a100d561d47478b4726601c8ce3bf47c63f1c",
+        "cb4ec120a3f6abb13e9774e3158da167ddbc17212d402c419e7bed53ee01b4b4",
     ): "tenant conversation history uses fixed exact confirmation visibility predicate",
     (
         "src/core/db/repositories/message_repo.py::get_last_ai_outbound_message",

@@ -211,9 +211,11 @@ class ConversationRepository(TenantScopedRepository):
                                 AND lineage_ct.id::text = to_jsonb(m)->>'c24_original_subject_id'
                           ) AND (to_jsonb(m)->>'c24_received_at')::timestamptz <= clock_timestamp()
                           THEN (to_jsonb(m)->>'c24_received_at')::timestamptz END) > NOW() - INTERVAL '60 days'
-                   ORDER BY m.created_at {"DESC" if recent else "ASC"}, m.id {"DESC" if recent else "ASC"}
+                   ORDER BY CASE WHEN $5::boolean THEN m.created_at END DESC,
+                            CASE WHEN $5::boolean THEN m.id END DESC,
+                            m.created_at ASC, m.id ASC
                    LIMIT $3 OFFSET $4""",
-                conversation_id, org_id, limit, offset
+                conversation_id, org_id, limit, offset, recent
             )
             return [dict(r) for r in (reversed(rows) if recent else rows)]
 

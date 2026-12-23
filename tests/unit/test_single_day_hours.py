@@ -45,7 +45,7 @@ async def test_exception_wins_and_ambiguous_locations_block(monkeypatch):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("question,row,answer,localized", [
     ("What are your Saturday opening hours?", "LM2 | Library | 07:00-14:00 | Sat-Sun",
-     "Siamo aperti sabato dalle 07:00 alle 14:00.", "On Saturday we are open from 07:00 to 14:00."),
+     "Siamo aperti sabato dalle 07:00 alle 14:00.", "On Saturday our opening hours are 07:00 to 14:00."),
     ("Che orari fate il 5 aprile 2027?", "2027-04-05: 07:00-14:00",
      "On April 5, 2027 we are open from 07:00 to 14:00.", "Il 5 aprile 2027 siamo aperti dalle 07:00 alle 14:00."),
 ])

@@ -109,7 +109,7 @@ def localize_verified_day(request: ResolvedRequest, text: str, *, dated: bool) -
     if request.language == "en":
         label = (f"{MONTH_NAMES[2][day.month - 1]} {day.day}, {day.year}" if dated
                  else ("Saturday" if day.weekday() == 5 else "Sunday"))
-        return f"On {label} we are open from {start} to {end}."
+        return f"On {label} our opening hours are {start} to {end}."
     label = (f"Il {day.day} {MONTH_NAMES[0][day.month - 1]} {day.year}" if dated
              else ("Sabato" if day.weekday() == 5 else "Domenica"))
     return f"{label} siamo aperti dalle {start} alle {end}."
