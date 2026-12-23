@@ -158,6 +158,41 @@ def extract_explicit_codes(text: str) -> list[str]:
     return seen
 
 
+def resolve_tariff_codes(message: str, codes: set[str], subjects: set[str]) -> set[str]:
+    """Disambiguate a label descriptor only after exact retrieval, never before.
+
+    Require a single verified SKU and a full contiguous product name. A descriptor
+    may move from end to front in translation. Unknown or competing identifiers
+    and requests for multiple items must remain visible to the caller.
+    """
+    if len(codes) != 2:
+        return codes
+    matches = {s for s in subjects if s.partition("|")[0].strip().casefold() in codes}
+    if len(matches) != 1:
+        return codes
+    sku, _, name = matches.pop().partition("|")
+    sku = sku.strip().casefold()
+    descriptor, = codes - {sku}
+    words = name.casefold().split()
+    if (len(words) < 2 or descriptor not in words
+            or not re.fullmatch(r"[a-z]{1,3}[0-9]{1,4}", descriptor)):
+        return codes
+    text = " ".join(message.casefold().split())
+    token = r"(?<![\w-])" + re.escape(descriptor) + r"(?![\w-])"
+    if len(re.findall(token, text)) != 1:
+        return codes
+    if re.search(r"\b(?:sku|codice|code|artikelnummer|código)\s*[:#-]?\s*" + token, text):
+        return codes
+    labels = [" ".join(words)]
+    if words[-1] == descriptor:
+        labels.append(" ".join([descriptor, *words[:-1]]))
+    elif words[0] == descriptor:
+        labels.append(" ".join([*words[1:], descriptor]))
+    if any(re.search(r"(?<![\w-])" + re.escape(label) + r"(?![\w-])", text) for label in labels):
+        return {sku}
+    return codes
+
+
 def _code_matches_chunk(code: str, content: str) -> bool:
     """Exact code match protecting punctuation, leading zeros (01-2 != 1-2), and A0 vs AO."""
     # Case-sensitive exact boundary check first (distinguishes A0 vs AO and exact digits)

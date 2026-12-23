@@ -16,6 +16,7 @@ from src.core.bookings.service import SlotPienoError
 from src.core.ai_safety import BOOKING_RECEIVED_REPLY, apply_booking_result, booking_failed, replay_requires_intervention, validate_ai_input
 from src.core.crew_runner import genera_risposta_async
 from src.core.documenti.rag_context import recupera_contesto_documenti
+from src.core.ai_reliability.dialogue import retrieval_question
 from src.core.ai_reliability.runtime import prepare, runtime_enabled
 from src.core.guardrails.validator import FALLBACK_STAFF_TEXT
 from src.core.guardrails import faq_cache
@@ -255,33 +256,13 @@ class LegacyInboundPipeline:
                 quota_operation=quota_operation,
                 quota_ticket=quota_ticket,
             )
-            recupera_doc_fn = _get_proc_symbol("recupera_contesto_documenti", recupera_contesto_documenti)
-            contesto = await recupera_doc_fn(str(org_id), text, self.repo, q_emb=q_emb)
-            if runtime:
-                evidence = await prepare(contesto, self.repo, org_id, text)
-                if evidence is None:
-                    return handoff()
-                if evidence.clarification_text:
-                    return LegacyExecutionResult(
-                        handled=True,
-                        response_text=evidence.clarification_text,
-                        richiede_umano=False,
-                        motivo="clarification_required",
-                        quota_exempt=True,
-                        intent_result=result.intent_result,
-                        knowledge_epoch=evidence.context.knowledge_epoch,
-                    )
-                contesto = evidence.context
-                profilo = _profile_from_dict(evidence.profile)
-            result.knowledge_epoch = getattr(contesto, "knowledge_epoch", None)
-
             # Recupera cronologia recente per mantenere il contesto multi-turn
             cronologia: list[tuple[str, str]] = []
             conversation_id_str = str(msg.get("conversation_id", "") or "")
             testi_cronologia: list[str] = []
             if conversation_id_str:
                 try:
-                    prior_msgs = await self.repo.list_conversation_messages(str(org_id), conversation_id_str, limit=20)
+                    prior_msgs = await self.repo.list_conversation_messages(str(org_id), conversation_id_str, limit=20, recent=True)
                     prior_msgs = [m for m in prior_msgs if str(m.get("id")) != str(msg["id"])]
                     ultimo_in = None
                     for pm in prior_msgs:
@@ -303,6 +284,27 @@ class LegacyInboundPipeline:
                         cronologia.append((ultimo_in, ""))
                 except Exception as e:
                     logger.warning("Recupero cronologia fallito per conv %s: %s", conversation_id_str,type(e).__name__)
+
+            query = retrieval_question(text, cronologia) if runtime else text
+            recupera_doc_fn = _get_proc_symbol("recupera_contesto_documenti", recupera_contesto_documenti)
+            contesto = await recupera_doc_fn(str(org_id), query, self.repo, q_emb=q_emb if query == text else None)
+            if runtime:
+                evidence = await prepare(contesto, self.repo, org_id, query)
+                if evidence is None:
+                    return handoff()
+                if evidence.clarification_text:
+                    return LegacyExecutionResult(
+                        handled=True,
+                        response_text=evidence.clarification_text,
+                        richiede_umano=False,
+                        motivo="clarification_required",
+                        quota_exempt=True,
+                        intent_result=result.intent_result,
+                        knowledge_epoch=evidence.context.knowledge_epoch,
+                    )
+                contesto = evidence.context
+                profilo = _profile_from_dict(evidence.profile)
+            result.knowledge_epoch = getattr(contesto, "knowledge_epoch", None)
 
             # Pre-fetch semaforo: estrae date dal testo e dalla cronologia recente
             contesto_disp = ""

@@ -23,6 +23,7 @@ from src.core.bookings import SlotPienoError
 from src.core.ai_safety import BOOKING_RECEIVED_REPLY, apply_booking_result, booking_failed, validate_ai_input
 from src.core.crew_runner import genera_risposta_async
 from src.core.documenti.rag_context import ContestoDocumenti, recupera_contesto_documenti
+from src.core.ai_reliability.dialogue import retrieval_question
 from src.core.ai_reliability.runtime import prepare, runtime_enabled
 from src.core.guardrails.validator import FALLBACK_STAFF_TEXT
 from src.core.guardrails import faq_cache
@@ -265,16 +266,20 @@ class ConversationOrchestrator:
             output._quota_exempt = True
             return output
 
+        # 6. Ricostruzione Cronologia Multi-Turn
+        cronologia, testi_cronologia = await self._resolve_history(org_id, req)
+
+        query = retrieval_question(req.text, cronologia) if runtime else req.text
         # 5. RAG Retrieval vettoriale pgvector
         contesto = ContestoDocumenti()
         if org_id and self.doc_repo:
             try:
-                contesto = await recupera_contesto_documenti(str(org_id), req.text, self.doc_repo, q_emb=q_emb)
+                contesto = await recupera_contesto_documenti(str(org_id), query, self.doc_repo, q_emb=q_emb if query == req.text else None)
             except Exception as e:
                 logger.warning("RAG retrieval failed for org %s: %s", org_id,type(e).__name__)
 
         if runtime:
-            evidence = await prepare(contesto, self.org_repo, org_id, req.text)
+            evidence = await prepare(contesto, self.org_repo, org_id, query)
             if evidence is None:
                 return handoff()
             if evidence.clarification_text:
@@ -290,9 +295,6 @@ class ConversationOrchestrator:
                 return clarify_out
             contesto = evidence.context
             profilo = profile_from_raw(evidence.profile)
-
-        # 6. Ricostruzione Cronologia Multi-Turn
-        cronologia, testi_cronologia = await self._resolve_history(org_id, req)
 
         # 7. Pre-fetch Semaforo Disponibilità
         contesto_disp = "" if runtime else await self._prefetch_availability(org_id, req.text, testi_cronologia)

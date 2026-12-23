@@ -24,10 +24,16 @@ def exception_documents(exceptions):
         yield f"Orari {day} {i}", [f"Eccezione straordinaria {day}: {value}."]
 
 
+def document_chunks(pages):
+    """Use production page boundaries, preserving commercial headings within each page."""
+    from src.core.documenti.chunking import chunk_testo
+    return [chunk for page in pages for chunk in chunk_testo(page)]
+
+
 def development_documents(tenant):
     yield from exception_documents(tenant.hours_exceptions)
     for doc in tenant.documents:
         if doc.organization_id != tenant.organization_id:
             raise ValueError("Cross-tenant document")
         if doc.is_active and doc.index_verified and not doc.ocr_review_required:
-            yield doc.name, [line.strip() for line in doc.content.splitlines() if line.strip()]
+            yield doc.name, document_chunks([doc.content])

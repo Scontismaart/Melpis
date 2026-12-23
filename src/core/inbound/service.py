@@ -50,6 +50,18 @@ DISCLOSURE_TEXT_EN = (
 )
 HUMAN_WAIT_REPLY = "Ti passo una persona dello staff, un attimo!"
 HUMAN_WAIT_REPLY_EN = "I'll connect you with a member of our staff. One moment, please!"
+_DISCLOSURES = {
+    "it": DISCLOSURE_TEXT, "en": DISCLOSURE_TEXT_EN,
+    "fr": "Bonjour ! Je suis l’assistant IA de {nome}. Écrivez OPERATORE pour parler à une personne.",
+    "de": "Hallo! Ich bin der KI-Assistent von {nome}. Für ein Gespräch mit dem Team schreibe OPERATORE.",
+    "es": "¡Hola! Soy el asistente de IA de {nome}. Escribe OPERATORE para hablar con una persona.",
+}
+_WAIT_REPLIES = {
+    "it": HUMAN_WAIT_REPLY, "en": HUMAN_WAIT_REPLY_EN,
+    "fr": "Je vous mets en relation avec notre équipe. Un instant, s’il vous plaît.",
+    "de": "Ich leite die Anfrage an unser Team weiter. Einen Moment bitte.",
+    "es": "Te pongo en contacto con nuestro equipo. Un momento, por favor.",
+}
 
 
 @dataclass(frozen=True)
@@ -379,9 +391,9 @@ class InboundProcessingService:
                 decorated, contact_id = await decorate(org_id, sender, text, self.repo, nome)
             if contact_id is not None and runtime_enabled():
                 from src.core.ai_reliability.runtime import _detect_language
-                if (_detect_language(msg.get("content_text") or "") == "en"
-                        and decorated == DISCLOSURE_TEXT.format(nome=nome) + "\n\n" + text):
-                    decorated = DISCLOSURE_TEXT_EN.format(nome=nome) + "\n\n" + text
+                if decorated == DISCLOSURE_TEXT.format(nome=nome) + "\n\n" + text:
+                    language = _detect_language(msg.get("content_text") or "")
+                    decorated = _DISCLOSURES[language].format(nome=nome) + "\n\n" + text
             if sender and msg.get("id"):
                 # A receipt on this or another reply can change the contact marker.
                 # On retry, preserve only the known disclosure variant of the
@@ -391,7 +403,7 @@ class InboundProcessingService:
                     existing = await lookup(str(org_id), f"reply:{msg['id']}")
                     if isinstance(existing, dict) and existing.get("direction") == "outbound":
                         stored = existing.get("content_text")
-                        for template in (DISCLOSURE_TEXT, DISCLOSURE_TEXT_EN):
+                        for template in _DISCLOSURES.values():
                             prefix, suffix = template.split("{nome}", 1)
                             ending = suffix + "\n\n" + text
                             if (isinstance(stored, str) and len(stored) > len(prefix) + len(ending)
@@ -433,9 +445,10 @@ class InboundProcessingService:
         if runtime_enabled() and handling_type == "escalated" and text:
             from src.core.guardrails.validator import FALLBACK_STAFF_TEXT
             from src.core.ai_reliability.runtime import _detect_language
-            if (text in (FALLBACK_STAFF_TEXT, HUMAN_WAIT_REPLY)
-                    and _detect_language(msg.get("content_text") or "") == "en"):
-                text = HUMAN_WAIT_REPLY_EN
+            if text in (FALLBACK_STAFF_TEXT, HUMAN_WAIT_REPLY):
+                language = _detect_language(msg.get("content_text") or "")
+                if language != "it":
+                    text = _WAIT_REPLIES[language]
         try:
             conv = await self.repo.escalate_to_human(str(msg["conversation_id"]), org_id)
             if not conv and runtime_enabled():
