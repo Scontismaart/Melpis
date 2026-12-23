@@ -49,7 +49,13 @@ async def test_application_smoke(pg_pool, monkeypatch, case_id, answer, valid, t
     await pg_pool.execute("UPDATE organizations SET business_profile=$2::jsonb WHERE id=$1", org, json.dumps(bp))
     _set_tenant_cap(monkeypatch, org, "1")
     from eval.ai_reliability.phase_b.fixtures import development_documents
+    from tokenizers import Tokenizer, models, pre_tokenizers
 
+    # This offline harness uses synthetic vectors. Exercise the adaptive
+    # chunker with a matching local tokenizer without requiring MiniLM assets.
+    tokenizer = Tokenizer(models.WordLevel({"[UNK]": 0}, unk_token="[UNK]"))
+    tokenizer.pre_tokenizer = pre_tokenizers.Whitespace()
+    monkeypatch.setattr("src.core.documenti.chunking._local_tokenizer", lambda: tokenizer)
     for name, lines in development_documents(tenant):
         await _publish_doc(repo, org, name, lines)
     config = TenantConfig(organization_id=org, phone_number_id="pn", waba_id="test",
