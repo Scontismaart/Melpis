@@ -160,18 +160,26 @@ def verified_commercial_route(metadata: dict) -> dict | None:
     """Validate the stored commercial EU ZDR route snapshot without trusting current env."""
     route = metadata.get("openrouter_commercial_route")
     model = metadata.get("requested_model")
+    required_keys = {
+        "profile", "model", "upstream", "endpoint_id", "provider_name",
+        "gateway", "data_region", "max_cost_usd", "attempt_cap_usd",
+        "reserved_cost_usd", "prompt_price_usd", "completion_price_usd",
+        "request_price_usd", "max_prompt_tokens", "max_completion_tokens",
+        "reasoning_required", "key_binding",
+    }
+    optional_keys = {"canonical_slug", "cache_write_price_usd"}
     if (metadata.get("provider") != "openrouter"
             or "openrouter_paid_test_route" in metadata
             or "openrouter_free_route" in metadata
             or type(model) is not str or not model.startswith("openrouter/") or model.endswith(":free")
-            or type(route) is not dict or set(route) != {
-                "profile", "model", "upstream", "endpoint_id", "provider_name",
-                "gateway", "data_region", "max_cost_usd", "attempt_cap_usd",
-                "reserved_cost_usd", "prompt_price_usd", "completion_price_usd",
-                "request_price_usd", "max_prompt_tokens", "max_completion_tokens",
-                "reasoning_required", "key_binding",
-            }):
+            or type(route) is not dict
+            or not (required_keys <= set(route) <= required_keys | optional_keys)):
         return None
+    if "canonical_slug" in route:
+        slug = route["canonical_slug"]
+        if (type(slug) is not str or slug.endswith(":free")
+                or not re.fullmatch(r"[a-z0-9][a-z0-9_.-]*/[a-z0-9][a-z0-9_.-]*", slug)):
+            return None
     if (route["profile"] != "commercial"
             or route["model"] != model.removeprefix("openrouter/")
             or route["model"].endswith(":free")
@@ -196,6 +204,11 @@ def verified_commercial_route(metadata: dict) -> dict | None:
         prompt_price = parse_stored_provider_usd(route["prompt_price_usd"])
         completion_price = parse_stored_provider_usd(route["completion_price_usd"])
         request_price = parse_stored_provider_usd(route["request_price_usd"])
+        cache_write_price = Decimal("0")
+        if "cache_write_price_usd" in route:
+            cache_write_price = parse_stored_provider_usd(route["cache_write_price_usd"])
+            if not 0 <= cache_write_price <= 1 or cache_write_price.as_tuple().exponent < -12:
+                return None
         reserved = parse_stored_provider_usd(route["reserved_cost_usd"])
         max_cost = parse_stored_provider_usd(route["max_cost_usd"])
         attempt_cap = parse_stored_provider_usd(route["attempt_cap_usd"])
@@ -203,8 +216,9 @@ def verified_commercial_route(metadata: dict) -> dict | None:
                 or not 0 < completion_price <= 1 or completion_price.as_tuple().exponent < -12
                 or not 0 <= request_price <= 1 or request_price.as_tuple().exponent < -12):
             return None
+        effective_prompt = max(prompt_price, cache_write_price)
         expected = (
-            prompt_price * route["max_prompt_tokens"]
+            effective_prompt * route["max_prompt_tokens"]
             + completion_price * route["max_completion_tokens"]
             + request_price
         )

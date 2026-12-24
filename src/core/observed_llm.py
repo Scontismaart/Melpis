@@ -106,16 +106,25 @@ def _validate_provider_usage(payload: dict, requested_model: str, route=None):
                 raise ValueError("Shared OpenRouter billing cannot be verified")
             provider = payload.get("provider")
             if paid_or_commercial:
-                if (actual_model != route.model or provider != route.provider_name
+                allowed_models = {route.model}
+                if commercial and route.config.canonical_slug is not None:
+                    allowed_models.add(route.config.canonical_slug)
+                if (raw_model not in allowed_models or provider != route.provider_name
                         or (routing or {}).get("endpoint_tag", route.upstream) != route.upstream
                         or (routing or {}).get("data_region", "europe") != "europe"):
                     raise ValueError("Paid/commercial response does not match the authorized route")
+                actual_model = raw_model
                 amount = parse_provider_usd(usage.get("cost"))
             details = usage.get("completion_tokens_details")
             if details is not None and type(details) is not dict:
                 raise ValueError("Invalid completion metrics")
             reasoning = details.get("reasoning_tokens") if details is not None else None
-            if (actual_model != route.model or provider != route.provider_name
+            allowed_models_check = (
+                {route.model, route.config.canonical_slug}
+                if commercial and route.config.canonical_slug is not None
+                else {route.model}
+            )
+            if (actual_model not in allowed_models_check or provider != route.provider_name
                     or (route.reasoning_required and reasoning is None)):
                 raise ValueError("Unexpected provider usage")
             observation = {"provider_name": route.provider_name, "provider_cost_usd": amount,
@@ -376,6 +385,9 @@ class ObservedChatLLM(BaseLLM):
         if (cfg is not None and cfg.gateway == GATEWAY and cfg.upstream == UPSTREAM
                 and cfg.model in {"openai/gpt-oss-20b", "openai/gpt-oss-120b"}):
             return False
+        if (cfg is not None and cfg.gateway == GATEWAY and cfg.upstream == "azure/eu"
+                and cfg.model == "openai/gpt-6-luna"):
+            return False
         scope = self._policy.paid_test
         return scope is None or not scope.experimental
 
@@ -425,11 +437,21 @@ class ObservedChatLLM(BaseLLM):
         if route is not None:
             # Like #121, retain the schema prompt and mandatory local validation
             # when the pinned endpoint has no JSON-mode request parameter.
-            if is_commercial and "response_format" not in route.supported_parameters:
-                body.pop("response_format", None)
+            if is_commercial:
+                if "response_format" not in route.supported_parameters:
+                    body.pop("response_format", None)
+                if "max_tokens" not in route.supported_parameters and "max_completion_tokens" in route.supported_parameters:
+                    body["max_completion_tokens"] = body.pop("max_tokens")
+                if "temperature" not in route.supported_parameters:
+                    body.pop("temperature", None)
+                if "stop" not in route.supported_parameters:
+                    body.pop("stop", None)
+                effort = self._policy.commercial_config.reasoning_effort
+                if effort is not None:
+                    body["reasoning"] = {"effort": effort, "exclude": True}
             try:
                 route.require_parameters(
-                    *(name for name in body if name in {"temperature", "max_tokens", "stop", "response_format"}),
+                    *(name for name in body if name in {"temperature", "max_tokens", "max_completion_tokens", "stop", "response_format", "reasoning"}),
                 )
             except RuntimeError:
                 _error("OpenRouter endpoint parameters could not be verified")
