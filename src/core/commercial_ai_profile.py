@@ -74,6 +74,9 @@ def assert_spend_mode_allows_dispatch(*, commercial: bool | None = None) -> None
         raise RuntimeError("Commercial AI profile requires MELPIS_AI_SPEND_MODE=bounded")
 
 
+_REASONING_EFFORTS = frozenset({"none", "minimal", "low", "medium", "high"})
+
+
 @dataclass(frozen=True)
 class CommercialOpenRouterConfig:
     """Explicit server-configured commercial EU ZDR route (no invented defaults)."""
@@ -89,6 +92,10 @@ class CommercialOpenRouterConfig:
     max_completion_tokens: int
     max_cost_usd: Decimal
     reasoning_required: bool = True
+    canonical_slug: str | None = None
+    cache_write_price_usd: Decimal | None = None
+    allow_unused_web_search_price: bool = False
+    reasoning_effort: str | None = None
 
     @property
     def prefixed_model(self) -> str:
@@ -144,9 +151,14 @@ class CommercialOpenRouterRoute:
 
     def reserved_cost_usd(self) -> Decimal:
         # max_completion_tokens covers both visible output and billable reasoning
-        # tokens without double-counting; request_price_usd covers fixed supplements.
+        # tokens without double-counting; cache_write_price_usd bounds Azure's
+        # cache-write surcharge; request_price_usd covers fixed supplements.
+        effective_prompt = max(
+            self.config.prompt_price_usd,
+            self.config.cache_write_price_usd or Decimal("0"),
+        )
         return (
-            self.max_prompt_tokens * self.config.prompt_price_usd
+            self.max_prompt_tokens * effective_prompt
             + self.max_completion_tokens * self.config.completion_price_usd
             + self.config.request_price_usd
         )
@@ -155,7 +167,7 @@ class CommercialOpenRouterRoute:
         reserve = self.reserved_cost_usd()
         if not 0 < reserve <= self.config.max_cost_usd:
             raise RuntimeError("Commercial request exceeds authorized per-attempt cost bound")
-        return {
+        data = {
             "profile": "commercial",
             "model": self.config.model,
             "upstream": self.config.upstream,
@@ -173,6 +185,11 @@ class CommercialOpenRouterRoute:
             "max_completion_tokens": self.max_completion_tokens,
             "reasoning_required": self.config.reasoning_required,
         }
+        if self.config.canonical_slug is not None:
+            data["canonical_slug"] = self.config.canonical_slug
+        if self.config.cache_write_price_usd is not None:
+            data["cache_write_price_usd"] = format(self.config.cache_write_price_usd, "f")
+        return data
 
     def require_parameters(self, *names: str) -> None:
         if not self.supported_parameters.issuperset(names):
@@ -245,7 +262,36 @@ def load_commercial_openrouter_config(env: dict[str, str] | None = None) -> Comm
         raise RuntimeError("OPENROUTER_COMMERCIAL_REASONING_REQUIRED must be true or false")
     reasoning_required = raw_reasoning == "true"
 
-    min_possible = prompt_price + completion_price + request_price
+    raw_slug = str(source.get("OPENROUTER_COMMERCIAL_CANONICAL_SLUG") or "").strip()
+    canonical_slug: str | None = None
+    if raw_slug:
+        slug_val = raw_slug.removeprefix("openrouter/")
+        if (is_openrouter_free_model(f"openrouter/{slug_val}") or slug_val.endswith(":free")
+                or not _MODEL_SLUG_RE.fullmatch(slug_val)):
+            raise RuntimeError("OPENROUTER_COMMERCIAL_CANONICAL_SLUG must be an exact non-free model slug")
+        canonical_slug = slug_val
+
+    raw_cache_write = str(source.get("OPENROUTER_COMMERCIAL_CACHE_WRITE_PRICE_USD") or "").strip()
+    cache_write_price: Decimal | None = None
+    if raw_cache_write:
+        cache_write_price = _parse_usd("OPENROUTER_COMMERCIAL_CACHE_WRITE_PRICE_USD", allow_zero=True, env=source)
+        if cache_write_price > Decimal("1") or cache_write_price.as_tuple().exponent < -12:
+            raise RuntimeError("OPENROUTER_COMMERCIAL_CACHE_WRITE_PRICE_USD out of bounds")
+
+    raw_allow_ws = str(source.get("OPENROUTER_COMMERCIAL_ALLOW_UNUSED_WEB_SEARCH_PRICE", "false")).strip().lower()
+    if raw_allow_ws not in {"true", "false"}:
+        raise RuntimeError("OPENROUTER_COMMERCIAL_ALLOW_UNUSED_WEB_SEARCH_PRICE must be true or false")
+    allow_unused_ws = raw_allow_ws == "true"
+
+    raw_effort = str(source.get("OPENROUTER_COMMERCIAL_REASONING_EFFORT") or "").strip().lower()
+    reasoning_effort: str | None = None
+    if raw_effort:
+        if raw_effort not in _REASONING_EFFORTS:
+            raise RuntimeError("OPENROUTER_COMMERCIAL_REASONING_EFFORT is not supported")
+        reasoning_effort = raw_effort
+
+    effective_prompt = max(prompt_price, cache_write_price or Decimal("0"))
+    min_possible = effective_prompt + completion_price + request_price
     if max_cost < min_possible:
         raise RuntimeError("OPENROUTER_COMMERCIAL_MAX_COST_USD cannot cover a minimal request")
 
@@ -261,6 +307,10 @@ def load_commercial_openrouter_config(env: dict[str, str] | None = None) -> Comm
         max_completion_tokens=max_completion,
         max_cost_usd=max_cost,
         reasoning_required=reasoning_required,
+        canonical_slug=canonical_slug,
+        cache_write_price_usd=cache_write_price,
+        allow_unused_web_search_price=allow_unused_ws,
+        reasoning_effort=reasoning_effort,
     )
 
 
@@ -307,10 +357,39 @@ def _verify_commercial_prices(row: dict, config: CommercialOpenRouterConfig, *, 
     raw = row["pricing"]
     if type(raw) is not dict or not {"prompt", "completion"} <= raw.keys():
         raise ValueError("Missing pricing")
-    prices = {key: _catalog_price(value) for key, value in raw.items()}
-    allowed_extras = {"prompt", "completion", "request"}
-    if any(value != 0 for key, value in prices.items() if key not in allowed_extras):
-        raise ValueError("Unauthorized commercial price supplement")
+    if "overrides" in raw:
+        overrides = raw["overrides"]
+        if type(overrides) is not list:
+            raise ValueError("Invalid pricing overrides")
+        for item in overrides:
+            if (type(item) is not dict
+                    or type(item.get("min_prompt_tokens")) is not int
+                    or item["min_prompt_tokens"] <= config.max_prompt_tokens):
+                raise ValueError("Reachable pricing override is not authorized")
+    prices = {key: _catalog_price(value) for key, value in raw.items() if key != "overrides"}
+    for key, value in prices.items():
+        if key in {"prompt", "completion", "request"}:
+            continue
+        if key == "discount":
+            if value != 0:
+                raise ValueError("Unauthorized commercial price supplement")
+            continue
+        if key == "input_cache_read":
+            if value == 0 or (config.cache_write_price_usd is not None and 0 <= value <= config.prompt_price_usd):
+                continue
+            raise ValueError("Unauthorized commercial price supplement")
+        if key == "input_cache_write":
+            if value == 0:
+                continue
+            if config.cache_write_price_usd is not None and (not pin_exact or value == config.cache_write_price_usd):
+                continue
+            raise ValueError("Unauthorized commercial price supplement")
+        if key == "web_search":
+            if value == 0 or (config.allow_unused_web_search_price is True and value <= Decimal("1")):
+                continue
+            raise ValueError("Unauthorized commercial price supplement")
+        if value != 0:
+            raise ValueError("Unauthorized commercial price supplement")
     req_price = prices.get("request", Decimal("0"))
     if pin_exact:
         if (prices["prompt"] != config.prompt_price_usd
@@ -340,8 +419,9 @@ def verify_commercial_dispatch(
     if not 1 <= input_bound <= config.max_prompt_tokens:
         raise RuntimeError("Commercial prompt exceeds authorized input token ceiling")
 
+    effective_prompt = max(config.prompt_price_usd, config.cache_write_price_usd or Decimal("0"))
     estimated_max = (
-        input_bound * config.prompt_price_usd
+        input_bound * effective_prompt
         + max_tokens * config.completion_price_usd
         + config.request_price_usd
     )
@@ -361,7 +441,8 @@ def verify_commercial_dispatch(
         ) as client:
             models = _catalog_rows(_catalog_data(client, "/models/user", gateway=config.gateway))
             entry = _single_catalog_row([row for row in models if row.get("id") == config.model])
-            if (entry.get("canonical_slug", config.model) != config.model
+            expected_slug = config.canonical_slug or config.model
+            if (entry.get("canonical_slug", config.model) != expected_slug
                     or "/api/v1/chat/completions" not in _catalog_strings(entry, "endpoints")
                     or "text" not in _catalog_strings(entry["architecture"], "input_modalities")
                     or "text" not in _catalog_strings(entry["architecture"], "output_modalities")):
@@ -415,7 +496,10 @@ def verify_commercial_dispatch(
             max_completion_tokens=max_tokens,
             supported_parameters=supported,
         )
-        route.require_parameters("temperature", "max_tokens")
+        if not ({"max_tokens", "max_completion_tokens"} & route.supported_parameters):
+            raise RuntimeError("Commercial OpenRouter endpoint does not support completion token limit")
+        if config.reasoning_effort is not None and not ({"reasoning", "reasoning_effort"} & route.supported_parameters):
+            raise RuntimeError("Commercial OpenRouter endpoint does not support reasoning effort")
         return route
     except (httpx.HTTPError, OSError, ValueError, KeyError, TypeError, InvalidOperation, RecursionError):
         raise RuntimeError("The exact commercial OpenRouter EU ZDR endpoint could not be verified") from None

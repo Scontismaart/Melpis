@@ -79,14 +79,82 @@ _TIME = re.compile(r"(?<!\d)\d{1,2}[:h]\d{2}\b")
 _HOURS = re.compile(r"(?:orari|hours|horaires|horario|öffnungszeiten)\s*:?\s*", re.I)
 
 
+_META_AVAILABLE_RE = re.compile(
+    r"\b(?:(?:informazioni|dati)\s+disponibili|available\s+information)\b",
+    re.IGNORECASE,
+)
+_SERVICE_COMPLETE_RE = re.compile(
+    r"\b(?:massaggi[oi]|trattament[oi]|pacchett[oi]|lavaggi[oi]|servizi[oi]|men[uù]|"
+    r"check-?up|percors[oi]|abbonament[oi]|pulizi[ae]|tagli[oi]|soin|massage|package|"
+    r"service|treatment|masaje|paquete|tratamiento|lavado)\s+complet[oa]?\b",
+    re.IGNORECASE,
+)
+_CLAUSE_STARTERS = frozenset({
+    "quando", "quanto", "quanti", "quante", "come", "dove", "quale", "quali",
+    "se", "fino", "poi", "che", "cosa", "perché", "perche",
+    "when", "how", "what", "where", "which", "whether", "if", "until", "then",
+    "does", "do", "is", "are", "will", "can",
+    "quand", "combien", "comment",
+    "wann", "wie",
+    "cuándo", "cuando", "cuánto", "cuanto", "cómo", "como", "dónde", "donde",
+})
+_PREPOSITIONS = frozenset({
+    "di", "da", "del", "della", "dello", "dei", "degli", "delle",
+    "a", "al", "alla", "per", "con", "in",
+    "of", "for", "with", "on",
+    "de", "du", "des", "à", "pour", "für", "mit", "para",
+})
+_EXCLUSION_RE = re.compile(
+    r"\b(?:non\s+solo|not\s+just|not)\s+([a-zà-ÿ0-9-]+)",
+    re.IGNORECASE,
+)
+
+
+def _content_match_with_prepositions(label_part: str, message: str) -> bool:
+    """Match a multi-word tariff label (>= 3 tokens) allowing interchangeable short prepositions."""
+    tokens = [t for t in re.split(r"\s+", label_part.strip()) if t]
+    if len(tokens) < 3:
+        return False
+    content = [t for t in tokens if t.casefold() not in _PREPOSITIONS]
+    if len(content) < 2:
+        return False
+    prep_group = r"(?:" + "|".join(sorted(_PREPOSITIONS, key=len, reverse=True)) + r")"
+    pattern_parts = []
+    for t in tokens:
+        if t.casefold() in _PREPOSITIONS:
+            pattern_parts.append(prep_group)
+        else:
+            pattern_parts.append(re.escape(t))
+    pat = r"(?<![\w-])" + r"\s+".join(pattern_parts) + r"(?![\w-])"
+    return bool(re.search(pat, message, re.I))
+
+
+def _synonym_full_body_match(label_part: str, message: str) -> bool:
+    """Match 'corpo intero'/'full body' tariffs when asked as 'completo'/'total body'/'full body'."""
+    low_lbl = label_part.casefold()
+    low_msg = message.casefold()
+    if "corpo intero" in low_lbl:
+        base = low_lbl.replace("corpo intero", "").strip()
+        if base and re.search(r"(?<![\w-])" + re.escape(base) + r"(?![\w-])", low_msg):
+            if re.search(r"\b(?:completo|total\s+body|full\s+body)\b", low_msg):
+                return True
+    if "full body" in low_lbl:
+        base = low_lbl.replace("full body", "").strip()
+        if base and re.search(r"(?<![\w-])" + re.escape(base) + r"(?![\w-])", low_msg):
+            if re.search(r"\b(?:full\s+body|total\s+body|completo)\b", low_msg):
+                return True
+    return False
+
+
 def _match_price_subjects(facts, message: str) -> set[str]:
     """Only a whole name or code identifies a tariff. Retrieval is not a catalog."""
     from src.core.ai_reliability.guardrails_v2 import normalize_tariff_hyphens
 
     message = normalize_tariff_hyphens(message)
+    price_facts = [f for f in facts if f.attribute == "price" and not f.expired]
     matched = {
-        f.subject for f in facts if f.attribute == "price" and not f.expired
-        and any(
+        f.subject for f in price_facts
+        if any(
             part.strip() and re.search(
                 r"(?<![\w-])" + re.escape(part.strip()) + r"(?![\w-])", message, re.I
             ) for part in f.subject.split("|")
@@ -96,15 +164,47 @@ def _match_price_subjects(facts, message: str) -> set[str]:
     codes = resolve_tariff_codes(message, codes, matched)
     if codes and codes != {item.partition("|")[0].strip().casefold() for item in matched}:
         return set()
+
+    if not matched and not codes:
+        # Preposition-normalized multi-word label fallback (e.g. "carnet da quattro ingressi" -> "Carnet di quattro ingressi")
+        matched = {
+            f.subject for f in price_facts
+            if any(
+                part.strip() and _content_match_with_prepositions(part, message)
+                for part in f.subject.split("|")
+            )
+        }
+
+    if not matched and not codes:
+        # Full-body modifier synonym fallback with explicit exclusion guard
+        excluded = {m.group(1).casefold() for m in _EXCLUSION_RE.finditer(message)}
+        candidates = set()
+        for f in price_facts:
+            parts = [p.strip() for p in f.subject.split("|") if p.strip()]
+            if any(ex in p.casefold().split() for ex in excluded for p in parts):
+                continue
+            if any(_synonym_full_body_match(p, message) for p in parts):
+                candidates.add(f.subject)
+        if candidates:
+            matched = candidates
+
     if matched:
         # Mask known names first, so a conjunction within a label is harmless.
         # An extra coordinated variant must have its own verified identity.
         labels = {part.strip() for item in matched for part in item.split("|") if part.strip()}
         alternatives = "|".join(re.escape(x) for x in sorted(labels, key=len, reverse=True))
         masked = re.sub(r"(?<![\w-])(?:" + alternatives + r")(?![\w-])", "#", message, flags=re.I)
-        joiner = r"\s*(?:[&+/]|\b(?:e|o|and|or|et|ou|und|oder|y)\b)\s*"
-        if re.search(r"#" + joiner + r"\w|\w" + joiner + "#", masked, re.I):
+        # Symbol joiners always indicate coordination between items/variants.
+        sym_joiner = r"\s*[&+/]\s*"
+        if re.search(r"#" + sym_joiner + r"\w|\w" + sym_joiner + r"#", masked, re.I):
             return set()
+        # Word joiners reject coordination unless the word following `# <joiner>` is a clause/question starter.
+        word_joiner = r"\s*\b(?:e|o|and|or|et|ou|und|oder|y)\b\s*"
+        if re.search(r"\w" + word_joiner + r"#", masked, re.I):
+            return set()
+        for m in re.finditer(r"#" + word_joiner + r"(\w+)", masked, re.I):
+            if m.group(1).casefold() not in _CLAUSE_STARTERS:
+                return set()
     return matched
 
 
@@ -264,7 +364,8 @@ class Evidence:
                 if not requested or requested != answered:
                     reason = "wrong_requested_tariff"
 
-        if reason is None and _SLOT.search(text):
+        slot_check_text = _SERVICE_COMPLETE_RE.sub("", _META_AVAILABLE_RE.sub("", text))
+        if reason is None and _SLOT.search(slot_check_text):
             reason = "unverified_availability"
         elif reason is None and ("hours" in self.request.sub_intents or (_TIME.search(text) and self.request.intent != "booking")):
             hours = str(self.profile.get("orari") or "").strip().rstrip(".")

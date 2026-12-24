@@ -421,8 +421,12 @@ def _verify_generation(payload, generation_id, attempt_id, requested_model, atte
 
     # Preserve the original conflict boundary: only a correlated charge can conflict.
     cost = checks.amount(data, "total_cost")
+    allowed_models: set[str] = set()
     if route is not None:
-        checks.check(data.get("model") == route["model"], "generation_model_mismatch")
+        allowed_models = {route["model"]}
+        if "canonical_slug" in route:
+            allowed_models.add(route["canonical_slug"])
+        checks.check(data.get("model") in allowed_models, "generation_model_mismatch")
         checks.check(data.get("provider_name") == route["provider_name"], "generation_provider_mismatch")
         checks.check(data.get("is_byok") is False, "generation_byok")
     elif cost is not None and type(data.get("model")) is str:
@@ -514,6 +518,8 @@ def _verify_generation(payload, generation_id, attempt_id, requested_model, atte
         checks.check(data.get("cancelled", False) is False, "cancelled_not_false")
         checks.check(data.get("service_tier") in (None, "default"), "commercial_tier_conflict")
         checks.check(data.get("response_cache_source_id") is None, "response_cache_present")
+        checks.check(data.get("web_search_engine") is None, "web_search_engine_present")
+        checks.check(data.get("num_search_results") in (None, 0), "num_search_results_nonzero")
         responses = data.get("provider_responses")
         if checks.check(responses is not None, "provider_responses_missing"):
             if (checks.check(type(responses) is list and len(responses) == 1 and type(responses[0]) is dict,
@@ -524,7 +530,7 @@ def _verify_generation(payload, generation_id, attempt_id, requested_model, atte
                 checks.check(item.get("endpoint_id") == route["endpoint_id"], "provider_attempt_endpoint")
                 checks.check(item.get("provider_name") == route["provider_name"], "provider_attempt_name")
                 checks.check(item.get("is_byok") is False, "provider_attempt_byok")
-                checks.check(item.get("model_permaslug", route["model"]) == route["model"], "provider_attempt_model")
+                checks.check(item.get("model_permaslug", route["model"]) in allowed_models, "provider_attempt_model")
         if (valid_prompt and valid_completion and cost is not None
                 and not commercial_openrouter_usage_within_budget(route, cost, prompt, completion)):
             checks.check(0 < prompt <= route["max_prompt_tokens"], "native_tokens_prompt_limit")

@@ -185,6 +185,7 @@ _TOKEN_PRICES_EUR_PER_1M: dict[str, tuple[float, float]] = {
     "mistral-medium-2508": (2.7, 8.1),
     "gpt-oss-20b": (0.07, 0.15),
     "gpt-oss-120b": (0.15, 0.60),
+    "gpt-6-luna": (0.15, 0.60),
     "gpt-4o-mini": (0.15, 0.6),
 }
 

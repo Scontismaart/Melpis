@@ -122,14 +122,19 @@ _RELATIVE_OFFSETS = (
     (re.compile(r"\b(?:oggi|stasera|today|tonight|aujourd'hui|heute|hoy)\b", re.I), 0),
 )
 _WEEKDAYS_MULTI = {
-    "lunedì": 0, "lunedi": 0, "monday": 0, "lundi": 0, "montag": 0, "lunes": 0,
-    "martedì": 1, "martedi": 1, "tuesday": 1, "mardi": 1, "dienstag": 1, "martes": 1,
-    "mercoledì": 2, "mercoledi": 2, "wednesday": 2, "mercredi": 2, "mittwoch": 2, "miércoles": 2, "miercoles": 2,
-    "giovedì": 3, "giovedi": 3, "thursday": 3, "jeudi": 3, "donnerstag": 3, "jueves": 3,
-    "venerdì": 4, "venerdi": 4, "friday": 4, "vendredi": 4, "freitag": 4, "viernes": 4,
+    "lunedì": 0, "lunedi": 0, "monday": 0, "mondays": 0, "lundi": 0, "montag": 0, "lunes": 0,
+    "martedì": 1, "martedi": 1, "tuesday": 1, "tuesdays": 1, "mardi": 1, "dienstag": 1, "martes": 1,
+    "mercoledì": 2, "mercoledi": 2, "wednesday": 2, "wednesdays": 2, "mercredi": 2, "mittwoch": 2, "miércoles": 2, "miercoles": 2,
+    "giovedì": 3, "giovedi": 3, "thursday": 3, "thursdays": 3, "jeudi": 3, "donnerstag": 3, "jueves": 3,
+    "venerdì": 4, "venerdi": 4, "friday": 4, "fridays": 4, "vendredi": 4, "freitag": 4, "viernes": 4,
     "sabato": 5, "saturday": 5, "saturdays": 5, "samedi": 5, "samstag": 5, "samstags": 5, "sábado": 5, "sabado": 5, "sábados": 5,
-    "domenica": 6, "sunday": 6, "dimanche": 6, "sonntag": 6, "domingo": 6,
+    "domenica": 6, "sunday": 6, "sundays": 6, "dimanche": 6, "sonntag": 6, "domingo": 6,
 }
+_WEEKDAY_ROW_RE = re.compile(
+    r"^(" + "|".join(re.escape(k) for k in sorted(_WEEKDAYS_MULTI, key=len, reverse=True)) + r"):\s*"
+    r"((?:[01]\d|2[0-3]):[0-5]\d)\s*[-–]\s*((?:[01]\d|2[0-3]):[0-5]\d)\s*$",
+    re.IGNORECASE,
+)
 
 
 @dataclass(frozen=True)
@@ -275,14 +280,24 @@ def resolve_dates_tz_aware(text: str, frozen_clock_iso: str | None = None, tz_na
             continue
         if iso not in found:
             found.append(iso)
+    explicit_dates = list(found)
     for pat, off in _RELATIVE_OFFSETS:
         if pat.search(text or ""):
             iso = (local_today + timedelta(days=off)).isoformat()
             if iso not in found:
                 found.append(iso)
     low = (text or "").lower()
+    en_months_pat = "|".join(MONTH_NAMES[2])
     for word, wd in _WEEKDAYS_MULTI.items():
         if re.search(rf"\b{re.escape(word)}\b", low):
+            if (
+                any(date.fromisoformat(iso).weekday() == wd for iso in explicit_dates)
+                and re.search(
+                    rf"\b{re.escape(word)}[,\s]+(?:(?:il|the|le|el)\s+)?(?:\d{{1,2}}\b|(?:{en_months_pat})\s+\d{{1,2}}\b|\d{{4}}-\d{{2}}-\d{{2}}\b)",
+                    low,
+                )
+            ):
+                continue
             delta = (wd - local_today.weekday()) % 7
             if delta == 0:
                 delta = 7
@@ -355,8 +370,23 @@ def classify_multilingual_request(
         re.I,
     ):
         # "How many hours in advance" is a duration query, not opening hours.
-        if not (language == "en" and re.search(r"\bhours?\s+(?:in advance|before)\b", txt, re.I)
-                and not re.search(r"\b(?:open\w*|clos\w*|business hours|working hours)\b", txt, re.I)):
+        # "After closing" / "dopo la chiusura" policy questions are not opening-hours queries
+        # unless the user also asks for actual opening or closing times.
+        is_advance_hours = (
+            language == "en"
+            and re.search(r"\bhours?\s+(?:in advance|before)\b", txt, re.I)
+            and not re.search(r"\b(?:open\w*|clos\w*|business hours|working hours)\b", txt, re.I)
+        )
+        is_after_closing_policy = (
+            bool(re.search(r"\b(?:dopo la chiusura|after closing|fuori orario|after hours)\b", txt, re.I))
+            and not re.search(
+                r"\b(?:orari\w*|a che ora|fino a che ora|quando\s+(?:aprit|chiud|siete)|"
+                r"what time|how late|opening hours|when\s+(?:do you|are you))\b",
+                txt,
+                re.I,
+            )
+        )
+        if not is_advance_hours and not is_after_closing_policy:
             sub_intents.append("hours")
     if is_avail or intent == "booking":
         sub_intents.append("booking_availability")
@@ -676,6 +706,30 @@ def extract_verified_facts_from_chunks(
                         raw_line=ln,
                     )
                 )
+                continue
+
+            # Standalone single-weekday schedule row (e.g. "Domenica: 08:00-16:15", "Wednesday: 09:00-19:30").
+            # Full-line match ensures trailing qualifiers or second windows are never silently dropped.
+            m_wd = _WEEKDAY_ROW_RE.fullmatch(ln)
+            if m_wd:
+                day_lbl, wd_start, wd_end = m_wd.group(1), m_wd.group(2), m_wd.group(3)
+                if wd_start < wd_end:
+                    wd_num = _WEEKDAYS_MULTI[day_lbl.casefold()]
+                    facts.append(
+                        VerifiedFact(
+                            tenant_id=organization_id,
+                            subject=f"weekday:{wd_num}",
+                            attribute="hours",
+                            value=f"{wd_start}-{wd_end}",
+                            qualifiers=(day_lbl,),
+                            source_doc_id=doc_id,
+                            source_kind=tipo,
+                            priority=prio,
+                            revision=rev,
+                            page=page,
+                            raw_line=ln,
+                        )
+                    )
                 continue
 
             # Saturday closing / last admission line (multilingual)
