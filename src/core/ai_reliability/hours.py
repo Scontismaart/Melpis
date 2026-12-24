@@ -38,7 +38,9 @@ _ALL_WEEKDAYS_RE = re.compile(
     r"mondays?|tuesdays?|wednesdays?|thursdays?|fridays?|saturdays?|sundays?)\b",
     re.IGNORECASE,
 )
-_GREETING_RE = re.compile(r"^(?:s[ìi]|yes|certo|buongiorno|buonasera|salve|ciao|hello|hi|sure)[!,]\s*")
+_GREETING_RE = re.compile(r"^(?:s[ìi]|yes|certo|buongiorno|buonasera|salve|ciao|hello|hi|sure)[!,.]\s*")
+_TWELVE_HOUR_RE = re.compile(r"(?<!\w)(1[0-2]|0?[1-9]):([0-5]\d)\s*(am|pm)\b", re.IGNORECASE)
+_SINGLE_HOUR_RE = re.compile(r"(?<!\d)(\d):([0-5]\d)(?!\d)")
 # Only pure social courtesies with no digits or weekday names may trail a verified schedule.
 _COURTESY = re.compile(
     r"[.!] (?:grazie|thank you|buona giornata|have a nice day|"
@@ -49,7 +51,7 @@ _COURTESY = re.compile(
 )
 _WINDOW_SKELETON_RE = re.compile(
     r"(?:|"
-    r"(?:we(?:'re| are| will be)|it(?:'s| is| will be)|is|are|will be)? ?open(?: with special hours)?|"
+    r"(?:we(?:'re|'ll be| are| will be)|it(?:'s|'ll be| is| will be)|is|are|will be)? ?open(?: with special hours)?|"
     r"we (?:have|will have) special hours|"
     r"(?:our |the )?(?:special )?(?:opening )?hours(?: are| will be)?|"
     r"(?:siamo|saremo|è|sarà) apert[aeio](?: con orari[oi]? special[ei])?|"
@@ -59,7 +61,7 @@ _WINDOW_SKELETON_RE = re.compile(
     r"(?:l['’]|il nostro )?orario(?: speciale| di apertura)?(?: è| sarà)?)"
 )
 _CLOSING_SKELETON_RE = re.compile(
-    r"(?:(?:we(?:'re| are| will be)|it(?:'s| is| will be)|is|are|will be)? ?open|"
+    r"(?:(?:we(?:'re|'ll be| are| will be)|it(?:'s|'ll be| is| will be)|is|are|will be)? ?open|"
     r"(?:we |it )?closes?|"
     r"(?:siamo|saremo|è|sarà) apert[aeio]|"
     r"(?:chiude|chiudiamo)|"
@@ -68,8 +70,27 @@ _CLOSING_SKELETON_RE = re.compile(
 )
 
 
+def _normalize_12h_clock(body: str) -> str:
+    """Normalize curly apostrophes, 12-hour AM/PM times, and single-digit 24h hours."""
+    text = body.replace("\u2019", "'")
+
+    def _to_24h(m: re.Match) -> str:
+        hour = int(m.group(1))
+        minute = m.group(2)
+        mer = m.group(3).lower()
+        if mer == "am":
+            hour = 0 if hour == 12 else hour
+        else:
+            hour = 12 if hour == 12 else hour + 12
+        return f"{hour:02d}:{minute}"
+
+    text = _TWELVE_HOUR_RE.sub(_to_24h, text)
+    text = _SINGLE_HOUR_RE.sub(lambda m: f"0{m.group(1)}:{m.group(2)}", text)
+    return text
+
+
 def _prepare_body(text: str) -> str | None:
-    body = " ".join(text.casefold().split()).rstrip(".!")
+    body = " ".join(_normalize_12h_clock(text.casefold()).split()).rstrip(".!")
     body = _COURTESY.sub("", body).rstrip(".!")
     # Strip pure courtesy trailing sentences (no digits, no weekday names, no forbidden words)
     body = _GREETING_RE.sub("", body)
