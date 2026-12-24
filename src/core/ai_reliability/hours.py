@@ -7,7 +7,25 @@ from .fact_contract import MONTH_NAMES, ResolvedRequest, VerifiedFact
 
 _CLOCK = r"(?:[01]?\d|2[0-3]):[0-5]\d"
 _INTERVAL = re.compile(rf"(?<!\w)({_CLOCK})\s*(?:[-–]|\bto\b|\balle\b)\s*({_CLOCK})(?!\w)")
-_DAYS = {5: r"(?:sabato|saturdays?)", 6: r"(?:domenica|sundays?)"}
+_DAYS = {
+    0: r"(?:luned[ìi]|mondays?)",
+    1: r"(?:marted[ìi]|tuesdays?)",
+    2: r"(?:mercoled[ìi]|wednesdays?)",
+    3: r"(?:gioved[ìi]|thursdays?)",
+    4: r"(?:venerd[ìi]|fridays?)",
+    5: r"(?:sabato|saturdays?)",
+    6: r"(?:domenica|sundays?)",
+}
+_WEEKDAY_IT = ("Lunedì", "Martedì", "Mercoledì", "Giovedì", "Venerdì", "Sabato", "Domenica")
+_WEEKDAY_EN = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
+_SECTOR_SUBJECTS_RE = re.compile(
+    r"\b(?:palestra|officina|salone|negozio|ristorante|clinica|piscina|"
+    r"garage|gym|workshop|salon|shop|office|store|studio)\b"
+)
+_CLOSING_TIME_QUERY_RE = re.compile(
+    r"\b(?:how late|what time .* close|when .* close|fino a che ora|a che ora chiud\w*|orario di chiusura)\b",
+    re.IGNORECASE,
+)
 # Only social courtesies or a request for details may follow a verified
 # interval. An offer, qualification, second interval or confirmation cannot.
 _COURTESY = re.compile(
@@ -22,7 +40,7 @@ def _matches_window(text: str, label: str, start: str, end: str, subjects: set[s
     """Bind the time pair, day and optional subject; reject residual claims."""
     body = " ".join(text.casefold().split()).rstrip(".!")
     body = _COURTESY.sub("", body)
-    body = re.sub(r"^(?:certo|buongiorno|salve|hello|hi|sure)[!,] ", "", body)
+    body = re.sub(r"^(?:s[ìi]|yes|certo|buongiorno|salve|hello|hi|sure)[!,] ", "", body)
     window = _INTERVAL.search(body)
     if not window or window.end() != len(body):
         return False
@@ -46,7 +64,41 @@ def _matches_window(text: str, label: str, start: str, end: str, subjects: set[s
         r"(?:(?:we(?:'re| are| will be)|is|are|will be) open|open|"
         r"(?:our )?(?:opening )?hours(?: are)?|"
         r"(?:siamo|saremo|è|sarà) apert[aeio]|(?:la )?(?:nostra )?apertura (?:è|sarà)|"
-        r"(?:i nostri )?orari(?: sono)?)?(?: ?(?:from|dalle))?", prefix,
+        r"(?:i nostri )?orari(?: sono)?)"
+        r"(?: con orari[oi]? special[ei]:?| with special hours:?)?"
+        r"(?: ?(?:from|dalle))?", prefix,
+    ))
+
+
+def _matches_closing_time(text: str, label: str, end: str, subjects: set[str]) -> bool:
+    """Bind a single closing time, day and optional subject; reject residual claims."""
+    body = " ".join(text.casefold().split()).rstrip(".!")
+    body = _COURTESY.sub("", body)
+    body = re.sub(r"^(?:s[ìi]|yes|certo|buongiorno|salve|hello|hi|sure)[!,] ", "", body)
+    time_m = re.search(rf"(?<!\w)({_CLOCK})(?!\w)", body)
+    if not time_m or time_m.end() != len(body):
+        return False
+    if time_m.group(1).zfill(5) != end:
+        return False
+    prefix = body[:time_m.start()].rstrip(" ,:")
+    day = re.compile(rf"\b(?:(?:il|la|del|on) )?{label}\b")
+    prefix, count = day.subn(" ", prefix)
+    if count != 1:
+        return False
+    prefix = " ".join(prefix.replace(",", " ").split())
+    for name in sorted(subjects, key=len, reverse=True):
+        prefix, n = re.subn(
+            rf"^(?:(?:il|la|our|the) )?(?:(?:nostro|nostra) )?{re.escape(name)}\b", "", prefix,
+        )
+        if n:
+            break
+    prefix = " ".join(prefix.strip(" :").split())
+    return bool(re.fullmatch(
+        r"(?:(?:we(?:'re| are| will be)|is|are|will be) )?open until|"
+        r"(?:we |it )?closes? at|"
+        r"(?:(?:siamo|saremo|è|sarà) )?apert[aeio] fino alle|"
+        r"(?:chiude|chiudiamo) alle",
+        prefix,
     ))
 
 
@@ -81,7 +133,7 @@ def single_day_answer(
             label += (r"(?:,? per (?:la festività (?:del |della |dell['’]|di ))?"
                       rf"(?:il |la |l['’])?{re.escape(occasion[1].casefold())})?")
         subjects = {"centro", "attività"}
-        subjects.update(re.findall(r"\b(?:workshop|salon|shop|office|store|studio)\b", question.casefold()))
+        subjects.update(_SECTOR_SUBJECTS_RE.findall(question.casefold()))
         return _matches_window(text, label, start, end, subjects)
 
     label = _DAYS.get(day.weekday())
@@ -89,12 +141,37 @@ def single_day_answer(
         return None
     rows = {(f.subject.casefold(), f.value, *f.qualifiers) for f in facts
             if f.attribute == "weekend_hours" and not f.expired}
-    if not rows:
+    if rows:
+        if len(rows) != 1:
+            return False
+        _, start, end, name = rows.pop()
+        return _matches_window(text, label, start, end, {name.casefold()})
+
+    weekday_facts = [
+        f for f in facts
+        if f.attribute == "hours" and not f.expired and f.subject == f"weekday:{day.weekday()}"
+    ]
+    if not weekday_facts:
         return None
-    if len(rows) != 1:
+    windows: set[tuple[str, str]] = set()
+    for f in weekday_facts:
+        match = _INTERVAL.fullmatch(f.value)
+        if not match:
+            return False
+        s, e = (t.zfill(5) for t in match.groups())
+        if s >= e:
+            return False
+        windows.add((s, e))
+    if len(windows) != 1:
         return False
-    _, start, end, name = rows.pop()
-    return _matches_window(text, label, start, end, {name.casefold()})
+    start, end = windows.pop()
+    subjects = {"centro", "attività"}
+    subjects.update(_SECTOR_SUBJECTS_RE.findall(question.casefold()))
+    if _matches_window(text, label, start, end, subjects):
+        return True
+    if _CLOSING_TIME_QUERY_RE.search(question):
+        return _matches_closing_time(text, label, end, subjects)
+    return False
 
 
 def localize_verified_day(request: ResolvedRequest, text: str, *, dated: bool) -> str | None:
@@ -108,8 +185,8 @@ def localize_verified_day(request: ResolvedRequest, text: str, *, dated: bool) -
     start, end = window.groups()
     if request.language == "en":
         label = (f"{MONTH_NAMES[2][day.month - 1]} {day.day}, {day.year}" if dated
-                 else ("Saturday" if day.weekday() == 5 else "Sunday"))
+                 else _WEEKDAY_EN[day.weekday()])
         return f"On {label} our opening hours are {start} to {end}."
     label = (f"Il {day.day} {MONTH_NAMES[0][day.month - 1]} {day.year}" if dated
-             else ("Sabato" if day.weekday() == 5 else "Domenica"))
+             else _WEEKDAY_IT[day.weekday()])
     return f"{label} siamo aperti dalle {start} alle {end}."
