@@ -83,6 +83,10 @@ def decide(request, question, evidence, *, tenant, epoch, clock, enabled=True):
         named = {k for k, entries in options.items() if any(
             name and re.search(r"(?<!\w)" + re.escape(name) + r"(?!\w)", question.casefold())
             for name, *_ in entries)}
+        if not named and not codes:
+            from src.core.ai_reliability.runtime import _match_price_subjects
+            matched_subjects = _match_price_subjects(facts, question)
+            named = {s.partition("|")[0].strip().casefold() for s in matched_subjects}
         # Exact identity can occur in an unparsed table. Never substitute a similar code.
         if any(not re.search(r"(?<![\w-])"+re.escape(code)+r"(?![\w-])", body.casefold())
                for code in codes):

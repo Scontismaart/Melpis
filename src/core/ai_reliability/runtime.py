@@ -376,7 +376,14 @@ class Evidence:
                 if f.subject in self.request.resolved_dates
             ]
             weekend = _weekend_row(self.request, self.question, facts)
-            single_day = single_day_answer(self.request, self.question, text, facts, date_exceptions)
+            single_day = single_day_answer(
+                self.request,
+                self.question,
+                text,
+                facts,
+                date_exceptions,
+                org_name=str(self.profile.get("nome") or ""),
+            )
             if single_day:
                 localized = localize_verified_day(self.request, text, dated=bool(date_exceptions))
                 if localized and single_day_answer(self.request, self.question, localized, facts, date_exceptions):

@@ -19,98 +19,148 @@ _DAYS = {
 _WEEKDAY_IT = ("Lunedì", "Martedì", "Mercoledì", "Giovedì", "Venerdì", "Sabato", "Domenica")
 _WEEKDAY_EN = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
 _SECTOR_SUBJECTS_RE = re.compile(
-    r"\b(?:palestra|officina|salone|negozio|ristorante|clinica|piscina|"
+    r"\b(?:spa|club|palestra|officina|salone|negozio|ristorante|clinica|piscina|"
     r"garage|gym|workshop|salon|shop|office|store|studio)\b"
 )
 _CLOSING_TIME_QUERY_RE = re.compile(
-    r"\b(?:how late|what time .* close|when .* close|fino a che ora|a che ora chiud\w*|orario di chiusura)\b",
+    r"\b(?:how late|what time .* close|when .* close|fino a che ora|"
+    r"a che ora (?:chiud\w*|posso entrare|si pu[òo] entrare)|orario di chiusura)\b",
     re.IGNORECASE,
 )
-# Only social courtesies or a request for details may follow a verified
-# interval. An offer, qualification, second interval or confirmation cannot.
+_FORBIDDEN_HOURS_RE = re.compile(
+    r"\b(?:chius[oiae]|closed|ferm[ée]e?s?|geschlossen|cerrad[oa]s?|"
+    r"prenotazion\w*|booking|reserv\w*|confirm\w*|conferm\w*|"
+    r"disponibil\w*|availab\w*|solo su)\b",
+    re.IGNORECASE,
+)
+_ALL_WEEKDAYS_RE = re.compile(
+    r"\b(?:luned[ìi]|marted[ìi]|mercoled[ìi]|gioved[ìi]|venerd[ìi]|sabato|domenica|"
+    r"mondays?|tuesdays?|wednesdays?|thursdays?|fridays?|saturdays?|sundays?)\b",
+    re.IGNORECASE,
+)
+_GREETING_RE = re.compile(r"^(?:s[ìi]|yes|certo|buongiorno|buonasera|salve|ciao|hello|hi|sure)[!,]\s*")
+# Only pure social courtesies with no digits or weekday names may trail a verified schedule.
 _COURTESY = re.compile(
     r"[.!] (?:grazie|thank you|buona giornata|have a nice day|"
     r"se (?:desider[ia]|vuoi) (?:ulteriori informazioni(?: o )?)?"
     r"(?:prenotare(?: un[a]? (?:visita|sessione|appuntamento))?)?, "
-    r"(?:siamo a disposizione|(?:fammi|mi faccia) sapere (?:l['’]orario e la data|la data e l['’]orario)))$"
+    r"(?:siamo a disposizione|(?:fammi|mi faccia) sapere (?:l['’]orario e la data|la data e l['’]orario))|"
+    r"(?:let me know|feel free to) [^.!?\d]{1,80})$"
+)
+_WINDOW_SKELETON_RE = re.compile(
+    r"(?:|"
+    r"(?:we(?:'re| are| will be)|it(?:'s| is| will be)|is|are|will be)? ?open(?: with special hours)?|"
+    r"we (?:have|will have) special hours|"
+    r"(?:our |the )?(?:special )?(?:opening )?hours(?: are| will be)?|"
+    r"(?:siamo|saremo|è|sarà) apert[aeio](?: con orari[oi]? special[ei])?|"
+    r"(?:abbiamo|avremo) orari[oi]? special[ei]|"
+    r"(?:la )?(?:nostra )?apertura (?:è|sarà)|"
+    r"(?:i nostri )?orari(?: speciali| di apertura)?(?: sono| saranno)?|"
+    r"(?:l['’]|il nostro )?orario(?: speciale| di apertura)?(?: è| sarà)?)"
+)
+_CLOSING_SKELETON_RE = re.compile(
+    r"(?:(?:we(?:'re| are| will be)|it(?:'s| is| will be)|is|are|will be)? ?open|"
+    r"(?:we |it )?closes?|"
+    r"(?:siamo|saremo|è|sarà) apert[aeio]|"
+    r"(?:chiude|chiudiamo)|"
+    r"(?:pu[òo]i?|si pu[òo]|potete) entrare|"
+    r"(?:l['’]ultimo ingresso è|last entry is))"
 )
 
 
-def _matches_window(text: str, label: str, start: str, end: str, subjects: set[str]) -> bool:
-    """Bind the time pair, day and optional subject; reject residual claims."""
+def _prepare_body(text: str) -> str | None:
     body = " ".join(text.casefold().split()).rstrip(".!")
-    body = _COURTESY.sub("", body)
-    body = re.sub(r"^(?:s[ìi]|yes|certo|buongiorno|salve|hello|hi|sure)[!,] ", "", body)
-    window = _INTERVAL.search(body)
-    if not window or window.end() != len(body):
-        return False
-    if tuple(t.zfill(5) for t in window.groups()) != (start, end):
-        return False
-    prefix = body[:window.start()].rstrip(" ,:")
-    day = re.compile(rf"\b(?:(?:il|la|del|on) )?{label}\b")
-    prefix, count = day.subn(" ", prefix)
+    body = _COURTESY.sub("", body).rstrip(".!")
+    # Strip pure courtesy trailing sentences (no digits, no weekday names, no forbidden words)
+    body = _GREETING_RE.sub("", body)
+    if _FORBIDDEN_HOURS_RE.search(body):
+        return None
+    return body
+
+
+def _strip_verified_day_and_subject(
+    body: str, label: str, subjects: set[str], expected_weekday: int | None = None,
+) -> str | None:
+    wd_opt = f"(?:{_DAYS[expected_weekday]} )?" if expected_weekday is not None else ""
+    day_re = re.compile(rf"\b(?:(?:il|la|del|on|for|per il|per la|per) )?{wd_opt}{label}\b")
+    rem, count = day_re.subn(" ", body)
     if count != 1:
-        return False
-    prefix = " ".join(prefix.replace(",", " ").split())
-    # Remove only verified subject names, never arbitrary noun phrases.
-    for name in sorted(subjects, key=len, reverse=True):
-        prefix, n = re.subn(
-            rf"^(?:(?:il|la|our|the) )?(?:(?:nostro|nostra) )?{re.escape(name)}\b", "", prefix,
+        return None
+    # Reject any residual weekday names or extra 4-digit years.
+    if _ALL_WEEKDAYS_RE.search(rem):
+        return None
+    if re.search(r"\b(?:19|20)\d{2}\b", rem):
+        return None
+    rem = " ".join(rem.replace(",", " ").split())
+    for name in sorted((s for s in subjects if s), key=len, reverse=True):
+        rem, _ = re.subn(
+            rf"\b(?:(?:l['’]|il |la |lo |our |the )?(?:(?:nostro|nostra) )?)?{re.escape(name)}\b",
+            " ",
+            rem,
+            count=1,
         )
-        if n:
-            break
-    prefix = " ".join(prefix.strip(" :").split())
-    return bool(re.fullmatch(
-        r"(?:(?:we(?:'re| are| will be)|is|are|will be) open|open|"
-        r"(?:our )?(?:opening )?hours(?: are)?|"
-        r"(?:siamo|saremo|è|sarà) apert[aeio]|(?:la )?(?:nostra )?apertura (?:è|sarà)|"
-        r"(?:i nostri )?orari(?: sono)?)"
-        r"(?: con orari[oi]? special[ei]:?| with special hours:?)?"
-        r"(?: ?(?:from|dalle))?", prefix,
-    ))
+    rem = " ".join(rem.replace(",", " ").replace(":", " ").split())
+    return rem
+
+
+def _matches_window(
+    text: str, label: str, start: str, end: str, subjects: set[str],
+    expected_weekday: int | None = None,
+) -> bool:
+    """Order-independent verification of one opening window; fail-closed on any residual claim."""
+    body = _prepare_body(text)
+    if body is None:
+        return False
+    clocks = [c.zfill(5) for c in re.findall(_CLOCK, body)]
+    if clocks != [start, end]:
+        return False
+    win_re = re.compile(
+        rf"(?:from |dalle |between |tra le )?{re.escape(start)}"
+        rf"(?: ?[-–] ?| to | alle | e le ){re.escape(end)}(?!\w)"
+    )
+    rem, wcount = win_re.subn(" ", body)
+    if wcount != 1:
+        return False
+    skel = _strip_verified_day_and_subject(rem, label, subjects, expected_weekday=expected_weekday)
+    if skel is None:
+        return False
+    return bool(_WINDOW_SKELETON_RE.fullmatch(skel))
 
 
 def _matches_closing_time(text: str, label: str, end: str, subjects: set[str]) -> bool:
-    """Bind a single closing time, day and optional subject; reject residual claims."""
-    body = " ".join(text.casefold().split()).rstrip(".!")
-    body = _COURTESY.sub("", body)
-    body = re.sub(r"^(?:s[ìi]|yes|certo|buongiorno|salve|hello|hi|sure)[!,] ", "", body)
-    time_m = re.search(rf"(?<!\w)({_CLOCK})(?!\w)", body)
-    if not time_m or time_m.end() != len(body):
+    """Order-independent verification of a single closing time; fail-closed on any residual claim."""
+    body = _prepare_body(text)
+    if body is None:
         return False
-    if time_m.group(1).zfill(5) != end:
+    clocks = [c.zfill(5) for c in re.findall(_CLOCK, body)]
+    if clocks != [end]:
         return False
-    prefix = body[:time_m.start()].rstrip(" ,:")
-    day = re.compile(rf"\b(?:(?:il|la|del|on) )?{label}\b")
-    prefix, count = day.subn(" ", prefix)
-    if count != 1:
+    time_re = re.compile(rf"(?:until |at |fino alle |alle ){re.escape(end)}(?!\w)")
+    rem, tcount = time_re.subn(" ", body)
+    if tcount != 1:
         return False
-    prefix = " ".join(prefix.replace(",", " ").split())
-    for name in sorted(subjects, key=len, reverse=True):
-        prefix, n = re.subn(
-            rf"^(?:(?:il|la|our|the) )?(?:(?:nostro|nostra) )?{re.escape(name)}\b", "", prefix,
-        )
-        if n:
-            break
-    prefix = " ".join(prefix.strip(" :").split())
-    return bool(re.fullmatch(
-        r"(?:(?:we(?:'re| are| will be)|is|are|will be) )?open until|"
-        r"(?:we |it )?closes? at|"
-        r"(?:(?:siamo|saremo|è|sarà) )?apert[aeio] fino alle|"
-        r"(?:chiude|chiudiamo) alle",
-        prefix,
-    ))
+    skel = _strip_verified_day_and_subject(rem, label, subjects, expected_weekday=None)
+    if skel is None:
+        return False
+    return bool(_CLOSING_SKELETON_RE.fullmatch(skel))
 
 
 def single_day_answer(
     request: ResolvedRequest, question: str, text: str,
     facts: list[VerifiedFact], exceptions: list[VerifiedFact],
+    *, org_name: str = "",
 ) -> bool | None:
     """None delegates other schedules to their existing, separate contracts."""
     if (request.language not in {"it", "en"} or len(request.resolved_dates) != 1
             or request.explicit_codes or "hours" not in request.sub_intents):
         return None
     day = date.fromisoformat(request.resolved_dates[0])
+    extra_subjects = {"centro", "attività"}
+    extra_subjects.update(_SECTOR_SUBJECTS_RE.findall(question.casefold()))
+    if org_name and org_name.strip():
+        low_org = org_name.strip().casefold()
+        extra_subjects.add(low_org)
+        extra_subjects.update(_SECTOR_SUBJECTS_RE.findall(low_org))
     if exceptions:
         windows = {f.value for f in exceptions}
         if len(windows) != 1:
@@ -132,9 +182,7 @@ def single_day_answer(
         if occasion:
             label += (r"(?:,? per (?:la festività (?:del |della |dell['’]|di ))?"
                       rf"(?:il |la |l['’])?{re.escape(occasion[1].casefold())})?")
-        subjects = {"centro", "attività"}
-        subjects.update(_SECTOR_SUBJECTS_RE.findall(question.casefold()))
-        return _matches_window(text, label, start, end, subjects)
+        return _matches_window(text, label, start, end, extra_subjects, expected_weekday=day.weekday())
 
     label = _DAYS.get(day.weekday())
     if not label or not re.search(rf"\b{label}\b", question, re.IGNORECASE):
@@ -165,12 +213,10 @@ def single_day_answer(
     if len(windows) != 1:
         return False
     start, end = windows.pop()
-    subjects = {"centro", "attività"}
-    subjects.update(_SECTOR_SUBJECTS_RE.findall(question.casefold()))
-    if _matches_window(text, label, start, end, subjects):
+    if _matches_window(text, label, start, end, extra_subjects):
         return True
     if _CLOSING_TIME_QUERY_RE.search(question):
-        return _matches_closing_time(text, label, end, subjects)
+        return _matches_closing_time(text, label, end, extra_subjects)
     return False
 
 

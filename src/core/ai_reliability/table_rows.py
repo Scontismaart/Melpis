@@ -36,11 +36,14 @@ class Columns:
         return None
 
     def tariff(self, row):
-        if len(row) != len(self.names) or any(self.names.count(k) != 1 for k in ("name","price")):
+        if len(row) < len(self.names) or any(self.names.count(k) != 1 for k in ("name","price")):
             return None
         if self.names.count("unit") > 1 or self.names.count("code") > 1:
             return None
-        mapping = dict(zip(self.names, row, strict=True))
+        extra = [c for c in row[len(self.names):] if c]
+        if any(re.search(r"(?:€|\$|£|\b(?:EUR|USD|CHF|GBP|CAD)\b)", cell, re.I) for cell in extra):
+            return None
+        mapping = dict(zip(self.names, row[:len(self.names)], strict=True))
         code = mapping.get("code", "")
         name = mapping["name"]
         if not name or ("code" in mapping and not code):
@@ -54,6 +57,9 @@ class Columns:
             return None
         if not (self.eur or value[1] or value[3] or unit in {"EUR","€"}):
             return None
-        qualifiers = tuple(val for key,val in zip(self.names,row,strict=True)
-                           if val and (not key or (key == "unit" and unit not in {"EUR","€"})))
+        qualifiers = tuple(
+            [val for key,val in zip(self.names,row[:len(self.names)],strict=True)
+             if val and (not key or (key == "unit" and unit not in {"EUR","€"}))]
+            + extra
+        )
         return (" | ".join(x for x in (code,name) if x), value[2].replace(",","."), qualifiers)

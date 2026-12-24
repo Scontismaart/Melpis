@@ -365,7 +365,8 @@ def classify_multilingual_request(
     if re.search(
         r"\b(?:orari\w*|apert\w*|chiud\w*|chius\w*|open\w*|close\w*|hours|ouvert\w*|ferm\w*|ge[öo]ffnet|"
         r"schlie[ßs]\w*|einlass|abr[ií]s|cerr[áa]is|sabato|saturday|saturdays|samedi|samstag|samstags|"
-        r"s[áa]bado\w*|festiv\w*|holiday|f[ée]ri[ée]|sonderzeiten|horaire\w*|horario\w*)\b",
+        r"s[áa]bado\w*|festiv\w*|holiday|f[ée]ri[ée]|sonderzeiten|horaire\w*|horario\w*|"
+        r"fino a che ora|a che ora|what time|how late)\b",
         txt,
         re.I,
     ):
