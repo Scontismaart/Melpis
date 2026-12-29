@@ -521,6 +521,28 @@ test("the technical per-file limit blocks oversized files before upload", async 
   assert.match(h.document.getElementById("doc-carica-status").textContent, /20 MiB/);
 });
 
+test("the plan per-file limit blocks oversized files before upload", async (t) => {
+  let uploads = 0;
+  const h = fixture(async (url, options) => {
+    if (options?.method === "POST") { uploads += 1; return response(200, {}); }
+    if (url.endsWith("/summary")) return response(200, emptySummary);
+    if (url.endsWith("/limiti")) return response(200, availableLimits({file_quota: {...availableLimits().file_quota, limit_bytes: 50_000_000, remaining_bytes: 50_000_000, per_file_limit_bytes: 10_000_000}}));
+    return response(200, { documenti: [] });
+  });
+  t.after(() => h.dom.window.close());
+  h.document.querySelector('[data-kb-tab="documenti"]').click();
+  await settle();
+  const input = h.document.getElementById("doc-file");
+  const file = new h.window.File(["tiny"], "large.pdf", { type: "application/pdf" });
+  Object.defineProperty(file, "size", { configurable: true, value: 10_000_001 });
+  Object.defineProperty(input, "files", { configurable: true, value: [file] });
+  input.click();
+  input.dispatchEvent(new h.window.Event("change"));
+  await settle();
+  assert.equal(uploads, 0);
+  assert.match(h.document.getElementById("doc-carica-status").textContent, /10 MB/);
+});
+
 test("a document list response from a previous organization cannot replace the selected organization's list", async (t) => {
   const oldList = deferred();
   const h = fixture((url) => {

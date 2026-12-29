@@ -119,6 +119,7 @@
         newFileUploadsAllowed = false;
         fileReplacementsAllowed = false;
         technicalUploadBytes = null;
+        planUploadBytes = null;
         pendingFileAction = null;
         lastDocumentList = [];
         lastDocumentListKnown = false;
@@ -620,6 +621,7 @@
       let newFileUploadsAllowed = false;
       let fileReplacementsAllowed = false;
       let technicalUploadBytes = null;
+      let planUploadBytes = null;
 
       function newIdempotencyKey() {
         if (root.crypto?.randomUUID) return root.crypto.randomUUID();
@@ -716,6 +718,8 @@
         fileReplacementsAllowed = data?.file_quota?.replacements_allowed === true;
         technicalUploadBytes = Number.isSafeInteger(technical?.upload_bytes) && technical.upload_bytes > 0
           ? technical.upload_bytes : null;
+        planUploadBytes = Number.isSafeInteger(quota?.per_file_limit_bytes) && quota.per_file_limit_bytes >= 0
+          ? quota.per_file_limit_bytes : null;
         applyDocumentPermissions();
         if (lastDocumentListKnown && previousRagEnabled !== ragEnabled) {
           refresh("documenti", caricaDocumenti);
@@ -730,6 +734,7 @@
         newFileUploadsAllowed = false;
         fileReplacementsAllowed = false;
         technicalUploadBytes = null;
+        planUploadBytes = null;
         applyDocumentPermissions();
         docLimits.textContent = "Caricamento limiti…";
         try {
@@ -884,6 +889,11 @@
         if (!file || !Number.isFinite(file.size) || file.size > technicalUploadBytes) {
           const max = formatLimitBytes(technicalUploadBytes) || "20 MiB";
           setUploadStatus(_tDash("knowledge.runtime.file_too_large", "Il file supera il limite tecnico di {{max}}.", { max }), "error");
+          return;
+        }
+        if (!isSameIdempotentRetry && planUploadBytes !== null && file.size > planUploadBytes) {
+          const perFile = formatQuotaMegabytes(planUploadBytes);
+          setUploadStatus(_tDash("knowledge.runtime.file_quota_per_file", "Limite commerciale per file: {{perFile}} MB", { perFile }), "error");
           return;
         }
         if (!isReplacement && !isSameIdempotentRetry) {

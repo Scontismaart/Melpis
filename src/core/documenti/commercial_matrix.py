@@ -6,7 +6,7 @@ CRITICAL INVARIANTS:
   migration `066_document_file_bytes.sql` (`file_bytes BETWEEN 0 AND 20971520`).
 - Higher per-file ceilings (25 MB / 50 MB) CANNOT take effect until capacity,
   proxy, worker memory/timeout, and SQL066 migration proofs receive GO.
-- Trial commercial document quota remains explicitly undecided (`None`).
+- Historical simulations only. Runtime budgets, including trial, live in billing.plans.
 """
 
 from __future__ import annotations

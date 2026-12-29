@@ -1,7 +1,7 @@
 """Original-upload byte accounting; separate from A03/A04 and index storage.
 
 Call admission while holding the existing organization publication lock.
-No commercial quantities are configured until the founder approves them.
+Approved budgets live in billing.plans. Missing budgets fail closed.
 """
 from uuid import UUID
 
