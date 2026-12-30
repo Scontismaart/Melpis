@@ -107,6 +107,13 @@ def test_compose_worker_and_network_isolation():
     subnet = base["networks"]["app_internal"]["ipam"]["config"][0]
     assert ipaddress.ip_address(ip) not in ipaddress.ip_network(subnet["ip_range"])
     api = services["api"]
+    assert api["read_only"] is True
+    assert api["environment"]["CREWAI_STORAGE_DIR"] == "/tmp/crew"
+    assert "/tmp" in api["tmpfs"]
+    private = next(m for m in api["tmpfs"] if m.startswith("/home/appuser/.local/share/crewai:"))
+    assert set(private.split(":", 1)[1].split(",")) == {
+        "size=16m", "uid=1000", "gid=1000", "mode=0700", "noexec", "nosuid", "nodev",
+    }
     assert api["environment"]["TRUSTED_PROXY_CIDRS"] == ip + "/32"
     assert api["environment"]["MELPIS_COMPOSE_RUNTIME"] == "true"
     assert api["command"][api["command"].index("--workers") + 1] == "1"
