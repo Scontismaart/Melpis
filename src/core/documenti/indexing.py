@@ -107,11 +107,14 @@ async def _index_content(repo, org_id, name, *, request_key=None, text=None, fil
                 vectors = await asyncio.to_thread(embedding_fn, chunks, tipo="passage")
             else:
                 vectors = []
-                # Yield between small model batches so a knowledge query is
-                # not queued behind an entire large document.
-                for offset in range(0, len(chunks), 16):
-                    vectors.extend(await embed_local(chunks[offset:offset + 16], timeout=limits.INDEX_SECONDS,
-                                                     organization_id=str(org_id)))
+                # The shared encoder can service live queries between batches.
+                # Large passages otherwise occupy the single worker through a retry.
+                batch_size = 4
+                for offset in range(0, len(chunks), batch_size):
+                    vectors.extend(await embed_local(
+                        chunks[offset:offset + batch_size], timeout=limits.INDEX_SECONDS,
+                        organization_id=str(org_id),
+                    ))
             scanned = extracted.get("scanned_pages", [])
             if extracted["ocr_pages"] and (
                 len(scanned) != extracted["ocr_pages"] or len(set(scanned)) != len(scanned)

@@ -129,3 +129,35 @@ async def test_index_preserves_review_state_until_verified_text_replaces_scan(mo
     replacement = repo.doc_repo.publish_index.await_args.args[-1]
     assert "scanned_pages" not in replacement and replacement["ocr_pages"] == 0
     assert repo.doc_repo.begin_index.await_args.kwargs["document_id"] == doc
+
+
+@pytest.mark.asyncio
+async def test_index_yields_between_batches_and_preserves_vector_order(monkeypatch):
+    from uuid import uuid4
+
+    from src.core.documenti import indexing
+
+    org, doc = str(uuid4()), str(uuid4())
+    repo = AsyncMock()
+    repo.doc_repo.begin_index.return_value = dict(
+        status="claimed", document={"id": doc}, token="stub", fence=1,
+    )
+    repo.doc_repo.publish_index.return_value = {"id": doc}
+    chunks = [str(i) for i in range(9)]
+    batches = []
+
+    async def encode(texts, *, timeout, organization_id):
+        assert organization_id == org
+        batches.append(len(texts))
+        return [[float(t)] * 384 for t in texts]
+
+    monkeypatch.setattr(indexing, "rag_access", AsyncMock(return_value=True))
+    monkeypatch.setattr(indexing, "chunk_testo", lambda text: chunks)
+    monkeypatch.setattr(indexing, "embed_local", encode)
+    result = await indexing.index_content(repo, org, "listino", text="Listino sintetico")
+    assert result["indexed"] == 9
+    assert batches == [4, 4, 1]
+    repo.doc_repo.publish_index.assert_awaited_once()
+    published, vectors = repo.doc_repo.publish_index.await_args.args[4:6]
+    assert published == chunks
+    assert [v[0] for v in vectors] == list(range(9))
