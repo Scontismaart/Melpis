@@ -509,12 +509,28 @@ async def prepare(context, organizations, org_id, question) -> Evidence | None:
                 days = "weekends" if lang == "en" else "sabato e domenica"
                 payload.insert(0, {"verified_hours": f"{code.upper()}: {days} {start}-{end}"})
         if "hours" in request.sub_intents and len(request.resolved_dates) == 1:
+            from datetime import date as _date
+
             facts = extract_verified_facts_from_chunks(tenant, rows, frozen_clock_iso=clock)
             exceptions = {f.value for f in facts if f.attribute == "hours" and not f.expired
                           and f.subject == request.resolved_dates[0]}
             if len(exceptions) == 1:
-                payload.insert(0, {"date": request.resolved_dates[0],
-                                   "special_hours_override_regular_hours": exceptions.pop()})
+                payload.insert(0, {
+                    "date": request.resolved_dates[0],
+                    "special_hours_override_regular_hours": exceptions.pop(),
+                    "instruction": "Use ONLY these special hours for this date; do NOT use regular weekday hours.",
+                })
+            elif not exceptions:
+                target_day = _date.fromisoformat(request.resolved_dates[0])
+                wd_vals = {
+                    f.value for f in facts
+                    if f.attribute == "hours" and not f.expired and f.subject == f"weekday:{target_day.weekday()}"
+                }
+                if len(wd_vals) == 1:
+                    payload.insert(0, {
+                        "date": request.resolved_dates[0],
+                        "verified_weekday_opening_hours": wd_vals.pop(),
+                    })
         return Evidence(
             ContestoDocumenti(json.dumps(payload, ensure_ascii=False), rows, epoch, "verified"),
             profile, request, question, business_day=clock[:10], business_zone=zone,
