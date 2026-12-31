@@ -1,3 +1,4 @@
+import ssl
 from uuid import uuid4
 
 import httpx
@@ -8,6 +9,13 @@ from src.core.documenti import shared_client
 
 
 ORG_ID = "8b13d4ca-995d-45f5-8b94-3d823d71168c"
+
+
+def test_embedding_trust_context_is_reused_and_verified():
+    context = shared_client._embedding_tls_context()
+    assert context is shared_client._embedding_tls_context()
+    assert context.check_hostname
+    assert context.verify_mode == ssl.CERT_REQUIRED
 
 
 def _vector():
@@ -122,7 +130,7 @@ async def test_shared_client_rejects_redirect_and_oversized_response(
     monkeypatch.setattr(
         shared_client,
         "create_bounded_http_client",
-        lambda **kwargs: original_factory(
+        lambda transport, **kwargs: original_factory(
             **kwargs, transport=httpx.MockTransport(handler)
         ),
     )
@@ -184,3 +192,41 @@ async def test_shared_backend_failure_never_falls_back_to_local(monkeypatch):
     monkeypatch.setattr(isolated, "LocalWorker", local_worker)
     with pytest.raises(shared_client.SharedEmbeddingUnavailable):
         await isolated.embed_local(["hello"], tipo="query", organization_id=ORG_ID)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["query", "passage"])
+async def test_busy_retries_identical_request_once(monkeypatch, kind):
+    seen = []
+
+    async def handler(request):
+        seen.append(await request.aread())
+        if len(seen) == 1:
+            return httpx.Response(429, headers={"Retry-After": "1"}, json={"detail": "embedding_busy"})
+        return _response(contract.strict_json(seen[-1]))
+
+    await _mock_http(monkeypatch, handler)
+    assert await shared_client.embed_shared(["hello"], kind, ORG_ID, 3) == [_vector()]
+    assert len(seen) == 2 and seen[0] == seen[1]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status,delay,detail,budget,calls", [
+    (429, "1", "embedding_busy", 3, 2),
+    (429, "1", "embedding_busy", 0.5, 1),
+    (429, "5", "embedding_busy", 3, 1),
+    (429, "1", "other", 3, 1),
+    (503, "1", "embedding_busy", 3, 1),
+    (409, "1", "embedding_busy", 3, 1),
+])
+async def test_busy_stops_safely(monkeypatch, status, delay, detail, budget, calls):
+    seen = []
+
+    async def handler(request):
+        seen.append(request)
+        return httpx.Response(status, headers={"Retry-After": delay}, json={"detail": detail})
+
+    await _mock_http(monkeypatch, handler)
+    with pytest.raises(shared_client.SharedEmbeddingUnavailable):
+        await shared_client.embed_shared(["hello"], "query", ORG_ID, budget)
+    assert len(seen) == calls

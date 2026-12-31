@@ -138,14 +138,14 @@ def test_101_commercial_profile_controls_and_fail_closed_boundaries(monkeypatch)
     assert "spend_mode()" in pa_src
     assert "commercial_route" in pa_src
 
-    # 3. Configured commercial plans remain unmodified (starter/pro/business) and production file quotas fail closed (None)
+    # 3. Configured commercial plans remain unmodified (starter/pro/business) and approved launch budgets apply
     assert set(PLANS.keys()) == {"starter", "pro", "business"}
     assert PLANS["starter"].price_monthly_eur == 29
     assert PLANS["pro"].price_monthly_eur == 69
     assert PLANS["business"].price_monthly_eur == 149
-    plans_src = (REPO_ROOT / "src" / "core" / "billing" / "plans.py").read_text(encoding="utf-8")
-    assert "TRIAL_RAG_FILE_BYTES_LIMIT: int | None = None" in plans_src
-    assert "rag_file_bytes_limit: int | None = None" in plans_src
+    assert {k: v.rag_file_bytes_limit for k, v in PLANS.items()} == {
+        "starter": 50_000_000, "pro": 200_000_000, "business": 500_000_000,
+    }
 
 
 # ─────────────────────────────────────────────────────────────────────────────

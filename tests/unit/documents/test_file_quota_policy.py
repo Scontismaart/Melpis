@@ -40,23 +40,21 @@ def test_all_current_plans_include_rag_without_approved_file_budget(slug, monkey
     assert plan.rag_file_bytes_limit is None
 
 
-def test_trial_rag_file_budget_is_unconfigured_by_default(monkeypatch):
+def test_trial_rag_file_budget_can_be_disabled(monkeypatch):
     monkeypatch.setattr(plans, "TRIAL_RAG_FILE_BYTES_LIMIT", None)
-    assert plans.TRIAL_RAG_FILE_BYTES_LIMIT is None
+    monkeypatch.setattr(plans, "TRIAL_RAG_PER_FILE_BYTES_LIMIT", None)
     assert policy_limit({"plan": "business", "subscription_status": "trialing"}) == (None, None, "trial")
 
 
-def test_fresh_interpreter_sees_unconfigured_product_defaults():
+def test_fresh_interpreter_sees_approved_product_defaults():
     program = """
 from src.core.billing import plans
 from src.core.documenti.file_quota import policy_limit
-assert plans.TRIAL_RAG_FILE_BYTES_LIMIT is None
-assert plans.TRIAL_RAG_PER_FILE_BYTES_LIMIT is None
-assert all(plan.rag_file_bytes_limit is None for plan in plans.PLANS.values())
-assert all(plan.rag_per_file_bytes_limit is None for plan in plans.PLANS.values())
-assert all(plan.has_rag for plan in plans.PLANS.values())
-assert policy_limit({'plan': 'starter', 'subscription_status': 'active'}) == (None, None, 'paid')
-assert policy_limit({'plan': None, 'subscription_status': 'trialing'}) == (None, None, 'trial')
+for slug, total, single in [('starter', 50, 10), ('pro', 200, 20), ('business', 500, 20)]:
+    assert plans.PLANS[slug].has_rag
+    assert policy_limit({'plan': slug, 'subscription_status': 'active'}) == (total*10**6, single*10**6, 'paid')
+    assert policy_limit({'plan': slug, 'subscription_status': 'trialing'}) == (10**7, 10**7, 'trial')
+assert policy_limit({'plan': 'unknown'}) == (None, None, 'paid')
 print('default policy verified')
 """
     result = subprocess.run(
@@ -95,7 +93,7 @@ async def test_snapshot_reports_unknown_documents_and_separate_reservations(monk
     assert result == {
         "status": "not_configured",
         "limit_bytes": None,
-        "per_file_limit_bytes": None,
+        "per_file_limit_bytes": 10_000_000,
         "scope": "paid",
         "committed_bytes": 8,
         "reserved_bytes": 4,
@@ -158,3 +156,22 @@ async def test_decimal_matrix_configuration_does_not_raise_technical_ceiling(pla
     else:
         with pytest.raises(FileQuotaError, match="file_quota_per_file_exceeded"):
             await admit(connection, org, None, effective + 1)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("plan", "status", "total", "single"), [
+    ("business", "trialing", 10_000_000, 10_000_000),
+    ("starter", "active", 50_000_000, 10_000_000),
+    ("pro", "active", 200_000_000, 20_000_000),
+    ("business", "active", 500_000_000, 20_000_000),
+])
+async def test_launch_budget_includes_reservations(plan, status, total, single):
+    org = "00000000-0000-0000-0000-000000000001"
+    conn = QuotaConnection(plan=plan, status=status, committed=total - single)
+    await admit(conn, org, None, single)
+    with pytest.raises(FileQuotaError, match="file_quota_per_file_exceeded"):
+        await admit(conn, org, None, single + 1)
+    conn.usage["reserved"] = 1
+    with pytest.raises(FileQuotaError, match="file_quota_exceeded"):
+        await admit(conn, org, None, single)
+    await admit(conn, org, None, single - 1)

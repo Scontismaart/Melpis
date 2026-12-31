@@ -52,8 +52,14 @@ services:
   api:
     <<: *api
     env_file: ${MELPIS_ENV_FILE:-.env.production}
+    # CrewAI creates its credential directory on import even in offline mode.
+    # Match the non-root UID in Dockerfile and discard this state on restart.
+    tmpfs:
+      - /tmp
+      - /home/appuser/.local/share/crewai:size=16m,uid=1000,gid=1000,mode=0700,noexec,nosuid,nodev
     networks: [app_internal, cache_private]
     environment:
+      CREWAI_STORAGE_DIR: /tmp/crew
       MELPIS_COMPOSE_RUNTIME: "true"
       TRUSTED_PROXY_CIDRS: 172.30.0.2/32
     command: [uvicorn, src.api.main:app, --host, 0.0.0.0, --port, "8000", --workers, "1", --no-proxy-headers, --no-access-log]

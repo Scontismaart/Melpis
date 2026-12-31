@@ -59,6 +59,6 @@ See [PR #281 offline acceptance matrix](v1-pr281-offline-matrix.md) for the scop
 ### Owner & Professional Decisions (`E`)
 - [ ] Legal entity name, registered office, VAT number, forum, effective date (replaces placeholders in `LEGAL_*`)
 - [ ] Legal/tax review sign-off on B2B/B2C terms, VAT handling, withdrawal (`recesso`) vs cancellation, retention periods, and subprocessor DPA Annex B
-- [ ] Trial document byte quota decision (`TRIAL_RAG_FILE_BYTES_LIMIT` / `TRIAL_RAG_PER_FILE_BYTES_LIMIT`)
+- [x] Approved original upload budgets in decimal MB (total / file). Trial 10 / 10, Essenziale 50 / 10, Crescita 200 / 20, Scala 500 / 20.
 - [ ] ADR-006 commissioning & separate healthcare/medical perimeter authorization (if ever enabled)
 - [ ] Explicit commercial GO for private beta (3–5 real businesses, `#102`) after `#101` closure

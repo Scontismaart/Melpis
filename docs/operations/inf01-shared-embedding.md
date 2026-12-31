@@ -32,8 +32,10 @@ not general retrieval quality certification.
   commercial response counter are unchanged.
 - `embedding_contract` validates UUID identity, exact JSON keys, finite unit
   vectors, immutable model/artifact fingerprints and echoed request/tenant.
-- `shared_client` has bounded response/body/deadline and no retries, redirects,
-  environment proxies, client-selected URL or local fallback.
+- `shared_client` has bounded response/body/deadline and no redirects,
+  environment proxies, client-selected URL or local fallback. Only a pre-admission
+  429 `embedding_busy` with `Retry-After: 1` permits one repeat after one second
+  within the original deadline, using the same request ID and payload.
 
 The service is stateless and has no database, source corpus, answer cache or
 cross-request text persistence. The internal credential authenticates a trusted

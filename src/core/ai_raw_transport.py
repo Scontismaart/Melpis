@@ -354,9 +354,9 @@ def create_bounded_http_client(
 ) -> httpx.AsyncClient:
     """Create an owned client with explicit TLS and no ambient proxy settings.
 
-    ``transport`` is an injection seam for offline tests. Production callers
-    should omit it so this factory owns the verified, environment-independent
-    network transport.
+    By default the factory owns a verified, environment-independent transport.
+    Offline tests can inject a mock. The private embedding client supplies an
+    equivalent owned transport with a cached, verified TLS context.
     """
     bounded = BoundedRawResponseTransport(
         max_response_bytes=max_response_bytes,

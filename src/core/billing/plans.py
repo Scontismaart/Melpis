@@ -3,9 +3,9 @@ from dataclasses import dataclass
 
 TRIAL_DAYS = 7
 TRIAL_MESSAGES_LIMIT = 150
-# Commercial file budgets await explicit founder approval. None is not unlimited.
-TRIAL_RAG_FILE_BYTES_LIMIT: int | None = None
-TRIAL_RAG_PER_FILE_BYTES_LIMIT: int | None = None
+# Original file bytes in decimal MB. None disables new uploads.
+TRIAL_RAG_FILE_BYTES_LIMIT: int | None = 10_000_000
+TRIAL_RAG_PER_FILE_BYTES_LIMIT: int | None = 10_000_000
 
 
 @dataclass
@@ -33,6 +33,8 @@ PLANS: dict[str, Plan] = {
         has_reviews=False,
         has_rag=True,
         price_monthly_eur=29,
+        rag_file_bytes_limit=50_000_000,
+        rag_per_file_bytes_limit=10_000_000,
         stripe_price_id_yearly=os.getenv("STRIPE_PRICE_STARTER_YEARLY", ""),
     ),
     "pro": Plan(
@@ -44,6 +46,8 @@ PLANS: dict[str, Plan] = {
         has_reviews=True,
         has_rag=True,
         price_monthly_eur=69,
+        rag_file_bytes_limit=200_000_000,
+        rag_per_file_bytes_limit=20_000_000,
         stripe_price_id_yearly=os.getenv("STRIPE_PRICE_PRO_YEARLY", ""),
     ),
     "business": Plan(
@@ -55,6 +59,8 @@ PLANS: dict[str, Plan] = {
         has_reviews=True,
         has_rag=True,
         price_monthly_eur=149,
+        rag_file_bytes_limit=500_000_000,
+        rag_per_file_bytes_limit=20_000_000,
         stripe_price_id_yearly=os.getenv("STRIPE_PRICE_BUSINESS_YEARLY", ""),
     ),
 }

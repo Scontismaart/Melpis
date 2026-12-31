@@ -3,8 +3,11 @@
 import asyncio
 import json
 import os
+from functools import lru_cache
 from urllib.parse import urlsplit
 from uuid import uuid4
+
+import httpx
 
 from src.core.ai_raw_transport import create_bounded_http_client
 from src.core.documenti import embedding_contract as contract
@@ -68,8 +71,15 @@ def _engine():
     return engine
 
 
+@lru_cache(maxsize=1)
+def _embedding_tls_context():
+    # Loading the CA bundle on every request can stall the event loop even on
+    # loopback HTTP. Only trust configuration is shared, never client state.
+    return httpx.create_ssl_context(verify=True, trust_env=False)
+
+
 async def embed_shared(texts, tipo, organization_id, timeout):
-    """Embed text through the authenticated private service, with no retries."""
+    """Embed text through the authenticated private service, retrying only explicit pre-admission refusal."""
     try:
         request = contract.validate_request(
             {
@@ -94,21 +104,31 @@ async def embed_shared(texts, tipo, organization_id, timeout):
             "dimension": contract.DIMENSION,
             "artifact_sha256": contract.ARTIFACTS[engine],
         }
-        async with asyncio.timeout(timeout):
+        async with asyncio.timeout(timeout) as budget:
             async with create_bounded_http_client(
                 max_response_bytes=contract.MAX_BODY,
                 max_concurrency=1,
                 deadline_seconds=timeout,
+                transport=httpx.AsyncHTTPTransport(
+                    verify=_embedding_tls_context(), trust_env=False, retries=0,
+                ),
             ) as client:
-                response = await client.post(
-                    url,
-                    content=body,
-                    headers={
-                        "Authorization": f"Bearer {token}",
-                        "Content-Type": "application/json",
-                        "Accept": "application/json",
-                    },
-                )
+                headers = {
+                    "Authorization": f"Bearer {token}",
+                    "Content-Type": "application/json",
+                    "Accept": "application/json",
+                }
+                response = await client.post(url, content=body, headers=headers)
+                # The private broker returns this exact refusal before enqueueing.
+                # Never resend on timeout, ambiguous failure or an in-flight job.
+                if (
+                    response.status_code == 429
+                    and response.headers.get("Retry-After") == "1"
+                    and contract.strict_json(response.content) == {"detail": "embedding_busy"}
+                    and budget.when() - asyncio.get_running_loop().time() > 1.0
+                ):
+                    await asyncio.sleep(1.0)
+                    response = await client.post(url, content=body, headers=headers)
             if response.status_code != 200:
                 raise ValueError("embedding_http_error")
             decoded = contract.strict_json(response.content)

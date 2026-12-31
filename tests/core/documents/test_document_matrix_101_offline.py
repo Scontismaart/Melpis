@@ -31,14 +31,8 @@ def test_default_inactive_and_protected_20mib_sql066_invariants(monkeypatch):
     assert limits.UPLOAD_BYTES == 20 * 1024 * 1024 == 20_971_520
     assert SQL066_MAX_FILE_BYTES == 20_971_520
 
-    # Plans source defaults remain fail-closed None until founder approval
-    # (note: tests/core/conftest.py may patch TRIAL_RAG_FILE_BYTES_LIMIT during PG test runs)
-    from pathlib import Path
-    plans_src = Path("src/core/billing/plans.py").read_text(encoding="utf-8")
-    assert "TRIAL_RAG_FILE_BYTES_LIMIT: int | None = None" in plans_src
-    assert "TRIAL_RAG_PER_FILE_BYTES_LIMIT: int | None = None" in plans_src
-    assert "rag_file_bytes_limit: int | None = None" in plans_src
-    assert "rag_per_file_bytes_limit: int | None = None" in plans_src
+    assert plans.TRIAL_RAG_FILE_BYTES_LIMIT == plans.TRIAL_RAG_PER_FILE_BYTES_LIMIT == 10_000_000
+    assert plans.PLANS["starter"].rag_file_bytes_limit == 50_000_000
 
     # Inactive default returns None limits
     inactive = evaluate_effective_document_limits("starter")
